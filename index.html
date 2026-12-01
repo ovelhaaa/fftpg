@@ -1,0 +1,379 @@
+<!doctype html>
+<html lang="pt-BR">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Spectral Lab — FFT Playground</title>
+    <meta
+      name="description"
+      content="Laboratório interativo de DSP espectral em tempo real com AudioWorklet, STFT Radix-2, cadeia modular arrastável e analisador logarítmico desenhável."
+    />
+    <meta property="og:title" content="Spectral Lab — FFT Playground" />
+    <meta
+      property="og:description"
+      content="Laboratório interativo de DSP espectral em tempo real com AudioWorklet, STFT Radix-2, cadeia modular arrastável e analisador logarítmico desenhável."
+    />
+    <meta property="og:type" content="website" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="/src/style.css" />
+  </head>
+  <body data-audio-state="idle">
+    <header class="topbar">
+      <div class="topbar-brand">
+        <span class="brand-name">Spectral Lab</span>
+      </div>
+
+      <nav class="topbar-presets" aria-label="Presets de fábrica e JSON">
+        <label class="sr-only" for="preset-select">Selecionar Preset</label>
+        <select id="preset-select" class="topbar-select" aria-label="Selecionar preset">
+          <option value="init">Neutro (Init)</option>
+          <option value="shimmering-drone">Shimmering Drone</option>
+          <option value="dispersive-laser-delay">Dispersive Laser Delay</option>
+          <option value="additive-ghost">Additive Ghost</option>
+          <option value="broken-codec-lofi">Broken Codec Lo-Fi</option>
+        </select>
+
+        <button type="button" id="btn-export-json" class="nav-action-btn">Exportar JSON</button>
+        <button type="button" id="btn-import-json" class="nav-action-btn">Importar JSON</button>
+        <input
+          type="file"
+          id="input-import-json"
+          accept=".json,application/json"
+          class="sr-only"
+          aria-label="Escolher arquivo JSON de preset"
+        />
+      </nav>
+
+      <div class="topbar-cta">
+        <button
+          type="button"
+          id="btn-audio-toggle"
+          class="primary-cta"
+          aria-pressed="false"
+        >
+          Iniciar Áudio
+        </button>
+      </div>
+    </header>
+
+    <div id="status-banner" class="status-banner" role="status" aria-live="polite" hidden></div>
+
+    <main class="workspace">
+      <aside class="control-column" aria-label="Controles de entrada e motor STFT">
+        <!-- Audio Source Panel -->
+        <section class="panel" aria-labelledby="heading-source">
+          <div class="panel-header">
+            <h2 id="heading-source" class="panel-title">Fonte de Áudio</h2>
+            <span id="audio-state-label" class="panel-meta">Em espera</span>
+          </div>
+
+          <div class="seg-group seg-group-full" role="tablist" aria-label="Tipo de fonte de áudio">
+            <button
+              type="button"
+              role="tab"
+              id="tab-source-internal"
+              class="seg-btn is-selected"
+              aria-selected="true"
+              data-source="internal"
+            >
+              Gerador
+            </button>
+            <button
+              type="button"
+              role="tab"
+              id="tab-source-file"
+              class="seg-btn"
+              aria-selected="false"
+              data-source="file"
+            >
+              Arquivo
+            </button>
+            <button
+              type="button"
+              role="tab"
+              id="tab-source-mic"
+              class="seg-btn"
+              aria-selected="false"
+              data-source="mic"
+            >
+              Microfone
+            </button>
+          </div>
+
+          <!-- 1. Internal Generator Controls -->
+          <div id="source-panel-internal" class="source-pane">
+            <p class="field-caption">Sinal de teste interno (mãos livres)</p>
+            <div class="mode-list" role="radiogroup" aria-label="Modo do gerador interno">
+              <button
+                type="button"
+                class="mode-item is-selected"
+                data-gen-mode="synth"
+                aria-pressed="true"
+              >
+                <span class="mode-item-name">Synth Pad / Arp</span>
+                <span class="mode-item-desc">Acordes dente-de-serra filtrados com LFO</span>
+              </button>
+              <button
+                type="button"
+                class="mode-item"
+                data-gen-mode="perc"
+                aria-pressed="false"
+              >
+                <span class="mode-item-name">Percussion Loop</span>
+                <span class="mode-item-desc">Kick, snare e hi-hat curtos (123 BPM)</span>
+              </button>
+              <button
+                type="button"
+                class="mode-item"
+                data-gen-mode="pink"
+                aria-pressed="false"
+              >
+                <span class="mode-item-name">Pink Noise</span>
+                <span class="mode-item-desc">Espectro -3 dB/oitava para EQ e Freeze</span>
+              </button>
+            </div>
+          </div>
+
+          <!-- 2. Local File Player Controls -->
+          <div id="source-panel-file" class="source-pane" hidden>
+            <p class="field-caption">Carregue .wav, .mp3 ou .ogg local</p>
+            <label for="input-audio-file" class="file-drop-btn">
+              Selecionar arquivo de áudio
+            </label>
+            <input
+              type="file"
+              id="input-audio-file"
+              accept=".wav,.mp3,.ogg,audio/*"
+              class="sr-only"
+            />
+            <div id="file-info" class="file-meta">Nenhum arquivo carregado</div>
+            <div class="file-transport">
+              <button type="button" id="btn-file-play" class="btn-sm" disabled>
+                Play
+              </button>
+              <button
+                type="button"
+                id="btn-file-loop"
+                class="btn-sm is-accent-active"
+                aria-pressed="true"
+              >
+                Loop: On
+              </button>
+              <span id="file-time" class="mono-readout">00:00 / 00:00</span>
+            </div>
+            <div class="progress-track" aria-hidden="true">
+              <div id="file-progress-fill" class="progress-fill"></div>
+            </div>
+          </div>
+
+          <!-- 3. Live Microphone / Audio Interface Controls -->
+          <div id="source-panel-mic" class="source-pane" hidden>
+            <p class="field-caption">
+              Entrada crua (echoCancellation, noiseSuppression e autoGainControl desabilitados)
+            </p>
+            <div id="mic-status" class="file-meta">
+              Inicie o áudio e selecione Microfone para capturar entrada ao vivo.
+            </div>
+            <div class="control-row">
+              <div class="control-label-row">
+                <label class="control-label" for="ctrl-mic-gain">Ganho de Entrada (Mic)</label>
+                <span id="val-mic-gain" class="control-value">100%</span>
+              </div>
+              <input
+                type="range"
+                id="ctrl-mic-gain"
+                class="lab-slider"
+                min="0"
+                max="2.5"
+                step="0.02"
+                value="1"
+              />
+            </div>
+          </div>
+
+          <!-- Input & Output Peak Meters -->
+          <div class="meter-block" aria-label="Medidores de nível">
+            <div class="meter-row">
+              <span class="meter-label">IN</span>
+              <div class="meter-bar">
+                <div id="meter-in-fill" class="meter-fill meter-fill-in"></div>
+              </div>
+              <span id="meter-in-db" class="meter-db">-∞ dB</span>
+            </div>
+            <div class="meter-row">
+              <span class="meter-label">OUT</span>
+              <div class="meter-bar">
+                <div id="meter-out-fill" class="meter-fill meter-fill-out"></div>
+              </div>
+              <span id="meter-out-db" class="meter-db">-∞ dB</span>
+            </div>
+          </div>
+        </section>
+
+        <!-- Global STFT Engine Controls -->
+        <section class="panel" aria-labelledby="heading-stft">
+          <div class="panel-header">
+            <h2 id="heading-stft" class="panel-title">Motor STFT</h2>
+            <span id="stft-sr-readout" class="panel-meta mono-readout">48.0 kHz</span>
+          </div>
+
+          <div class="stft-field">
+            <span class="control-label">FFT Size</span>
+            <div class="seg-group seg-group-full" role="group" aria-label="Tamanho da FFT">
+              <button type="button" class="seg-btn" data-fft-size="512">512</button>
+              <button type="button" class="seg-btn" data-fft-size="1024">1024</button>
+              <button type="button" class="seg-btn is-selected" data-fft-size="2048">2048</button>
+              <button type="button" class="seg-btn" data-fft-size="4096">4096</button>
+            </div>
+          </div>
+
+          <div class="stft-field">
+            <span class="control-label">Overlap</span>
+            <div class="seg-group seg-group-full" role="group" aria-label="Fator de Overlap">
+              <button type="button" class="seg-btn" data-overlap="2">2x</button>
+              <button type="button" class="seg-btn is-selected" data-overlap="4">4x</button>
+              <button type="button" class="seg-btn" data-overlap="8">8x</button>
+            </div>
+          </div>
+
+          <div class="stft-field">
+            <span class="control-label">Window (COLA)</span>
+            <div class="seg-group seg-group-full" role="group" aria-label="Função de Janela">
+              <button type="button" class="seg-btn is-selected" data-window="hann">Hann</button>
+              <button type="button" class="seg-btn" data-window="blackman">Blackman</button>
+              <button type="button" class="seg-btn" data-window="rectangular">Retangular</button>
+            </div>
+          </div>
+
+          <div class="control-row">
+            <div class="control-label-row">
+              <label class="control-label" for="ctrl-dry-wet">Global Dry / Wet</label>
+              <span id="val-dry-wet" class="control-value">100%</span>
+            </div>
+            <input
+              type="range"
+              id="ctrl-dry-wet"
+              class="lab-slider"
+              min="0"
+              max="1"
+              step="0.01"
+              value="1"
+            />
+          </div>
+
+          <dl class="stft-specs">
+            <div class="spec-item">
+              <dt>Latência (Dry comp.)</dt>
+              <dd id="spec-latency" class="mono-readout">42.6 ms</dd>
+            </div>
+            <div class="spec-item">
+              <dt>Resolução / Bin</dt>
+              <dd id="spec-bin-res" class="mono-readout">23.4 Hz</dd>
+            </div>
+            <div class="spec-item">
+              <dt>Hop Size</dt>
+              <dd id="spec-hop" class="mono-readout">512 smp</dd>
+            </div>
+            <div class="spec-item">
+              <dt>Safety Limiter</dt>
+              <dd class="mono-readout">tanh 0.85</dd>
+            </div>
+          </dl>
+        </section>
+      </aside>
+
+      <!-- Main Stage: Interactive Canvas + Signal Flow + Modular Rack -->
+      <section class="main-stage" aria-label="Analisador espectral e rack modular">
+        <div class="canvas-panel">
+          <div class="canvas-toolbar">
+            <div class="canvas-toolbar-left">
+              <h1 class="stage-title">Analisador Espectral Logarítmico</h1>
+              <div class="trace-legend" aria-label="Legenda dos traços espectrais">
+                <span class="legend-item legend-pre">Pré-FX</span>
+                <span class="legend-sep" aria-hidden="true">·</span>
+                <span class="legend-item legend-post">Pós-FX</span>
+              </div>
+            </div>
+
+            <div class="canvas-toolbar-right">
+              <div class="seg-group" role="group" aria-label="Modo de edição no canvas">
+                <button
+                  type="button"
+                  id="btn-canvas-view"
+                  class="seg-btn is-selected"
+                  data-canvas-mode="view"
+                >
+                  Espectro
+                </button>
+                <button
+                  type="button"
+                  id="btn-canvas-filter"
+                  class="seg-btn"
+                  data-canvas-mode="filter"
+                >
+                  Desenhar Filtro
+                </button>
+                <button
+                  type="button"
+                  id="btn-canvas-delay"
+                  class="seg-btn"
+                  data-canvas-mode="delay"
+                >
+                  Desenhar Delay
+                </button>
+              </div>
+
+              <div id="canvas-filter-tools" class="canvas-curve-tools" hidden>
+                <button type="button" id="btn-canvas-filter-reset" class="btn-sm">Reset</button>
+                <button type="button" id="btn-canvas-filter-invert" class="btn-sm">Invert</button>
+                <button type="button" id="btn-canvas-filter-smooth" class="btn-sm">Smooth</button>
+              </div>
+
+              <div id="canvas-delay-tools" class="canvas-curve-tools" hidden>
+                <button type="button" id="btn-canvas-delay-flat" class="btn-sm">Plana</button>
+                <button type="button" id="btn-canvas-delay-up" class="btn-sm">Rampa +</button>
+                <button type="button" id="btn-canvas-delay-down" class="btn-sm">Rampa −</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="canvas-viewport">
+            <canvas
+              id="spectrum-canvas"
+              data-testid="spectrum-canvas"
+              data-edit-mode="view"
+              aria-label="Analisador espectral interativo de 20 Hz a 20 kHz"
+            ></canvas>
+          </div>
+        </div>
+
+        <!-- Signal Flow Bar -->
+        <div class="flow-strip" aria-label="Fluxo de sinal da cadeia modular">
+          <span class="flow-label">Fluxo</span>
+          <div id="signal-flow-chain" class="flow-chain"></div>
+        </div>
+
+        <!-- Reorderable 6-Module Spectral Rack -->
+        <div class="rack-header">
+          <h2 class="panel-title">Cadeia Modular Espectral</h2>
+          <span class="panel-meta">Arraste qualquer módulo para reordenar sem interromper o áudio</span>
+        </div>
+
+        <div
+          id="modular-rack"
+          class="modular-rack"
+          data-testid="modular-rack"
+          aria-label="Rack de módulos espectrais"
+        ></div>
+      </section>
+    </main>
+
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>

@@ -1,0 +1,6 @@
+{
+  "name": "Spectral Lab — FFT Playground",
+  "description": "Laboratório interativo de DSP espectral em tempo real com AudioWorklet, STFT Radix-2, cadeia modular arrastável e analisador logarítmico desenhável.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
