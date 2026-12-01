@@ -1,7 +1,6 @@
 /**
- * Interactive Logarithmic Spectrum Analyzer & Curve Editor Canvas (20 Hz - 20 kHz)
- * Renders Pre-FX ghost trace, Post-FX phosphor cyan trace, and allows direct drawing
- * of the 64-band Filter EQ mask or 64-band Spectral Delay time curve.
+ * Interactive Logarithmic Spectrum Analyzer, 2D Waterfall Spectrogram & Curve Editor (20 Hz - 20 kHz)
+ * Supports independent view modes ('curves' | 'waterfall') and curve edit modes ('view' | 'filter' | 'delay' | 'pan').
  */
 
 import { NUM_BANDS } from '../dsp/presets.js';
@@ -18,6 +17,45 @@ const DB_MIN = -60;
 const DB_MAX = 6;
 const SPEC_DB_MIN = -84;
 const SPEC_DB_MAX = 6;
+const WF_SLICE_PX = 2;
+
+/**
+ * Builds a 256-entry scientific colormap LUT:
+ * Deep obsidian (#07090e) -> Indigo (#1e1b4b) -> Cyan (#22d3ee) -> Amber (#f59e0b) -> Warm peak white (#fef3c7)
+ */
+function buildWaterfallLut() {
+  const stops = [
+    { pos: 0.0, r: 7, g: 9, b: 14 },
+    { pos: 0.24, r: 30, g: 27, b: 75 },
+    { pos: 0.56, r: 34, g: 211, b: 238 },
+    { pos: 0.84, r: 245, g: 158, b: 11 },
+    { pos: 1.0, r: 254, g: 243, b: 199 },
+  ];
+
+  const lutR = new Uint8Array(256);
+  const lutG = new Uint8Array(256);
+  const lutB = new Uint8Array(256);
+
+  for (let i = 0; i < 256; i++) {
+    const t = i / 255;
+    let s0 = stops[0];
+    let s1 = stops[stops.length - 1];
+    for (let j = 0; j < stops.length - 1; j++) {
+      if (t >= stops[j].pos && t <= stops[j + 1].pos) {
+        s0 = stops[j];
+        s1 = stops[j + 1];
+        break;
+      }
+    }
+    const span = s1.pos - s0.pos || 1;
+    const f = (t - s0.pos) / span;
+    lutR[i] = Math.round(s0.r + (s1.r - s0.r) * f);
+    lutG[i] = Math.round(s0.g + (s1.g - s0.g) * f);
+    lutB[i] = Math.round(s0.b + (s1.b - s0.b) * f);
+  }
+
+  return { lutR, lutG, lutB };
+}
 
 export class SpectrumCanvas {
   constructor(canvas, callbacks = {}) {
@@ -26,10 +64,12 @@ export class SpectrumCanvas {
     this.callbacks = callbacks;
 
     this.width = 900;
-    this.height = 340;
+    this.height = 320;
     this.pad = { top: 20, right: 54, bottom: 32, left: 48 };
 
-    // Canvas mode: 'view' | 'filter' | 'delay'
+    // View mode: 'curves' | 'waterfall'
+    this.viewMode = 'curves';
+    // Edit mode: 'view' | 'filter' | 'delay' | 'pan'
     this.editMode = 'view';
 
     // State references updated by App
@@ -38,6 +78,9 @@ export class SpectrumCanvas {
     this.delayCurve = new Array(NUM_BANDS).fill(0.25);
     this.delaySpread = 0;
     this.delayBypassed = true;
+    this.panCurve = new Array(NUM_BANDS).fill(0);
+    this.panMode = 'curve';
+    this.panBypassed = true;
 
     // Live smoothed spectrum data (256 log-spaced points for crisp curves)
     this.visPoints = 256;
@@ -45,13 +88,27 @@ export class SpectrumCanvas {
     this.postDb = new Float32Array(this.visPoints).fill(SPEC_DB_MIN);
     this.isAudioActive = false;
 
+    // Dedicated offscreen Waterfall spectrogram canvas + 256-color LUT
+    const { lutR, lutG, lutB } = buildWaterfallLut();
+    this.wfLutR = lutR;
+    this.wfLutG = lutG;
+    this.wfLutB = lutB;
+    this.wfCanvas = document.createElement('canvas');
+    this.wfCtx = this.wfCanvas.getContext('2d', { alpha: false });
+    this.wfWidth = 0;
+    this.wfHeight = 0;
+    this.wfRowImage = null;
+
     // Pointer drawing state
     this.isDrawing = false;
     this.lastBand = -1;
-    this.hover = null; // { x, y, freq, db, ms, band }
+    this.hover = null; // { x, y, freq, db, ms, pan, band }
 
     this.rafId = null;
     this.dirty = true;
+
+    this.canvas.dataset.viewMode = this.viewMode;
+    this.canvas.dataset.editMode = this.editMode;
 
     this.bindEvents();
     this.handleResize();
@@ -75,6 +132,36 @@ export class SpectrumCanvas {
     });
   }
 
+  resizeWaterfallBuffer(plotW, plotH) {
+    const w = Math.max(64, Math.floor(plotW));
+    const h = Math.max(64, Math.floor(plotH));
+    if (w === this.wfWidth && h === this.wfHeight) return;
+
+    // Preserve previous waterfall content smoothly across resizes
+    let prevSnapshot = null;
+    if (this.wfWidth > 0 && this.wfHeight > 0) {
+      prevSnapshot = document.createElement('canvas');
+      prevSnapshot.width = this.wfWidth;
+      prevSnapshot.height = this.wfHeight;
+      const prevCtx = prevSnapshot.getContext('2d');
+      if (prevCtx) prevCtx.drawImage(this.wfCanvas, 0, 0);
+    }
+
+    this.wfWidth = w;
+    this.wfHeight = h;
+    this.wfCanvas.width = w;
+    this.wfCanvas.height = h;
+
+    if (this.wfCtx) {
+      this.wfCtx.fillStyle = '#07090e';
+      this.wfCtx.fillRect(0, 0, w, h);
+      if (prevSnapshot) {
+        this.wfCtx.drawImage(prevSnapshot, 0, 0, prevSnapshot.width, prevSnapshot.height, 0, 0, w, h);
+      }
+      this.wfRowImage = this.wfCtx.createImageData(w, WF_SLICE_PX);
+    }
+  }
+
   handleResize() {
     const parent = this.canvas.parentElement;
     if (!parent) return;
@@ -88,6 +175,17 @@ export class SpectrumCanvas {
     this.canvas.width = Math.floor(w * dpr);
     this.canvas.height = Math.floor(h * dpr);
     this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+    const box = this.getPlotBox();
+    this.resizeWaterfallBuffer(box.w, box.h);
+    this.dirty = true;
+  }
+
+  setViewMode(mode) {
+    this.viewMode = mode === 'waterfall' ? 'waterfall' : 'curves';
+    this.canvas.dataset.viewMode = this.viewMode;
+    const box = this.getPlotBox();
+    this.resizeWaterfallBuffer(box.w, box.h);
     this.dirty = true;
   }
 
@@ -114,7 +212,72 @@ export class SpectrumCanvas {
     this.delayCurve = state.modules.delay.curve.slice();
     this.delaySpread = Number(state.modules.delay.spread) || 0;
     this.delayBypassed = Boolean(state.modules.delay.bypass);
+    if (state.modules.pan) {
+      this.panCurve = state.modules.pan.curvePan.slice();
+      this.panMode = state.modules.pan.mode || 'curve';
+      this.panBypassed = Boolean(state.modules.pan.bypass);
+    }
     this.dirty = true;
+  }
+
+  /**
+   * Shifts the offscreen waterfall down by 2px using GPU-accelerated drawImage
+   * and paints only the top 2px horizontal slice from the latest postDb spectrum.
+   */
+  pushWaterfallSlice() {
+    if (!this.wfCtx || !this.wfRowImage || this.wfWidth < 2 || this.wfHeight <= WF_SLICE_PX) return;
+
+    const w = this.wfWidth;
+    const h = this.wfHeight;
+    const wfCtx = this.wfCtx;
+
+    // Fast vertical scroll (no getImageData!)
+    wfCtx.drawImage(this.wfCanvas, 0, 0, w, h - WF_SLICE_PX, 0, WF_SLICE_PX, w, h - WF_SLICE_PX);
+
+    const data = this.wfRowImage.data;
+    const post = this.postDb;
+    const pts = this.visPoints;
+    const lutR = this.wfLutR;
+    const lutG = this.wfLutG;
+    const lutB = this.wfLutB;
+    const dbFloor = SPEC_DB_MIN;
+    const dbCeil = -4;
+    const invSpan = 1 / (dbCeil - dbFloor);
+    const maxPt = pts - 1;
+    const invW = w > 1 ? 1 / (w - 1) : 0;
+
+    for (let x = 0; x < w; x++) {
+      const fIdx = x * invW * maxPt;
+      const lo = Math.floor(fIdx);
+      const hi = lo < maxPt ? lo + 1 : lo;
+      const frac = fIdx - lo;
+      const db = post[lo] * (1 - frac) + post[hi] * frac;
+
+      let norm = (db - dbFloor) * invSpan;
+      if (norm < 0) norm = 0;
+      else if (norm > 1) norm = 1;
+      // Gentle perceptual gamma to reveal midrange spectral detail clearly
+      const idx = Math.round(Math.pow(norm, 1.18) * 255);
+
+      const r = lutR[idx];
+      const g = lutG[idx];
+      const b = lutB[idx];
+
+      // Write both rows of the 2px slice
+      const p0 = x * 4;
+      data[p0] = r;
+      data[p0 + 1] = g;
+      data[p0 + 2] = b;
+      data[p0 + 3] = 255;
+
+      const p1 = (w + x) * 4;
+      data[p1] = r;
+      data[p1 + 1] = g;
+      data[p1 + 2] = b;
+      data[p1 + 3] = 255;
+    }
+
+    wfCtx.putImageData(this.wfRowImage, 0, 0);
   }
 
   /**
@@ -140,7 +303,6 @@ export class SpectrumCanvas {
       let prePeak = 0;
       let postPeak = 0;
       if (k0 === k1) {
-        // Linear interpolation between adjacent FFT bins in low frequencies
         const exactBin = f0 / binHz;
         const lo = Math.max(0, Math.min(numBins - 1, Math.floor(exactBin)));
         const hi = Math.min(numBins - 1, lo + 1);
@@ -159,7 +321,6 @@ export class SpectrumCanvas {
       const clampedPre = Math.max(SPEC_DB_MIN, Math.min(SPEC_DB_MAX, rawPreDb));
       const clampedPost = Math.max(SPEC_DB_MIN, Math.min(SPEC_DB_MAX, rawPostDb));
 
-      // Smooth temporal response (faster attack, smooth release)
       const prevPre = this.preDb[i];
       const prevPost = this.postDb[i];
       this.preDb[i] = clampedPre > prevPre
@@ -170,6 +331,7 @@ export class SpectrumCanvas {
         : prevPost * 0.76 + clampedPost * 0.24;
     }
 
+    this.pushWaterfallSlice();
     this.dirty = true;
   }
 
@@ -231,6 +393,24 @@ export class SpectrumCanvas {
     return Number(t.toFixed(3));
   }
 
+  // Pan: -1.0 (Left) at top (box.y), 0.0 (Center) at middle, +1.0 (Right) at bottom (box.y + box.h)
+  panToY(pan, box) {
+    const clamped = Math.max(-1, Math.min(1, pan));
+    return box.y + ((clamped + 1) * 0.5) * box.h;
+  }
+
+  yToPan(y, box) {
+    const t = Math.max(0, Math.min(1, (y - box.y) / box.h));
+    const pan = t * 2 - 1;
+    return Math.abs(pan) < 0.03 ? 0 : Number(pan.toFixed(3));
+  }
+
+  formatPanReadout(pan) {
+    const pct = Math.round(Math.abs(pan) * 100);
+    if (pct < 2) return 'C';
+    return pan < 0 ? `L ${pct}%` : `R ${pct}%`;
+  }
+
   // --- Pointer interaction for direct curve drawing ---
 
   getLocalCoords(event) {
@@ -251,7 +431,8 @@ export class SpectrumCanvas {
     const band = this.xToBand(x, box);
     const db = this.yToFilterDb(y, box);
     const ms = Math.round(this.yToDelayNorm(y, box) * 2000);
-    this.hover = { x, y, freq, db, ms, band };
+    const pan = this.yToPan(y, box);
+    this.hover = { x, y, freq, db, ms, pan, band };
     if (this.callbacks.onHover) {
       this.callbacks.onHover(this.hover);
     }
@@ -304,6 +485,28 @@ export class SpectrumCanvas {
         this.callbacks.onDelayCurveChange(this.delayCurve.slice());
       }
       this.dirty = true;
+    } else if (this.editMode === 'pan') {
+      const targetVal = this.yToPan(y, box);
+      const prevVal = this.lastBand >= 0 ? this.panCurve[this.lastBand] : targetVal;
+      const startB = this.lastBand >= 0 ? this.lastBand : band;
+
+      if (startB === band) {
+        this.panCurve[band] = targetVal;
+      } else {
+        const step = band > startB ? 1 : -1;
+        const dist = Math.abs(band - startB);
+        for (let i = 0; i <= dist; i++) {
+          const b = startB + i * step;
+          const frac = dist === 0 ? 1 : i / dist;
+          const v = prevVal * (1 - frac) + targetVal * frac;
+          this.panCurve[b] = Math.abs(v) < 0.03 ? 0 : Number(v.toFixed(3));
+        }
+      }
+      this.lastBand = band;
+      if (this.callbacks.onPanCurveChange) {
+        this.callbacks.onPanCurveChange(this.panCurve.slice());
+      }
+      this.dirty = true;
     }
   }
 
@@ -311,7 +514,7 @@ export class SpectrumCanvas {
     if (event.button !== 0) return;
     const { x, y } = this.getLocalCoords(event);
     this.updateHover(x, y);
-    if (this.editMode === 'filter' || this.editMode === 'delay') {
+    if (this.editMode === 'filter' || this.editMode === 'delay' || this.editMode === 'pan') {
       this.isDrawing = true;
       this.lastBand = -1;
       try {
@@ -371,6 +574,7 @@ export class SpectrumCanvas {
     const w = this.width;
     const h = this.height;
     const box = this.getPlotBox();
+    const isWaterfall = this.viewMode === 'waterfall';
 
     // Deep obsidian oscilloscope screen background
     ctx.fillStyle = '#07090e';
@@ -380,18 +584,32 @@ export class SpectrumCanvas {
     ctx.fillStyle = '#0a0d14';
     ctx.fillRect(box.x, box.y, box.w, box.h);
 
-    // 1. Graticule Grid (Logarithmic Frequency + dB / ms)
+    // In Waterfall mode, paint the scrolling 2D spectrogram underneath the graticule & curves
+    if (isWaterfall && this.wfWidth > 0 && this.wfHeight > 0) {
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(box.x, box.y, box.w, box.h);
+      ctx.clip();
+      ctx.drawImage(this.wfCanvas, box.x, box.y, box.w, box.h);
+      ctx.restore();
+    }
+
+    // 1. Graticule Grid (Logarithmic Frequency + Left/Right Axes)
     ctx.save();
     ctx.lineWidth = 1;
     ctx.font = '11px "JetBrains Mono", ui-monospace, monospace';
     ctx.textBaseline = 'middle';
 
-    // Vertical log frequency lines
+    // Vertical log frequency lines (shared identically between Curves and Waterfall)
     for (const f of FREQ_TICKS) {
       const x = Math.round(this.freqToX(f, box)) + 0.5;
-      ctx.strokeStyle = f === 100 || f === 1000 || f === 10000
-        ? 'rgba(148, 163, 184, 0.16)'
-        : 'rgba(148, 163, 184, 0.08)';
+      ctx.strokeStyle = isWaterfall
+        ? (f === 100 || f === 1000 || f === 10000
+          ? 'rgba(226, 232, 240, 0.22)'
+          : 'rgba(226, 232, 240, 0.1)')
+        : (f === 100 || f === 1000 || f === 10000
+          ? 'rgba(148, 163, 184, 0.16)'
+          : 'rgba(148, 163, 184, 0.08)');
       ctx.beginPath();
       ctx.moveTo(x, box.y);
       ctx.lineTo(x, box.y + box.h);
@@ -405,29 +623,56 @@ export class SpectrumCanvas {
     // Horizontal scale lines
     for (const db of DB_TICKS) {
       const y = Math.round(this.filterDbToY(db, box)) + 0.5;
-      ctx.strokeStyle = db === 0
-        ? 'rgba(148, 163, 184, 0.24)'
-        : 'rgba(148, 163, 184, 0.08)';
-      ctx.beginPath();
-      ctx.moveTo(box.x, y);
-      ctx.lineTo(box.x + box.w, y);
-      ctx.stroke();
+      if (!isWaterfall || this.editMode === 'filter') {
+        ctx.strokeStyle = db === 0
+          ? 'rgba(148, 163, 184, 0.24)'
+          : 'rgba(148, 163, 184, 0.08)';
+        ctx.beginPath();
+        ctx.moveTo(box.x, y);
+        ctx.lineTo(box.x + box.w, y);
+        ctx.stroke();
+      }
 
-      ctx.fillStyle = db === 0 ? '#94a3b8' : '#64748b';
-      ctx.textAlign = 'right';
-      const label = db === -60 ? '-∞' : db > 0 ? `+${db}` : `${db}`;
-      ctx.fillText(label, box.x - 8, y);
+      if (!isWaterfall || this.editMode === 'filter') {
+        ctx.fillStyle = db === 0 ? '#94a3b8' : '#64748b';
+        ctx.textAlign = 'right';
+        const label = db === -60 ? '-∞' : db > 0 ? `+${db}` : `${db}`;
+        ctx.fillText(label, box.x - 8, y);
+      }
     }
 
     // Left axis unit label
-    ctx.fillStyle = '#475569';
     ctx.textAlign = 'right';
-    ctx.fillText('dB', box.x - 8, box.y - 10);
+    if (isWaterfall && this.editMode !== 'filter') {
+      ctx.fillStyle = '#64748b';
+      ctx.fillText('NOW', box.x - 8, box.y + 6);
+      ctx.fillText('−t', box.x - 8, box.y + box.h - 6);
+      ctx.fillStyle = '#475569';
+      ctx.fillText('WF', box.x - 8, box.y - 10);
+    } else {
+      ctx.fillStyle = '#475569';
+      ctx.fillText('dB', box.x - 8, box.y - 10);
+    }
 
-    // Right axis: Delay ms scale when in delay edit mode, otherwise Spectrum dBFS
-    if (this.editMode === 'delay') {
+    // Right axis: Pan (L/C/R), Delay (ms), or Spectrum (FS)
+    ctx.textAlign = 'left';
+    if (this.editMode === 'pan') {
+      const panTicks = [
+        { val: -1, label: 'L' },
+        { val: -0.5, label: '50' },
+        { val: 0, label: 'C' },
+        { val: 0.5, label: '50' },
+        { val: 1, label: 'R' },
+      ];
+      for (const tick of panTicks) {
+        const y = Math.round(this.panToY(tick.val, box)) + 0.5;
+        ctx.fillStyle = tick.val === 0 ? '#f0abfc' : '#e879f9';
+        ctx.fillText(tick.label, box.x + box.w + 8, y);
+      }
+      ctx.fillStyle = '#c026d3';
+      ctx.fillText('PAN', box.x + box.w + 8, box.y - 10);
+    } else if (this.editMode === 'delay') {
       const msTicks = [2000, 1500, 1000, 500, 0];
-      ctx.textAlign = 'left';
       for (const ms of msTicks) {
         const y = Math.round(this.delayNormToY(ms / 2000, box)) + 0.5;
         ctx.fillStyle = '#a78bfa';
@@ -435,9 +680,30 @@ export class SpectrumCanvas {
       }
       ctx.fillStyle = '#7c3aed';
       ctx.fillText('ms', box.x + box.w + 8, box.y - 10);
+    } else if (isWaterfall) {
+      // Compact vertical colormap legend on the right edge in Waterfall view mode
+      const barX = box.x + box.w + 10;
+      const barW = 8;
+      const barY = box.y + 8;
+      const barH = Math.max(40, box.h - 16);
+      const grad = ctx.createLinearGradient(0, barY, 0, barY + barH);
+      grad.addColorStop(0.0, '#fef3c7');
+      grad.addColorStop(0.18, '#f59e0b');
+      grad.addColorStop(0.46, '#22d3ee');
+      grad.addColorStop(0.76, '#1e1b4b');
+      grad.addColorStop(1.0, '#07090e');
+      ctx.fillStyle = grad;
+      ctx.fillRect(barX, barY, barW, barH);
+      ctx.strokeStyle = 'rgba(148, 163, 184, 0.25)';
+      ctx.strokeRect(barX + 0.5, barY + 0.5, barW - 1, barH - 1);
+
+      ctx.fillStyle = '#64748b';
+      ctx.fillText('0', barX + 12, barY + 4);
+      ctx.fillText('-84', barX + 12, barY + barH - 4);
+      ctx.fillStyle = '#475569';
+      ctx.fillText('dB', box.x + box.w + 8, box.y - 10);
     } else {
       const specTicks = [0, -24, -48, -72];
-      ctx.textAlign = 'left';
       for (const sdb of specTicks) {
         const y = Math.round(this.specDbToY(sdb, box)) + 0.5;
         ctx.fillStyle = '#475569';
@@ -454,32 +720,37 @@ export class SpectrumCanvas {
     ctx.rect(box.x, box.y, box.w, box.h);
     ctx.clip();
 
-    // 2. Draw Pre-FX Ghost Spectrum
-    this.drawSpectrumTrace(ctx, this.preDb, box, false);
+    // 2. Draw Pre-FX & Post-FX Traces in Curves mode
+    if (!isWaterfall) {
+      this.drawSpectrumTrace(ctx, this.preDb, box, false);
+      this.drawSpectrumTrace(ctx, this.postDb, box, true);
+    }
 
-    // 3. Draw Post-FX Luminous Spectrum
-    this.drawSpectrumTrace(ctx, this.postDb, box, true);
-
-    // 4. Draw Editable Curve Overlay (Filter or Spectral Delay)
+    // 3. Draw Editable Curve Overlay (Filter, Spectral Delay, or Spectral Pan)
     if (this.editMode === 'filter') {
       this.drawFilterCurveOverlay(ctx, box, true);
     } else if (this.editMode === 'delay') {
       this.drawDelayCurveOverlay(ctx, box, true);
+    } else if (this.editMode === 'pan') {
+      this.drawPanCurveOverlay(ctx, box, true);
     } else {
-      // Subtle passive indicator of active filter or delay curve in View mode
+      // Passive subtle curve indicators in View mode
       if (!this.filterBypassed) {
         this.drawFilterCurveOverlay(ctx, box, false);
       }
       if (!this.delayBypassed) {
         this.drawDelayCurveOverlay(ctx, box, false);
       }
+      if (!this.panBypassed && this.panMode === 'curve') {
+        this.drawPanCurveOverlay(ctx, box, false);
+      }
     }
 
-    // 5. Crosshair & Readout HUD
+    // 4. Crosshair & Readout HUD
     if (this.hover) {
       const hx = Math.round(this.hover.x) + 0.5;
       const hy = Math.round(this.hover.y) + 0.5;
-      ctx.strokeStyle = 'rgba(226, 232, 240, 0.25)';
+      ctx.strokeStyle = 'rgba(226, 232, 240, 0.3)';
       ctx.setLineDash([3, 3]);
       ctx.lineWidth = 1;
       ctx.beginPath();
@@ -490,24 +761,28 @@ export class SpectrumCanvas {
       ctx.stroke();
       ctx.setLineDash([]);
 
-      // Coordinate readout badge (top-right inside plot)
       const fStr = this.hover.freq >= 1000
         ? `${(this.hover.freq / 1000).toFixed(2)} kHz`
         : `${Math.round(this.hover.freq)} Hz`;
-      const valStr = this.editMode === 'delay'
-        ? `${this.hover.ms} ms`
-        : this.hover.db <= -59.5
+      let valStr;
+      if (this.editMode === 'pan') {
+        valStr = this.formatPanReadout(this.hover.pan);
+      } else if (this.editMode === 'delay') {
+        valStr = `${this.hover.ms} ms`;
+      } else {
+        valStr = this.hover.db <= -59.5
           ? '-∞ dB'
           : `${this.hover.db >= 0 ? '+' : ''}${this.hover.db.toFixed(1)} dB`;
+      }
       const hudText = `${fStr}  ·  ${valStr}  ·  B${this.hover.band + 1}`;
 
       ctx.font = '11px "JetBrains Mono", ui-monospace, monospace';
       const tw = ctx.measureText(hudText).width;
       const hudX = box.x + box.w - tw - 22;
       const hudY = box.y + 10;
-      ctx.fillStyle = 'rgba(9, 11, 16, 0.88)';
+      ctx.fillStyle = 'rgba(9, 11, 16, 0.9)';
       ctx.fillRect(hudX, hudY, tw + 14, 22);
-      ctx.strokeStyle = 'rgba(148, 163, 184, 0.25)';
+      ctx.strokeStyle = 'rgba(148, 163, 184, 0.28)';
       ctx.strokeRect(hudX + 0.5, hudY + 0.5, tw + 13, 21);
       ctx.fillStyle = '#e2e8f0';
       ctx.textAlign = 'left';
@@ -534,7 +809,6 @@ export class SpectrumCanvas {
     }
 
     if (isPost) {
-      // Save path for fill
       ctx.save();
       ctx.lineTo(box.x + box.w, box.y + box.h);
       ctx.lineTo(box.x, box.y + box.h);
@@ -547,7 +821,6 @@ export class SpectrumCanvas {
       ctx.fill();
       ctx.restore();
 
-      // Re-stroke luminous phosphor cyan line
       ctx.beginPath();
       for (let i = 0; i < pts; i++) {
         const x = box.x + (i / (pts - 1)) * box.w;
@@ -571,8 +844,7 @@ export class SpectrumCanvas {
     const zeroY = this.filterDbToY(0, box);
 
     if (interactive) {
-      // 0 dB unity reference dashed line
-      ctx.strokeStyle = 'rgba(16, 185, 129, 0.35)';
+      ctx.strokeStyle = 'rgba(16, 185, 129, 0.45)';
       ctx.setLineDash([4, 4]);
       ctx.lineWidth = 1;
       ctx.beginPath();
@@ -581,20 +853,18 @@ export class SpectrumCanvas {
       ctx.stroke();
       ctx.setLineDash([]);
 
-      // 64 discrete band bars
       for (let b = 0; b < NUM_BANDS; b++) {
         const bx = box.x + b * bandW;
         const by = this.filterDbToY(curve[b], box);
         ctx.fillStyle = curve[b] <= -59.5
-          ? 'rgba(244, 63, 94, 0.14)'
-          : 'rgba(16, 185, 129, 0.16)';
+          ? 'rgba(244, 63, 94, 0.2)'
+          : 'rgba(16, 185, 129, 0.2)';
         const barTop = Math.min(by, zeroY);
         const barH = Math.max(1, Math.abs(by - zeroY));
         ctx.fillRect(bx + 0.5, barTop, Math.max(1, bandW - 1), barH);
       }
     }
 
-    // Continuous curve line
     ctx.beginPath();
     for (let b = 0; b < NUM_BANDS; b++) {
       const cx = this.bandToX(b, box);
@@ -602,8 +872,8 @@ export class SpectrumCanvas {
       if (b === 0) ctx.moveTo(cx, cy);
       else ctx.lineTo(cx, cy);
     }
-    ctx.strokeStyle = interactive ? '#10b981' : 'rgba(16, 185, 129, 0.38)';
-    ctx.lineWidth = interactive ? 2.2 : 1.2;
+    ctx.strokeStyle = interactive ? '#10b981' : 'rgba(16, 185, 129, 0.48)';
+    ctx.lineWidth = interactive ? 2.2 : 1.25;
     ctx.stroke();
   }
 
@@ -613,16 +883,14 @@ export class SpectrumCanvas {
     const bandW = box.w / NUM_BANDS;
 
     if (interactive) {
-      // Base 64-band delay bars
       for (let b = 0; b < NUM_BANDS; b++) {
         const bx = box.x + b * bandW;
         const by = this.delayNormToY(curve[b], box);
-        ctx.fillStyle = 'rgba(167, 139, 250, 0.18)';
+        ctx.fillStyle = 'rgba(167, 139, 250, 0.22)';
         ctx.fillRect(bx + 0.5, by, Math.max(1, bandW - 1), box.y + box.h - by);
       }
     }
 
-    // Drawn base curve
     ctx.beginPath();
     for (let b = 0; b < NUM_BANDS; b++) {
       const cx = this.bandToX(b, box);
@@ -630,11 +898,10 @@ export class SpectrumCanvas {
       if (b === 0) ctx.moveTo(cx, cy);
       else ctx.lineTo(cx, cy);
     }
-    ctx.strokeStyle = interactive ? '#a78bfa' : 'rgba(167, 139, 250, 0.35)';
-    ctx.lineWidth = interactive ? 2.0 : 1.1;
+    ctx.strokeStyle = interactive ? '#a78bfa' : 'rgba(167, 139, 250, 0.45)';
+    ctx.lineWidth = interactive ? 2.0 : 1.2;
     ctx.stroke();
 
-    // Effective tilted curve when Spread/Tilt is non-zero
     if (interactive && Math.abs(spread) > 0.01) {
       ctx.beginPath();
       for (let b = 0; b < NUM_BANDS; b++) {
@@ -651,5 +918,47 @@ export class SpectrumCanvas {
       ctx.stroke();
       ctx.setLineDash([]);
     }
+  }
+
+  drawPanCurveOverlay(ctx, box, interactive) {
+    const curve = this.panCurve;
+    const bandW = box.w / NUM_BANDS;
+    const midY = Math.round(this.panToY(0, box)) + 0.5;
+
+    if (interactive) {
+      // Dashed Center (C = 0%) reference line
+      ctx.strokeStyle = 'rgba(232, 121, 249, 0.55)';
+      ctx.setLineDash([5, 4]);
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(box.x, midY);
+      ctx.lineTo(box.x + box.w, midY);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      // 64 discrete pan bars rising from center toward L (top) or descending toward R (bottom)
+      for (let b = 0; b < NUM_BANDS; b++) {
+        const bx = box.x + b * bandW;
+        const by = this.panToY(curve[b], box);
+        const barTop = Math.min(by, midY);
+        const barH = Math.max(1, Math.abs(by - midY));
+        ctx.fillStyle = curve[b] < 0
+          ? 'rgba(232, 121, 249, 0.28)'
+          : 'rgba(192, 38, 211, 0.28)';
+        ctx.fillRect(bx + 0.5, barTop, Math.max(1, bandW - 1), barH);
+      }
+    }
+
+    // Continuous pan curve stroke
+    ctx.beginPath();
+    for (let b = 0; b < NUM_BANDS; b++) {
+      const cx = this.bandToX(b, box);
+      const cy = this.panToY(curve[b], box);
+      if (b === 0) ctx.moveTo(cx, cy);
+      else ctx.lineTo(cx, cy);
+    }
+    ctx.strokeStyle = interactive ? '#e879f9' : 'rgba(232, 121, 249, 0.45)';
+    ctx.lineWidth = interactive ? 2.2 : 1.25;
+    ctx.stroke();
   }
 }

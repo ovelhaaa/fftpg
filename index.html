@@ -37,6 +37,9 @@
           <option value="dispersive-laser-delay">Dispersive Laser Delay</option>
           <option value="additive-ghost">Additive Ghost</option>
           <option value="broken-codec-lofi">Broken Codec Lo-Fi</option>
+          <option value="harmonic-noise-choir">Harmonic Noise Choir</option>
+          <option value="stereo-bin-prism">Stereo Bin Prism</option>
+          <option value="glitch-frame-crusher">Glitch Frame Crusher</option>
         </select>
 
         <button type="button" id="btn-export-json" class="nav-action-btn">Exportar JSON</button>
@@ -51,6 +54,18 @@
       </nav>
 
       <div class="topbar-cta">
+        <button
+          type="button"
+          id="btn-rec-toggle"
+          class="rec-btn"
+          aria-pressed="false"
+          aria-label="Gravar saída de áudio"
+        >
+          <span class="rec-dot" aria-hidden="true"></span>
+          <span id="rec-btn-label">Rec</span>
+          <span id="rec-timer" class="rec-timer mono-readout">00:00</span>
+        </button>
+
         <button
           type="button"
           id="btn-audio-toggle"
@@ -302,6 +317,29 @@
             </div>
 
             <div class="canvas-toolbar-right">
+              <div class="seg-group" role="group" aria-label="Modo de visualização do analisador">
+                <button
+                  type="button"
+                  id="btn-view-curves"
+                  class="seg-btn is-selected"
+                  data-canvas-view="curves"
+                  aria-pressed="true"
+                >
+                  Curvas
+                </button>
+                <button
+                  type="button"
+                  id="btn-view-waterfall"
+                  class="seg-btn"
+                  data-canvas-view="waterfall"
+                  aria-pressed="false"
+                >
+                  Waterfall
+                </button>
+              </div>
+
+              <span class="canvas-toolbar-sep" aria-hidden="true"></span>
+
               <div class="seg-group" role="group" aria-label="Modo de edição no canvas">
                 <button
                   type="button"
@@ -309,7 +347,7 @@
                   class="seg-btn is-selected"
                   data-canvas-mode="view"
                 >
-                  Espectro
+                  Ver
                 </button>
                 <button
                   type="button"
@@ -317,7 +355,7 @@
                   class="seg-btn"
                   data-canvas-mode="filter"
                 >
-                  Desenhar Filtro
+                  Filtro
                 </button>
                 <button
                   type="button"
@@ -325,7 +363,15 @@
                   class="seg-btn"
                   data-canvas-mode="delay"
                 >
-                  Desenhar Delay
+                  Delay
+                </button>
+                <button
+                  type="button"
+                  id="btn-canvas-pan"
+                  class="seg-btn"
+                  data-canvas-mode="pan"
+                >
+                  Pan
                 </button>
               </div>
 
@@ -340,6 +386,13 @@
                 <button type="button" id="btn-canvas-delay-up" class="btn-sm">Rampa +</button>
                 <button type="button" id="btn-canvas-delay-down" class="btn-sm">Rampa −</button>
               </div>
+
+              <div id="canvas-pan-tools" class="canvas-curve-tools" hidden>
+                <button type="button" id="btn-canvas-pan-center" class="btn-sm">Centro</button>
+                <button type="button" id="btn-canvas-pan-alternate" class="btn-sm">Alternar</button>
+                <button type="button" id="btn-canvas-pan-fan" class="btn-sm">Leque L→R</button>
+                <button type="button" id="btn-canvas-pan-smooth" class="btn-sm">Suavizar</button>
+              </div>
             </div>
           </div>
 
@@ -347,6 +400,7 @@
             <canvas
               id="spectrum-canvas"
               data-testid="spectrum-canvas"
+              data-view-mode="curves"
               data-edit-mode="view"
               aria-label="Analisador espectral interativo de 20 Hz a 20 kHz"
             ></canvas>
@@ -359,10 +413,10 @@
           <div id="signal-flow-chain" class="flow-chain"></div>
         </div>
 
-        <!-- Reorderable 6-Module Spectral Rack -->
+        <!-- Reorderable 9-Module Spectral Rack (3x3 Desktop Grid) -->
         <div class="rack-header">
           <h2 class="panel-title">Cadeia Modular Espectral</h2>
-          <span class="panel-meta">Arraste qualquer módulo para reordenar sem interromper o áudio</span>
+          <span class="panel-meta">Arraste qualquer módulo pela alça ⋮⋮ para reordenar sem interromper o áudio</span>
         </div>
 
         <div

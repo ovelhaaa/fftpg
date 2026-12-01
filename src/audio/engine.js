@@ -31,6 +31,7 @@ export class SpectralAudioEngine {
     this.synthLfo = null;
     this.synthStep = 0;
     this.percStep = 0;
+    this.nextNoteTime = 0;
     this.pinkBuffer = null;
     this.noiseBuffer = null;
 
@@ -47,6 +48,22 @@ export class SpectralAudioEngine {
     this.micStream = null;
     this.micSourceNode = null;
     this.micGainNode = null;
+
+    // Anti-click STFT reconfiguration fade tracking
+    this.masterNominalGain = 0.85;
+    this.currentStftSig = { fftSize: 2048, overlap: 4, windowType: 'hann' };
+    this.pendingReconfigTimer = null;
+    this.fadeRestoreTimer = null;
+    this.awaitingReconfigFadeIn = false;
+
+    // Direct output recorder state
+    this.recordDestNode = null;
+    this.mediaRecorder = null;
+    this.recordedChunks = [];
+    this.isRecording = false;
+    this.recordStartTime = 0;
+    this.recordMimeType = '';
+    this.recordStopResolver = null;
 
     // Pending initial DSP state
     this.lastState = null;
@@ -94,20 +111,34 @@ export class SpectralAudioEngine {
         if (!msg) return;
         if (msg.type === 'spectrum' && this.callbacks.onSpectrum) {
           this.callbacks.onSpectrum(msg);
-        } else if (msg.type === 'configured' && this.callbacks.onConfigured) {
-          this.callbacks.onConfigured(msg);
+        } else if (msg.type === 'configured') {
+          this.fadeInMasterAfterReconfig();
+          if (this.callbacks.onConfigured) {
+            this.callbacks.onConfigured(msg);
+          }
         }
       };
 
       this.masterGainNode = this.ctx.createGain();
-      this.masterGainNode.gain.value = 0.85;
+      this.masterGainNode.gain.value = this.masterNominalGain;
 
       this.inputGainNode.connect(this.workletNode);
       this.workletNode.connect(this.masterGainNode);
       this.masterGainNode.connect(this.ctx.destination);
 
+      if (initialState && initialState.global) {
+        this.currentStftSig = {
+          fftSize: initialState.global.fftSize || 2048,
+          overlap: initialState.global.overlap || 4,
+          windowType: initialState.global.windowType || 'hann',
+        };
+      }
+
       if (initialState) {
-        this.applyFullState(initialState);
+        this.workletNode.port.postMessage({
+          type: 'fullState',
+          state: initialState,
+        });
       }
     }
 
@@ -120,10 +151,21 @@ export class SpectralAudioEngine {
   }
 
   async stop() {
+    if (this.isRecording) {
+      await this.stopRecording();
+    }
+
     this.isRunning = false;
+    this.clearReconfigTimers();
     this.stopInternalGenerator();
     this.stopFileSource(true);
     this.stopMic();
+
+    if (this.ctx && this.masterGainNode) {
+      const now = this.ctx.currentTime;
+      this.masterGainNode.gain.cancelScheduledValues(now);
+      this.masterGainNode.gain.setValueAtTime(this.masterNominalGain, now);
+    }
 
     if (this.ctx && this.ctx.state === 'running') {
       await this.ctx.suspend();
@@ -134,15 +176,81 @@ export class SpectralAudioEngine {
     return this.ctx ? this.ctx.sampleRate : 48000;
   }
 
+  clearReconfigTimers() {
+    if (this.pendingReconfigTimer !== null) {
+      window.clearTimeout(this.pendingReconfigTimer);
+      this.pendingReconfigTimer = null;
+    }
+    if (this.fadeRestoreTimer !== null) {
+      window.clearTimeout(this.fadeRestoreTimer);
+      this.fadeRestoreTimer = null;
+    }
+    this.awaitingReconfigFadeIn = false;
+  }
+
+  fadeInMasterAfterReconfig() {
+    if (!this.awaitingReconfigFadeIn) return;
+    this.awaitingReconfigFadeIn = false;
+    if (this.fadeRestoreTimer !== null) {
+      window.clearTimeout(this.fadeRestoreTimer);
+      this.fadeRestoreTimer = null;
+    }
+    if (!this.ctx || !this.masterGainNode) return;
+    const now = this.ctx.currentTime;
+    this.masterGainNode.gain.cancelScheduledValues(now);
+    const current = Math.max(0.0001, this.masterGainNode.gain.value);
+    this.masterGainNode.gain.setValueAtTime(current, now);
+    this.masterGainNode.gain.linearRampToValueAtTime(this.masterNominalGain, now + 0.015);
+  }
+
+  scheduleMasterFadeForReconfig(sendMessageFn) {
+    if (!this.workletNode) return;
+
+    // If audio context is not actively running, apply immediately with gain restored
+    if (!this.ctx || !this.masterGainNode || this.ctx.state !== 'running') {
+      this.clearReconfigTimers();
+      if (this.ctx && this.masterGainNode) {
+        const now = this.ctx.currentTime;
+        this.masterGainNode.gain.cancelScheduledValues(now);
+        this.masterGainNode.gain.setValueAtTime(this.masterNominalGain, now);
+      }
+      sendMessageFn();
+      return;
+    }
+
+    this.clearReconfigTimers();
+    const now = this.ctx.currentTime;
+    this.masterGainNode.gain.cancelScheduledValues(now);
+    const current = Math.max(0.0001, this.masterGainNode.gain.value);
+    this.masterGainNode.gain.setValueAtTime(current, now);
+    this.masterGainNode.gain.linearRampToValueAtTime(0.0001, now + 0.01);
+
+    this.awaitingReconfigFadeIn = true;
+    this.pendingReconfigTimer = window.setTimeout(() => {
+      this.pendingReconfigTimer = null;
+      sendMessageFn();
+
+      // Safety fallback in case the context suspends or response is delayed
+      this.fadeRestoreTimer = window.setTimeout(() => {
+        this.fadeRestoreTimer = null;
+        this.fadeInMasterAfterReconfig();
+      }, 120);
+    }, 11);
+  }
+
   // --- Worklet messaging ---
 
   configureStft(fftSize, overlap, windowType) {
+    this.currentStftSig = { fftSize, overlap, windowType };
     if (!this.workletNode) return;
-    this.workletNode.port.postMessage({
-      type: 'configure',
-      fftSize,
-      overlap,
-      windowType,
+    this.scheduleMasterFadeForReconfig(() => {
+      if (!this.workletNode) return;
+      this.workletNode.port.postMessage({
+        type: 'configure',
+        fftSize,
+        overlap,
+        windowType,
+      });
     });
   }
 
@@ -175,10 +283,37 @@ export class SpectralAudioEngine {
   applyFullState(state) {
     this.lastState = state;
     if (!this.workletNode) return;
-    this.workletNode.port.postMessage({
-      type: 'fullState',
-      state,
-    });
+
+    const g = (state && state.global) || {};
+    const nextFft = g.fftSize || this.currentStftSig.fftSize;
+    const nextOverlap = g.overlap || this.currentStftSig.overlap;
+    const nextWindow = g.windowType || this.currentStftSig.windowType;
+
+    const willReconfigure =
+      nextFft !== this.currentStftSig.fftSize ||
+      nextOverlap !== this.currentStftSig.overlap ||
+      nextWindow !== this.currentStftSig.windowType;
+
+    this.currentStftSig = {
+      fftSize: nextFft,
+      overlap: nextOverlap,
+      windowType: nextWindow,
+    };
+
+    if (willReconfigure) {
+      this.scheduleMasterFadeForReconfig(() => {
+        if (!this.workletNode) return;
+        this.workletNode.port.postMessage({
+          type: 'fullState',
+          state,
+        });
+      });
+    } else {
+      this.workletNode.port.postMessage({
+        type: 'fullState',
+        state,
+      });
+    }
   }
 
   setInputGain(gain) {
@@ -322,13 +457,12 @@ export class SpectralAudioEngine {
     const arpOrder = [0, 2, 3, 4, 2, 1, 3, 4];
 
     this.synthStep = 0;
-    const stepMs = 240;
+    const stepSec = 0.24;
+    const lookaheadMs = 25;
+    const scheduleAheadSec = 0.1;
+    this.nextNoteTime = ctx.currentTime + 0.02;
 
-    const triggerStep = () => {
-      if (!this.isRunning || this.sourceType !== 'internal' || this.internalMode !== 'synth') {
-        return;
-      }
-      const now = ctx.currentTime;
+    const scheduleStep = (time) => {
       const chordIdx = Math.floor(this.synthStep / 8) % chords.length;
       const stepInBar = this.synthStep % 8;
       const chord = chords[chordIdx];
@@ -343,24 +477,24 @@ export class SpectralAudioEngine {
 
           oscA.type = 'sawtooth';
           oscB.type = 'sawtooth';
-          oscA.frequency.setValueAtTime(freq, now);
-          oscB.frequency.setValueAtTime(freq * 1.0045, now); // subtle detune
-          pan.pan.setValueAtTime((idx - 1.5) * 0.35, now);
+          oscA.frequency.setValueAtTime(freq, time);
+          oscB.frequency.setValueAtTime(freq * 1.0045, time); // subtle detune
+          pan.pan.setValueAtTime((idx - 1.5) * 0.35, time);
 
-          noteGain.gain.setValueAtTime(0.0001, now);
-          noteGain.gain.linearRampToValueAtTime(0.075, now + 0.38);
-          noteGain.gain.exponentialRampToValueAtTime(0.045, now + 1.6);
-          noteGain.gain.exponentialRampToValueAtTime(0.0001, now + 2.05);
+          noteGain.gain.setValueAtTime(0.0001, time);
+          noteGain.gain.linearRampToValueAtTime(0.075, time + 0.38);
+          noteGain.gain.exponentialRampToValueAtTime(0.045, time + 1.6);
+          noteGain.gain.exponentialRampToValueAtTime(0.0001, time + 2.05);
 
           oscA.connect(noteGain);
           oscB.connect(noteGain);
           noteGain.connect(pan);
           pan.connect(filter);
 
-          oscA.start(now);
-          oscB.start(now);
-          oscA.stop(now + 2.1);
-          oscB.stop(now + 2.1);
+          oscA.start(time);
+          oscB.start(time);
+          oscA.stop(time + 2.1);
+          oscB.stop(time + 2.1);
         });
       }
 
@@ -371,127 +505,156 @@ export class SpectralAudioEngine {
       const arpPan = ctx.createStereoPanner();
 
       arpOsc.type = 'sawtooth';
-      arpOsc.frequency.setValueAtTime(arpFreq, now);
-      arpPan.pan.setValueAtTime(Math.sin(this.synthStep * 0.7) * 0.55, now);
+      arpOsc.frequency.setValueAtTime(arpFreq, time);
+      arpPan.pan.setValueAtTime(Math.sin(this.synthStep * 0.7) * 0.55, time);
 
-      arpGain.gain.setValueAtTime(0.0001, now);
-      arpGain.gain.linearRampToValueAtTime(0.085, now + 0.012);
-      arpGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.22);
+      arpGain.gain.setValueAtTime(0.0001, time);
+      arpGain.gain.linearRampToValueAtTime(0.085, time + 0.012);
+      arpGain.gain.exponentialRampToValueAtTime(0.0001, time + 0.22);
 
       arpOsc.connect(arpGain);
       arpGain.connect(arpPan);
       arpPan.connect(filter);
 
-      arpOsc.start(now);
-      arpOsc.stop(now + 0.24);
+      arpOsc.start(time);
+      arpOsc.stop(time + 0.24);
 
       this.synthStep++;
     };
 
-    triggerStep();
-    this.genTimer = window.setInterval(triggerStep, stepMs);
+    const schedulerTick = () => {
+      if (!this.isRunning || this.sourceType !== 'internal' || this.internalMode !== 'synth') {
+        return;
+      }
+      const now = ctx.currentTime;
+      // Guard against background-tab timer throttling causing note bursts
+      if (now - this.nextNoteTime > 0.25) {
+        this.nextNoteTime = now + 0.02;
+      }
+      while (this.nextNoteTime < now + scheduleAheadSec) {
+        scheduleStep(this.nextNoteTime);
+        this.nextNoteTime += stepSec;
+      }
+    };
+
+    schedulerTick();
+    this.genTimer = window.setInterval(schedulerTick, lookaheadMs);
   }
 
   startPercussionLoop() {
     const ctx = this.ctx;
     this.percStep = 0;
-    const stepMs = 122; // ~123 BPM 16th-note grid
+    const stepSec = 0.122; // ~123 BPM 16th-note grid
+    const lookaheadMs = 25;
+    const scheduleAheadSec = 0.1;
+    this.nextNoteTime = ctx.currentTime + 0.02;
 
-    const triggerKick = (now, accent = 1) => {
+    const triggerKick = (time, accent = 1) => {
       const osc = ctx.createOscillator();
       const gain = ctx.createGain();
       osc.type = 'sine';
-      osc.frequency.setValueAtTime(155, now);
-      osc.frequency.exponentialRampToValueAtTime(44, now + 0.09);
+      osc.frequency.setValueAtTime(155, time);
+      osc.frequency.exponentialRampToValueAtTime(44, time + 0.09);
 
-      gain.gain.setValueAtTime(0.65 * accent, now);
-      gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.24);
+      gain.gain.setValueAtTime(0.65 * accent, time);
+      gain.gain.exponentialRampToValueAtTime(0.0001, time + 0.24);
 
       osc.connect(gain);
       gain.connect(this.genGain);
-      osc.start(now);
-      osc.stop(now + 0.25);
+      osc.start(time);
+      osc.stop(time + 0.25);
     };
 
-    const triggerSnare = (now, accent = 1) => {
+    const triggerSnare = (time, accent = 1) => {
       // Filtered noise burst
       const noise = ctx.createBufferSource();
       noise.buffer = this.noiseBuffer;
       const bp = ctx.createBiquadFilter();
       bp.type = 'bandpass';
-      bp.frequency.setValueAtTime(1950, now);
+      bp.frequency.setValueAtTime(1950, time);
       bp.Q.value = 0.9;
 
       const nGain = ctx.createGain();
-      nGain.gain.setValueAtTime(0.42 * accent, now);
-      nGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.14);
+      nGain.gain.setValueAtTime(0.42 * accent, time);
+      nGain.gain.exponentialRampToValueAtTime(0.0001, time + 0.14);
 
       noise.connect(bp);
       bp.connect(nGain);
       nGain.connect(this.genGain);
-      noise.start(now);
-      noise.stop(now + 0.15);
+      noise.start(time);
+      noise.stop(time + 0.15);
 
       // Tonal body
       const body = ctx.createOscillator();
       const bGain = ctx.createGain();
       body.type = 'triangle';
-      body.frequency.setValueAtTime(210, now);
-      body.frequency.exponentialRampToValueAtTime(125, now + 0.06);
-      bGain.gain.setValueAtTime(0.28 * accent, now);
-      bGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.09);
+      body.frequency.setValueAtTime(210, time);
+      body.frequency.exponentialRampToValueAtTime(125, time + 0.06);
+      bGain.gain.setValueAtTime(0.28 * accent, time);
+      bGain.gain.exponentialRampToValueAtTime(0.0001, time + 0.09);
 
       body.connect(bGain);
       bGain.connect(this.genGain);
-      body.start(now);
-      body.stop(now + 0.1);
+      body.start(time);
+      body.stop(time + 0.1);
     };
 
-    const triggerHat = (now, open = false) => {
+    const triggerHat = (time, open = false) => {
       const noise = ctx.createBufferSource();
       noise.buffer = this.noiseBuffer;
       const hp = ctx.createBiquadFilter();
       hp.type = 'highpass';
-      hp.frequency.setValueAtTime(7200, now);
+      hp.frequency.setValueAtTime(7200, time);
 
       const gain = ctx.createGain();
       const dur = open ? 0.16 : 0.042;
-      gain.gain.setValueAtTime(open ? 0.22 : 0.16, now);
-      gain.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+      gain.gain.setValueAtTime(open ? 0.22 : 0.16, time);
+      gain.gain.exponentialRampToValueAtTime(0.0001, time + dur);
 
       noise.connect(hp);
       hp.connect(gain);
       gain.connect(this.genGain);
-      noise.start(now);
-      noise.stop(now + dur + 0.01);
+      noise.start(time);
+      noise.stop(time + dur + 0.01);
     };
 
-    const triggerStep = () => {
-      if (!this.isRunning || this.sourceType !== 'internal' || this.internalMode !== 'perc') {
-        return;
-      }
-      const now = ctx.currentTime;
+    const scheduleStep = (time) => {
       const s = this.percStep % 16;
 
       if (s === 0 || s === 6 || s === 8 || s === 14) {
-        triggerKick(now, s === 0 || s === 8 ? 1.0 : 0.78);
+        triggerKick(time, s === 0 || s === 8 ? 1.0 : 0.78);
       }
       if (s === 4 || s === 12) {
-        triggerSnare(now, 1.0);
+        triggerSnare(time, 1.0);
       } else if (s === 15) {
-        triggerSnare(now, 0.35);
+        triggerSnare(time, 0.35);
       }
       if (s % 2 === 0) {
-        triggerHat(now, s === 10);
+        triggerHat(time, s === 10);
       } else if (s === 3 || s === 11) {
-        triggerHat(now, false);
+        triggerHat(time, false);
       }
 
       this.percStep++;
     };
 
-    triggerStep();
-    this.genTimer = window.setInterval(triggerStep, stepMs);
+    const schedulerTick = () => {
+      if (!this.isRunning || this.sourceType !== 'internal' || this.internalMode !== 'perc') {
+        return;
+      }
+      const now = ctx.currentTime;
+      // Guard against background-tab timer throttling causing drum bursts
+      if (now - this.nextNoteTime > 0.25) {
+        this.nextNoteTime = now + 0.02;
+      }
+      while (this.nextNoteTime < now + scheduleAheadSec) {
+        scheduleStep(this.nextNoteTime);
+        this.nextNoteTime += stepSec;
+      }
+    };
+
+    schedulerTick();
+    this.genTimer = window.setInterval(schedulerTick, lookaheadMs);
   }
 
   stopInternalGenerator() {
@@ -721,5 +884,144 @@ export class SpectralAudioEngine {
       this.micStream.getTracks().forEach((t) => t.stop());
       this.micStream = null;
     }
+  }
+
+  // --- 4. Direct Master Output Recorder (MediaStreamDestination + MediaRecorder) ---
+
+  pickRecordingMimeType() {
+    if (typeof MediaRecorder === 'undefined' || typeof MediaRecorder.isTypeSupported !== 'function') {
+      return '';
+    }
+    const candidates = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4'];
+    for (let i = 0; i < candidates.length; i++) {
+      if (MediaRecorder.isTypeSupported(candidates[i])) {
+        return candidates[i];
+      }
+    }
+    return '';
+  }
+
+  formatRecordingFilename(mimeType) {
+    const d = new Date();
+    const pad2 = (n) => String(n).padStart(2, '0');
+    const stamp =
+      `${d.getFullYear()}${pad2(d.getMonth() + 1)}${pad2(d.getDate())}-` +
+      `${pad2(d.getHours())}${pad2(d.getMinutes())}${pad2(d.getSeconds())}`;
+    const ext = mimeType && mimeType.includes('mp4') ? 'mp4' : 'webm';
+    return `spectral-lab-take-${stamp}.${ext}`;
+  }
+
+  startRecording() {
+    if (this.isRecording) return true;
+    if (!this.ctx || !this.masterGainNode) {
+      throw new Error('O motor de áudio precisa estar ativo para gravar.');
+    }
+    if (typeof MediaRecorder === 'undefined' || typeof this.ctx.createMediaStreamDestination !== 'function') {
+      throw new Error('Gravação direta (MediaRecorder) não é suportada neste navegador.');
+    }
+
+    if (!this.recordDestNode) {
+      this.recordDestNode = this.ctx.createMediaStreamDestination();
+      this.masterGainNode.connect(this.recordDestNode);
+    }
+
+    const mimeType = this.pickRecordingMimeType();
+    this.recordMimeType = mimeType;
+    this.recordedChunks = [];
+
+    const options = mimeType ? { mimeType } : undefined;
+    const recorder = new MediaRecorder(this.recordDestNode.stream, options);
+    this.mediaRecorder = recorder;
+
+    recorder.ondataavailable = (event) => {
+      if (event.data && event.data.size > 0) {
+        this.recordedChunks.push(event.data);
+      }
+    };
+
+    recorder.onerror = (event) => {
+      this.isRecording = false;
+      this.mediaRecorder = null;
+      const errMsg = (event && event.error && event.error.message) || 'Erro durante a gravação.';
+      if (this.callbacks.onRecordingError) {
+        this.callbacks.onRecordingError(errMsg);
+      }
+      if (this.recordStopResolver) {
+        const resolve = this.recordStopResolver;
+        this.recordStopResolver = null;
+        resolve(null);
+      }
+    };
+
+    recorder.onstop = () => {
+      const chunks = this.recordedChunks.slice();
+      this.recordedChunks = [];
+      this.isRecording = false;
+      this.mediaRecorder = null;
+
+      let filename = null;
+      if (chunks.length > 0) {
+        const finalMime = this.recordMimeType || (chunks[0] && chunks[0].type) || 'audio/webm';
+        const blob = new Blob(chunks, { type: finalMime });
+        filename = this.formatRecordingFilename(finalMime);
+
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = filename;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+
+        if (this.callbacks.onRecordingSaved) {
+          this.callbacks.onRecordingSaved(filename, blob.size);
+        }
+      } else if (this.callbacks.onRecordingSaved) {
+        this.callbacks.onRecordingSaved(null, 0);
+      }
+
+      if (this.recordStopResolver) {
+        const resolve = this.recordStopResolver;
+        this.recordStopResolver = null;
+        resolve(filename);
+      }
+    };
+
+    this.recordStartTime = performance.now();
+    this.isRecording = true;
+    recorder.start(200);
+    return true;
+  }
+
+  stopRecording() {
+    if (!this.isRecording || !this.mediaRecorder) {
+      this.isRecording = false;
+      return Promise.resolve(null);
+    }
+
+    return new Promise((resolve) => {
+      this.recordStopResolver = resolve;
+      try {
+        if (this.mediaRecorder.state !== 'inactive') {
+          this.mediaRecorder.stop();
+        } else {
+          this.isRecording = false;
+          this.mediaRecorder = null;
+          this.recordStopResolver = null;
+          resolve(null);
+        }
+      } catch {
+        this.isRecording = false;
+        this.mediaRecorder = null;
+        this.recordStopResolver = null;
+        resolve(null);
+      }
+    });
+  }
+
+  getRecordingElapsedSec() {
+    if (!this.isRecording) return 0;
+    return Math.max(0, (performance.now() - this.recordStartTime) / 1000);
   }
 }

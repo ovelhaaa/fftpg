@@ -1,9 +1,39 @@
 /**
- * Factory Presets, Default State, Curve Helpers & JSON Import/Export Validator
+ * Factory Presets (v2), Default State, Scale Metadata, Curve Helpers & JSON Import/Export Validator
+ * Maintains full backwards compatibility with v1 (6-module) JSON presets.
  */
 
 export const NUM_BANDS = 64;
-export const MODULE_IDS = ['filter', 'blur', 'delay', 'pitch', 'tracer', 'phase'];
+export const MODULE_IDS = [
+  'filter',
+  'quantizer',
+  'blur',
+  'delay',
+  'pitch',
+  'tracer',
+  'decimator',
+  'phase',
+  'pan',
+  'warp',
+];
+
+export const NOTE_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
+
+export const QUANTIZER_SCALES = [
+  { id: 'minorPentatonic', name: 'Pentatônica Menor', intervals: [0, 3, 5, 7, 10] },
+  { id: 'majorPentatonic', name: 'Pentatônica Maior', intervals: [0, 2, 4, 7, 9] },
+  { id: 'naturalMinor', name: 'Menor Natural', intervals: [0, 2, 3, 5, 7, 8, 10] },
+  { id: 'major', name: 'Maior (Jônio)', intervals: [0, 2, 4, 5, 7, 9, 11] },
+  { id: 'dorian', name: 'Dórico', intervals: [0, 2, 3, 5, 7, 9, 10] },
+  { id: 'minor9', name: 'Acorde Menor 9 (m9)', intervals: [0, 2, 3, 7, 10] },
+  { id: 'wholeTone', name: 'Tons Inteiros', intervals: [0, 2, 4, 6, 8, 10] },
+  { id: 'fifthOctave', name: 'Quintas + Oitavas', intervals: [0, 7] },
+];
+
+const VALID_SCALE_IDS = QUANTIZER_SCALES.map((s) => s.id);
+const VALID_PAN_MODES = ['curve', 'alternate', 'drift'];
+const VALID_WARP_MODES = ['stretch', 'wave', 'mirror'];
+const VALID_WARP_PHASE_MODES = ['vocoder', 'raw'];
 
 export const MODULE_META = {
   filter: {
@@ -13,6 +43,14 @@ export const MODULE_META = {
     accent: '#10b981',
     drawable: true,
     description: 'Máscara logarítmica de 64 bandas (+6 dB a -∞)',
+  },
+  quantizer: {
+    id: 'quantizer',
+    name: 'Spectral Quantizer',
+    shortName: 'Quantizer',
+    accent: '#2dd4bf',
+    drawable: false,
+    description: 'Peneira harmônica Gaussiana alinhada a escalas musicais',
   },
   blur: {
     id: 'blur',
@@ -46,6 +84,14 @@ export const MODULE_META = {
     drawable: false,
     description: 'Mantém apenas os N bins mais intensos ou residuais',
   },
+  decimator: {
+    id: 'decimator',
+    name: 'Gate & Decimator',
+    shortName: 'Decimator',
+    accent: '#f43f5e',
+    drawable: false,
+    description: 'Gate dinâmico por bin, agrupamento e sample & hold de frames',
+  },
   phase: {
     id: 'phase',
     name: 'Phase Mangler',
@@ -54,6 +100,22 @@ export const MODULE_META = {
     drawable: false,
     description: 'Ruído de fase, quantização em passos de π/n e fase zero',
   },
+  pan: {
+    id: 'pan',
+    name: 'Spectral Pan',
+    shortName: 'Spectral Pan',
+    accent: '#e879f9',
+    drawable: true,
+    description: 'Espacialização estéreo equal-power por banda (Curva, Alternar ou Drift)',
+  },
+  warp: {
+    id: 'warp',
+    name: 'Stretch & Warp',
+    shortName: 'Stretch / Warp',
+    accent: '#84cc16',
+    drawable: false,
+    description: 'Deformação não-linear de frequências (Stretch, Wave e Mirror)',
+  },
 };
 
 export function createFlatFilterCurve(db = 0) {
@@ -61,6 +123,10 @@ export function createFlatFilterCurve(db = 0) {
 }
 
 export function createFlatDelayCurve(val = 0.25) {
+  return Array.from({ length: NUM_BANDS }, () => val);
+}
+
+export function createFlatPanCurve(val = 0) {
   return Array.from({ length: NUM_BANDS }, () => val);
 }
 
@@ -85,7 +151,7 @@ export function invertFilterCurve(arr) {
 
 export function createDefaultState() {
   return {
-    version: 1,
+    version: 2,
     presetName: 'Neutro (Init)',
     global: {
       fftSize: 2048,
@@ -93,11 +159,18 @@ export function createDefaultState() {
       windowType: 'hann',
       dryWet: 1.0,
     },
-    chainOrder: ['filter', 'blur', 'delay', 'pitch', 'tracer', 'phase'],
+    chainOrder: MODULE_IDS.slice(),
     modules: {
       filter: {
         bypass: false,
         curveDb: createFlatFilterCurve(0),
+      },
+      quantizer: {
+        bypass: true,
+        root: 0,
+        scale: 'minor9',
+        depth: 0.85,
+        sharpness: 0.65,
       },
       blur: {
         bypass: true,
@@ -125,11 +198,34 @@ export function createDefaultState() {
         invert: false,
         contrast: 0.0,
       },
+      decimator: {
+        bypass: true,
+        gateThresh: 0.0,
+        gateSmooth: 0.5,
+        binGroup: 1,
+        frameHold: 1,
+      },
       phase: {
         bypass: true,
         jitter: 0.0,
         crush: 0,
         zeroPhase: false,
+      },
+      pan: {
+        bypass: true,
+        mode: 'curve',
+        width: 0.85,
+        rate: 0.25,
+        curvePan: createFlatPanCurve(0),
+      },
+      warp: {
+        bypass: true,
+        mode: 'stretch',
+        amount: 0.0,
+        pivotHz: 440,
+        lfoRate: 0.0,
+        mix: 1.0,
+        phaseMode: 'vocoder',
       },
     },
   };
@@ -154,7 +250,6 @@ function makeCombFilterCurve() {
 function makeDispersiveDelayCurve() {
   return Array.from({ length: NUM_BANDS }, (_, i) => {
     const t = i / (NUM_BANDS - 1);
-    // Exponential dispersive curve: fast bass, dramatic swirling highs
     const val = 0.04 + 0.86 * Math.pow(t, 1.85);
     return Number(Math.max(0, Math.min(1, val)).toFixed(3));
   });
@@ -169,21 +264,58 @@ function makeShimmerFilterCurve() {
   });
 }
 
+function makeWarmPrismFilterCurve() {
+  return Array.from({ length: NUM_BANDS }, (_, i) => {
+    const t = i / (NUM_BANDS - 1);
+    if (t < 0.1) return Number((-24 * (1 - t / 0.1)).toFixed(2));
+    const contour = 2.0 * Math.sin(t * Math.PI) - 1.5 * Math.pow(Math.max(0, t - 0.82) / 0.18, 2);
+    return Number(Math.max(-60, Math.min(6, contour)).toFixed(2));
+  });
+}
+
+function makeFanPanCurve() {
+  return Array.from({ length: NUM_BANDS }, (_, i) => {
+    const t = i / (NUM_BANDS - 1);
+    return Number((-0.9 + 1.8 * t).toFixed(3));
+  });
+}
+
+function buildPresetState(presetName, overrides) {
+  const base = createDefaultState();
+  base.presetName = presetName;
+  if (overrides.global) {
+    Object.assign(base.global, overrides.global);
+  }
+  if (overrides.chainOrder) {
+    const clean = overrides.chainOrder.filter((id) => MODULE_IDS.includes(id));
+    for (const id of MODULE_IDS) {
+      if (!clean.includes(id)) clean.push(id);
+    }
+    base.chainOrder = clean;
+  }
+  if (overrides.modules) {
+    for (const id of Object.keys(overrides.modules)) {
+      if (base.modules[id]) {
+        Object.assign(base.modules[id], overrides.modules[id]);
+      }
+    }
+  }
+  return base;
+}
+
 export const FACTORY_PRESETS = [
   {
     id: 'shimmering-drone',
     name: 'Shimmering Drone',
     description: 'Pad espectral etéreo com +7 st, blur longo e dispersão suave',
-    state: {
-      version: 1,
-      presetName: 'Shimmering Drone',
+    state: buildPresetState('Shimmering Drone', {
       global: {
         fftSize: 2048,
         overlap: 4,
         windowType: 'hann',
         dryWet: 0.85,
       },
-      chainOrder: ['filter', 'pitch', 'blur', 'delay', 'tracer', 'phase'],
+      chainOrder: ['filter', 'pitch', 'blur', 'delay', 'tracer', 'phase', 'quantizer', 'decimator', 'pan'],
       modules: {
         filter: {
           bypass: false,
@@ -224,22 +356,20 @@ export const FACTORY_PRESETS = [
           zeroPhase: false,
         },
       },
-    },
+    }),
   },
   {
     id: 'dispersive-laser-delay',
     name: 'Dispersive Laser Delay',
     description: 'Atraso dispersivo por banda com fase zero e caudas metálicas sci-fi',
-    state: {
-      version: 1,
-      presetName: 'Dispersive Laser Delay',
+    state: buildPresetState('Dispersive Laser Delay', {
       global: {
         fftSize: 2048,
         overlap: 4,
         windowType: 'blackman',
         dryWet: 0.9,
       },
-      chainOrder: ['delay', 'filter', 'phase', 'pitch', 'blur', 'tracer'],
+      chainOrder: ['delay', 'filter', 'phase', 'pitch', 'blur', 'tracer', 'quantizer', 'decimator', 'pan'],
       modules: {
         filter: {
           bypass: false,
@@ -278,22 +408,20 @@ export const FACTORY_PRESETS = [
           zeroPhase: true,
         },
       },
-    },
+    }),
   },
   {
     id: 'additive-ghost',
     name: 'Additive Ghost',
     description: 'Extrai apenas os 10 parciais mais fortes com realce de contraste e blur',
-    state: {
-      version: 1,
-      presetName: 'Additive Ghost',
+    state: buildPresetState('Additive Ghost', {
       global: {
         fftSize: 4096,
         overlap: 4,
         windowType: 'hann',
         dryWet: 1.0,
       },
-      chainOrder: ['tracer', 'blur', 'filter', 'pitch', 'delay', 'phase'],
+      chainOrder: ['tracer', 'blur', 'filter', 'pitch', 'delay', 'phase', 'quantizer', 'decimator', 'pan'],
       modules: {
         filter: {
           bypass: false,
@@ -332,22 +460,20 @@ export const FACTORY_PRESETS = [
           zeroPhase: false,
         },
       },
-    },
+    }),
   },
   {
     id: 'broken-codec-lofi',
     name: 'Broken Codec Lo-Fi',
     description: 'Janela retangular, phase crush π/2, jitter e resíduos invertidos',
-    state: {
-      version: 1,
-      presetName: 'Broken Codec Lo-Fi',
+    state: buildPresetState('Broken Codec Lo-Fi', {
       global: {
         fftSize: 1024,
         overlap: 2,
         windowType: 'rectangular',
         dryWet: 1.0,
       },
-      chainOrder: ['tracer', 'phase', 'pitch', 'filter', 'delay', 'blur'],
+      chainOrder: ['tracer', 'phase', 'pitch', 'filter', 'delay', 'blur', 'quantizer', 'decimator', 'pan'],
       modules: {
         filter: {
           bypass: false,
@@ -388,7 +514,198 @@ export const FACTORY_PRESETS = [
           zeroPhase: false,
         },
       },
-    },
+    }),
+  },
+  {
+    id: 'harmonic-noise-choir',
+    name: 'Harmonic Noise Choir',
+    description: 'Quantizer em Cm9 cirúrgico + Blur longo + Spectral Pan em órbita Drift (ótimo em Pink Noise)',
+    state: buildPresetState('Harmonic Noise Choir', {
+      global: {
+        fftSize: 4096,
+        overlap: 4,
+        windowType: 'hann',
+        dryWet: 1.0,
+      },
+      chainOrder: ['quantizer', 'blur', 'pan', 'filter', 'delay', 'pitch', 'tracer', 'decimator', 'phase'],
+      modules: {
+        filter: {
+          bypass: false,
+          curveDb: makeBellCurve(32, 20, 3.0, -18),
+        },
+        quantizer: {
+          bypass: false,
+          root: 0, // C
+          scale: 'minor9',
+          depth: 0.96,
+          sharpness: 0.88,
+        },
+        blur: {
+          bypass: false,
+          attack: 0.45,
+          release: 2.1,
+          freeze: false,
+          phaseMode: 'random',
+        },
+        pan: {
+          bypass: false,
+          mode: 'drift',
+          width: 0.88,
+          rate: 0.22,
+          curvePan: makeFanPanCurve(),
+        },
+      },
+    }),
+  },
+  {
+    id: 'stereo-bin-prism',
+    name: 'Stereo Bin Prism',
+    description: 'Spectral Pan alternando bins pares/ímpares em 100% + Spectral Delay suave + Filtro',
+    state: buildPresetState('Stereo Bin Prism', {
+      global: {
+        fftSize: 2048,
+        overlap: 4,
+        windowType: 'hann',
+        dryWet: 0.92,
+      },
+      chainOrder: ['filter', 'delay', 'pan', 'quantizer', 'blur', 'pitch', 'tracer', 'decimator', 'phase'],
+      modules: {
+        filter: {
+          bypass: false,
+          curveDb: makeWarmPrismFilterCurve(),
+        },
+        delay: {
+          bypass: false,
+          curve: Array.from({ length: NUM_BANDS }, (_, i) =>
+            Number((0.08 + 0.34 * (i / (NUM_BANDS - 1))).toFixed(3))
+          ),
+          feedback: 0.44,
+          spread: 0.25,
+          mix: 0.45,
+        },
+        pan: {
+          bypass: false,
+          mode: 'alternate',
+          width: 1.0,
+          rate: 0.25,
+          curvePan: createFlatPanCurve(0),
+        },
+      },
+    }),
+  },
+  {
+    id: 'glitch-frame-crusher',
+    name: 'Glitch Frame Crusher',
+    description: 'Gate & Decimator com sample & hold rítmico, pixelização de bins e Phase Mangler',
+    state: buildPresetState('Glitch Frame Crusher', {
+      global: {
+        fftSize: 1024,
+        overlap: 4,
+        windowType: 'hann',
+        dryWet: 1.0,
+      },
+      chainOrder: ['decimator', 'phase', 'filter', 'quantizer', 'blur', 'delay', 'pitch', 'tracer', 'pan'],
+      modules: {
+        filter: {
+          bypass: false,
+          curveDb: createFlatFilterCurve(0),
+        },
+        decimator: {
+          bypass: false,
+          gateThresh: 0.25,
+          gateSmooth: 0.18,
+          binGroup: 6,
+          frameHold: 8,
+        },
+        phase: {
+          bypass: false,
+          jitter: 0.28,
+          crush: 3,
+          zeroPhase: false,
+        },
+      },
+    }),
+  },
+  {
+    id: 'tubular-bell-stretch',
+    name: 'Tubular Bell Stretch',
+    description: 'Stretch inarmônico em 330 Hz + Blur suave e Delay dispersivo para sinos tubulares',
+    state: buildPresetState('Tubular Bell Stretch', {
+      global: {
+        fftSize: 2048,
+        overlap: 4,
+        windowType: 'hann',
+        dryWet: 0.92,
+      },
+      chainOrder: ['warp', 'blur', 'delay', 'filter', 'quantizer', 'pitch', 'tracer', 'decimator', 'phase', 'pan'],
+      modules: {
+        filter: {
+          bypass: false,
+          curveDb: makeWarmPrismFilterCurve(),
+        },
+        warp: {
+          bypass: false,
+          mode: 'stretch',
+          amount: 0.42,
+          pivotHz: 330,
+          lfoRate: 0.12,
+          mix: 0.85,
+          phaseMode: 'vocoder',
+        },
+        blur: {
+          bypass: false,
+          attack: 0.08,
+          release: 0.85,
+          freeze: false,
+          phaseMode: 'propagate',
+        },
+        delay: {
+          bypass: false,
+          curve: Array.from({ length: NUM_BANDS }, (_, i) =>
+            Number((0.12 + 0.36 * (i / (NUM_BANDS - 1))).toFixed(3))
+          ),
+          feedback: 0.44,
+          spread: 0.25,
+          mix: 0.38,
+        },
+      },
+    }),
+  },
+  {
+    id: 'liquid-mirror-arp',
+    name: 'Liquid Mirror Arp',
+    description: 'Espelhamento harmônico líquido em 660 Hz com LFO + Spectral Pan suave',
+    state: buildPresetState('Liquid Mirror Arp', {
+      global: {
+        fftSize: 2048,
+        overlap: 4,
+        windowType: 'hann',
+        dryWet: 0.95,
+      },
+      chainOrder: ['warp', 'pan', 'filter', 'quantizer', 'blur', 'delay', 'pitch', 'tracer', 'decimator', 'phase'],
+      modules: {
+        filter: {
+          bypass: false,
+          curveDb: createFlatFilterCurve(0),
+        },
+        warp: {
+          bypass: false,
+          mode: 'mirror',
+          amount: 0.85,
+          pivotHz: 660,
+          lfoRate: 0.18,
+          mix: 0.70,
+          phaseMode: 'vocoder',
+        },
+        pan: {
+          bypass: false,
+          mode: 'drift',
+          width: 0.65,
+          rate: 0.2,
+          curvePan: makeFanPanCurve(),
+        },
+      },
+    }),
   },
 ];
 
@@ -402,7 +719,8 @@ export function serializePresetJson(state) {
 
 /**
  * Validates and normalizes an imported JSON preset string.
- * Throws a clear error if invalid so the UI can show feedback safely.
+ * Fully backwards-compatible with v1 (6-module) presets: fills missing v2 modules
+ * in bypass: true and appends their IDs to the end of chainOrder.
  */
 export function parseAndValidatePresetJson(jsonText) {
   if (typeof jsonText !== 'string' || !jsonText.trim()) {
@@ -441,8 +759,14 @@ export function parseAndValidatePresetJson(jsonText) {
     base.global.dryWet = Math.max(0, Math.min(1, Number(parsed.global.dryWet)));
   }
 
+  // Backwards-compatible chainOrder: preserves existing order and appends missing v2 IDs
   if (Array.isArray(parsed.chainOrder)) {
-    const clean = parsed.chainOrder.filter((id) => MODULE_IDS.includes(id));
+    const clean = [];
+    for (const id of parsed.chainOrder) {
+      if (MODULE_IDS.includes(id) && !clean.includes(id)) {
+        clean.push(id);
+      }
+    }
     for (const id of MODULE_IDS) {
       if (!clean.includes(id)) clean.push(id);
     }
@@ -457,6 +781,24 @@ export function parseAndValidatePresetJson(jsonText) {
       base.modules.filter.curveDb = pf.curveDb.map((v) =>
         Math.max(-60, Math.min(6, Number.isFinite(Number(v)) ? Number(v) : 0))
       );
+    }
+  }
+
+  // Quantizer (optional in v1 JSON -> remains bypass: true with safe defaults)
+  const pq = parsed.modules.quantizer;
+  if (pq && typeof pq === 'object') {
+    base.modules.quantizer.bypass = Boolean(pq.bypass);
+    if (Number.isFinite(Number(pq.root))) {
+      base.modules.quantizer.root = ((Math.round(Number(pq.root)) % 12) + 12) % 12;
+    }
+    if (VALID_SCALE_IDS.includes(pq.scale)) {
+      base.modules.quantizer.scale = pq.scale;
+    }
+    if (Number.isFinite(Number(pq.depth))) {
+      base.modules.quantizer.depth = Math.max(0, Math.min(1, Number(pq.depth)));
+    }
+    if (Number.isFinite(Number(pq.sharpness))) {
+      base.modules.quantizer.sharpness = Math.max(0.1, Math.min(1.0, Number(pq.sharpness)));
     }
   }
 
@@ -520,6 +862,24 @@ export function parseAndValidatePresetJson(jsonText) {
     }
   }
 
+  // Decimator (optional in v1 JSON -> remains bypass: true)
+  const pdec = parsed.modules.decimator;
+  if (pdec && typeof pdec === 'object') {
+    base.modules.decimator.bypass = Boolean(pdec.bypass);
+    if (Number.isFinite(Number(pdec.gateThresh))) {
+      base.modules.decimator.gateThresh = Math.max(0, Math.min(1, Number(pdec.gateThresh)));
+    }
+    if (Number.isFinite(Number(pdec.gateSmooth))) {
+      base.modules.decimator.gateSmooth = Math.max(0, Math.min(1, Number(pdec.gateSmooth)));
+    }
+    if (Number.isFinite(Number(pdec.binGroup))) {
+      base.modules.decimator.binGroup = Math.round(Math.max(1, Math.min(16, Number(pdec.binGroup))));
+    }
+    if (Number.isFinite(Number(pdec.frameHold))) {
+      base.modules.decimator.frameHold = Math.round(Math.max(1, Math.min(32, Number(pdec.frameHold))));
+    }
+  }
+
   // Phase
   const ph = parsed.modules.phase;
   if (ph && typeof ph === 'object') {
@@ -531,6 +891,50 @@ export function parseAndValidatePresetJson(jsonText) {
       base.modules.phase.crush = Math.round(Math.max(0, Math.min(16, Number(ph.crush))));
     }
     base.modules.phase.zeroPhase = Boolean(ph.zeroPhase);
+  }
+
+  // Pan (optional in v1 JSON -> remains bypass: true)
+  const ppan = parsed.modules.pan;
+  if (ppan && typeof ppan === 'object') {
+    base.modules.pan.bypass = Boolean(ppan.bypass);
+    if (VALID_PAN_MODES.includes(ppan.mode)) {
+      base.modules.pan.mode = ppan.mode;
+    }
+    if (Number.isFinite(Number(ppan.width))) {
+      base.modules.pan.width = Math.max(0, Math.min(1, Number(ppan.width)));
+    }
+    if (Number.isFinite(Number(ppan.rate))) {
+      base.modules.pan.rate = Math.max(0.05, Math.min(2.0, Number(ppan.rate)));
+    }
+    if (Array.isArray(ppan.curvePan) && ppan.curvePan.length === NUM_BANDS) {
+      base.modules.pan.curvePan = ppan.curvePan.map((v) =>
+        Math.max(-1, Math.min(1, Number.isFinite(Number(v)) ? Number(v) : 0))
+      );
+    }
+  }
+
+  // Warp (optional in pre-warp JSON -> remains bypass: true with safe defaults)
+  const pwarp = parsed.modules.warp;
+  if (pwarp && typeof pwarp === 'object') {
+    base.modules.warp.bypass = Boolean(pwarp.bypass);
+    if (VALID_WARP_MODES.includes(pwarp.mode)) {
+      base.modules.warp.mode = pwarp.mode;
+    }
+    if (Number.isFinite(Number(pwarp.amount))) {
+      base.modules.warp.amount = Math.max(-1, Math.min(1, Number(pwarp.amount)));
+    }
+    if (Number.isFinite(Number(pwarp.pivotHz))) {
+      base.modules.warp.pivotHz = Math.max(80, Math.min(4000, Number(pwarp.pivotHz)));
+    }
+    if (Number.isFinite(Number(pwarp.lfoRate))) {
+      base.modules.warp.lfoRate = Math.max(0, Math.min(2, Number(pwarp.lfoRate)));
+    }
+    if (Number.isFinite(Number(pwarp.mix))) {
+      base.modules.warp.mix = Math.max(0, Math.min(1, Number(pwarp.mix)));
+    }
+    if (VALID_WARP_PHASE_MODES.includes(pwarp.phaseMode)) {
+      base.modules.warp.phaseMode = pwarp.phaseMode;
+    }
   }
 
   return base;

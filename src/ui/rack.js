@@ -1,10 +1,11 @@
 /**
- * Modular Spectral Rack Renderer + Drag-and-Drop Reordering (Pure Vanilla JS)
- * Builds all 6 spectral effect cards, signal-flow strip, accessible reorder buttons,
- * drag-and-drop reordering without audio interruption, and precision sliders.
+ * Modular Spectral Rack Renderer + Drag-and-Drop Reordering (Pure Vanilla JS, v2)
+ * Builds all 9 spectral effect cards in a 3x3 desktop grid, signal-flow strip,
+ * accessible reorder buttons, drag-grip-only drag-and-drop without audio interruption,
+ * and surgical in-place DOM sync preserving keyboard focus.
  */
 
-import { MODULE_META } from '../dsp/presets.js';
+import { MODULE_META, NOTE_NAMES, QUANTIZER_SCALES } from '../dsp/presets.js';
 
 function formatTimeMs(seconds) {
   if (seconds < 0.001) return '0 ms';
@@ -23,6 +24,43 @@ function timeSecToNorm(sec) {
   return Math.pow(Math.max(0, Math.min(3.0, sec)) / 3.0, 1 / 2.4);
 }
 
+// Logarithmic/exponential slider mapping for Warp Pivot (80 Hz .. 4000 Hz)
+const WARP_PIVOT_MIN_HZ = 80;
+const WARP_PIVOT_MAX_HZ = 4000;
+const WARP_PIVOT_RATIO = WARP_PIVOT_MAX_HZ / WARP_PIVOT_MIN_HZ;
+
+function normToPivotHz(norm) {
+  const n = Math.max(0, Math.min(1, Number(norm) || 0));
+  return Number((WARP_PIVOT_MIN_HZ * Math.pow(WARP_PIVOT_RATIO, n)).toFixed(1));
+}
+
+function pivotHzToNorm(hz) {
+  const clamped = Math.max(WARP_PIVOT_MIN_HZ, Math.min(WARP_PIVOT_MAX_HZ, Number(hz) || 440));
+  return Math.log(clamped / WARP_PIVOT_MIN_HZ) / Math.log(WARP_PIVOT_RATIO);
+}
+
+function formatPivotHz(hz) {
+  const v = Number(hz) || 440;
+  if (v >= 1000) return `${(v / 1000).toFixed(2)} kHz`;
+  return `${Math.round(v)} Hz`;
+}
+
+function formatWarpAmount(amount, mode) {
+  const a = Number(amount) || 0;
+  if (mode === 'wave') {
+    const pct = Math.round(a * 100);
+    if (pct === 0) return '0%';
+    return pct > 0 ? `+${pct}%` : `${pct}%`;
+  }
+  if (Math.abs(a) < 0.005) return 'Neutro';
+  if (mode === 'mirror') {
+    const pct = Math.round(Math.abs(a) * 100);
+    return a >= 0 ? `Log ${pct}%` : `Lin ${pct}%`;
+  }
+  // 'stretch'
+  return `${Math.pow(2, a).toFixed(2)}x`;
+}
+
 export class ModularRackUI {
   constructor(rackContainer, flowContainer, callbacks = {}) {
     this.rackContainer = rackContainer;
@@ -30,7 +68,7 @@ export class ModularRackUI {
     this.callbacks = callbacks;
 
     this.draggedId = null;
-    this.activeEditModule = null; // 'filter' | 'delay' | null
+    this.activeEditModule = null; // 'filter' | 'delay' | 'pan' | null
     this.state = null;
   }
 
@@ -39,6 +77,157 @@ export class ModularRackUI {
     this.activeEditModule = activeEditModule;
     this.renderSignalFlow(state);
     this.renderRackCards(state);
+  }
+
+  /**
+   * Surgical in-place DOM sync for discrete toggles, bypass switches, and canvas edit state.
+   * Preserves keyboard focus without rebuilding innerHTML.
+   */
+  syncState(state, activeEditModule) {
+    this.state = state;
+    this.activeEditModule = activeEditModule;
+
+    if (!this.rackContainer || !this.flowContainer) return;
+
+    const existingCards = Array.from(this.rackContainer.querySelectorAll('.module-card'));
+    const orderMatches =
+      existingCards.length === state.chainOrder.length &&
+      existingCards.every((el, idx) => el.dataset.moduleId === state.chainOrder[idx]);
+
+    if (!orderMatches) {
+      this.render(state, activeEditModule);
+      return;
+    }
+
+    // 1. Update Signal Flow buttons in place
+    state.chainOrder.forEach((id) => {
+      const mod = state.modules[id];
+      const flowBtn = this.flowContainer.querySelector(`.flow-node[data-module-id="${id}"]`);
+      if (flowBtn) {
+        flowBtn.classList.toggle('is-bypassed', mod.bypass);
+        flowBtn.classList.toggle('is-active', !mod.bypass);
+      }
+    });
+
+    // 2. Update each Module Card in place
+    state.chainOrder.forEach((id) => {
+      const mod = state.modules[id];
+      const isEditing = activeEditModule === id;
+      const card = this.rackContainer.querySelector(`.module-card[data-module-id="${id}"]`);
+      if (!card) return;
+
+      card.classList.toggle('is-bypassed', mod.bypass);
+      card.classList.toggle('is-editing', isEditing);
+
+      const bypassBtn = card.querySelector('.bypass-btn');
+      if (bypassBtn) {
+        bypassBtn.classList.toggle('is-bypassed', mod.bypass);
+        bypassBtn.classList.toggle('is-on', !mod.bypass);
+        bypassBtn.setAttribute('aria-pressed', String(!mod.bypass));
+        bypassBtn.textContent = mod.bypass ? 'Bypass' : 'Ativo';
+      }
+
+      if (id === 'filter') {
+        const editBtn = card.querySelector('[data-role="canvas-edit-btn"]');
+        if (editBtn) {
+          editBtn.classList.toggle('is-accent-active', isEditing);
+          editBtn.setAttribute('aria-pressed', String(isEditing));
+          editBtn.textContent = isEditing ? 'Editando no Canvas' : 'Desenhar no Canvas';
+        }
+        const hint = card.querySelector('.module-hint');
+        if (hint) {
+          const cutCount = mod.curveDb.filter((v) => v <= -59.5).length;
+          const maxDb = Math.max(...mod.curveDb);
+          const minDb = Math.min(...mod.curveDb);
+          hint.textContent = `64 bandas log (20 Hz–20 kHz) · Pico ${maxDb >= 0 ? '+' : ''}${maxDb.toFixed(1)} dB · Mín ${minDb <= -59.5 ? '-∞' : `${minDb.toFixed(1)} dB`}${cutCount > 0 ? ` · ${cutCount} cortes` : ''}`;
+        }
+      } else if (id === 'blur') {
+        const freezeBtn = card.querySelector('[data-role="freeze-btn"]');
+        if (freezeBtn) {
+          freezeBtn.classList.toggle('is-accent-active', mod.freeze);
+          freezeBtn.setAttribute('aria-pressed', String(mod.freeze));
+          freezeBtn.textContent = mod.freeze ? 'Freeze: Travado' : 'Freeze';
+        }
+        const randBtn = card.querySelector('[data-role="phase-mode-random"]');
+        const propBtn = card.querySelector('[data-role="phase-mode-propagate"]');
+        if (randBtn) randBtn.classList.toggle('is-selected', mod.phaseMode === 'random');
+        if (propBtn) propBtn.classList.toggle('is-selected', mod.phaseMode === 'propagate');
+      } else if (id === 'delay') {
+        const editBtn = card.querySelector('[data-role="canvas-edit-btn"]');
+        if (editBtn) {
+          editBtn.classList.toggle('is-accent-active', isEditing);
+          editBtn.setAttribute('aria-pressed', String(isEditing));
+          editBtn.textContent = isEditing ? 'Editando' : 'Desenhar';
+        }
+      } else if (id === 'pitch') {
+        const lockBtn = card.querySelector('[data-role="phase-lock-btn"]');
+        if (lockBtn) {
+          lockBtn.classList.toggle('is-accent-active', mod.phaseLock);
+          lockBtn.setAttribute('aria-pressed', String(mod.phaseLock));
+          lockBtn.textContent = `Phase Lock: ${mod.phaseLock ? 'On' : 'Off'}`;
+        }
+      } else if (id === 'tracer') {
+        const invBtn = card.querySelector('[data-role="invert-btn"]');
+        if (invBtn) {
+          invBtn.classList.toggle('is-accent-active', mod.invert);
+          invBtn.setAttribute('aria-pressed', String(mod.invert));
+          invBtn.textContent = mod.invert ? 'Invert: Fantasmas' : 'Invert: Off';
+        }
+      } else if (id === 'phase') {
+        const zeroBtn = card.querySelector('[data-role="zero-phase-btn"]');
+        if (zeroBtn) {
+          zeroBtn.classList.toggle('is-accent-active', mod.zeroPhase);
+          zeroBtn.setAttribute('aria-pressed', String(mod.zeroPhase));
+          zeroBtn.textContent = mod.zeroPhase ? 'Zero Phase: On' : 'Zero Phase: Off';
+        }
+      } else if (id === 'pan') {
+        const editBtn = card.querySelector('[data-role="canvas-edit-btn"]');
+        if (editBtn) {
+          editBtn.classList.toggle('is-accent-active', isEditing);
+          editBtn.setAttribute('aria-pressed', String(isEditing));
+          editBtn.textContent = isEditing ? 'Editando' : 'Desenhar';
+        }
+        const curveBtn = card.querySelector('[data-role="pan-mode-curve"]');
+        const altBtn = card.querySelector('[data-role="pan-mode-alternate"]');
+        const driftBtn = card.querySelector('[data-role="pan-mode-drift"]');
+        if (curveBtn) curveBtn.classList.toggle('is-selected', mod.mode === 'curve');
+        if (altBtn) altBtn.classList.toggle('is-selected', mod.mode === 'alternate');
+        if (driftBtn) driftBtn.classList.toggle('is-selected', mod.mode === 'drift');
+      } else if (id === 'warp') {
+        const stretchBtn = card.querySelector('[data-role="warp-mode-stretch"]');
+        const waveBtn = card.querySelector('[data-role="warp-mode-wave"]');
+        const mirrorBtn = card.querySelector('[data-role="warp-mode-mirror"]');
+        if (stretchBtn) {
+          stretchBtn.classList.toggle('is-selected', mod.mode === 'stretch');
+          stretchBtn.setAttribute('aria-pressed', String(mod.mode === 'stretch'));
+        }
+        if (waveBtn) {
+          waveBtn.classList.toggle('is-selected', mod.mode === 'wave');
+          waveBtn.setAttribute('aria-pressed', String(mod.mode === 'wave'));
+        }
+        if (mirrorBtn) {
+          mirrorBtn.classList.toggle('is-selected', mod.mode === 'mirror');
+          mirrorBtn.setAttribute('aria-pressed', String(mod.mode === 'mirror'));
+        }
+
+        const amountInput = card.querySelector('#ctrl-warp-amount');
+        if (amountInput && Math.abs(Number(amountInput.value) - mod.amount) > 1e-4) {
+          amountInput.value = String(mod.amount);
+        }
+        const amountVal = card.querySelector('[data-role="warp-amount-value"]');
+        if (amountVal) {
+          amountVal.textContent = formatWarpAmount(mod.amount, mod.mode);
+        }
+
+        const phaseBtn = card.querySelector('[data-role="warp-phase-mode-btn"]');
+        if (phaseBtn) {
+          const isVocoder = mod.phaseMode !== 'raw';
+          phaseBtn.classList.toggle('is-accent-active', isVocoder);
+          phaseBtn.setAttribute('aria-pressed', String(isVocoder));
+          phaseBtn.textContent = isVocoder ? 'Phase: Vocoder' : 'Phase: Raw';
+        }
+      }
+    });
   }
 
   renderSignalFlow(state) {
@@ -53,6 +242,7 @@ export class ModularRackUI {
     state.chainOrder.forEach((id, idx) => {
       const meta = MODULE_META[id];
       const mod = state.modules[id];
+      if (!meta || !mod) return;
 
       const arrow = document.createElement('span');
       arrow.className = 'flow-arrow';
@@ -63,12 +253,14 @@ export class ModularRackUI {
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = `flow-node ${mod.bypass ? 'is-bypassed' : 'is-active'}`;
+      btn.dataset.moduleId = id;
       btn.style.setProperty('--mod-accent', meta.accent);
       btn.setAttribute('aria-label', `Alternar bypass de ${meta.name}`);
       btn.textContent = `${idx + 1}. ${meta.shortName}`;
       btn.addEventListener('click', () => {
         if (this.callbacks.onParamChange) {
-          this.callbacks.onParamChange(id, 'bypass', !mod.bypass);
+          const currentBypass = this.state.modules[id].bypass;
+          this.callbacks.onParamChange(id, 'bypass', !currentBypass);
         }
       });
       this.flowContainer.appendChild(btn);
@@ -93,6 +285,7 @@ export class ModularRackUI {
     state.chainOrder.forEach((id, index) => {
       const meta = MODULE_META[id];
       const mod = state.modules[id];
+      if (!meta || !mod) return;
       const isEditing = this.activeEditModule === id;
 
       const card = document.createElement('section');
@@ -100,13 +293,12 @@ export class ModularRackUI {
       card.dataset.moduleId = id;
       card.dataset.orderIndex = String(index);
       card.style.setProperty('--mod-accent', meta.accent);
-      card.setAttribute('draggable', 'true');
+      // Draggable stays false by default so range sliders never accidentally drag the card
+      card.draggable = false;
       card.setAttribute('aria-label', `${index + 1}. ${meta.name}`);
 
-      // Drag-and-drop listeners
       card.addEventListener('dragstart', (e) => {
-        // Prevent drag when dragging an input slider
-        if (e.target && e.target.tagName === 'INPUT') {
+        if (!card.draggable) {
           e.preventDefault();
           return;
         }
@@ -118,13 +310,21 @@ export class ModularRackUI {
         }
       });
 
+      const disableDrag = () => {
+        card.draggable = false;
+      };
+
       card.addEventListener('dragend', () => {
         this.draggedId = null;
+        card.draggable = false;
         card.classList.remove('is-dragging');
         this.rackContainer.querySelectorAll('.is-drag-over').forEach((el) => {
           el.classList.remove('is-drag-over');
         });
       });
+
+      card.addEventListener('pointerup', disableDrag);
+      card.addEventListener('pointercancel', disableDrag);
 
       card.addEventListener('dragover', (e) => {
         e.preventDefault();
@@ -157,6 +357,11 @@ export class ModularRackUI {
       dragGrip.setAttribute('aria-hidden', 'true');
       dragGrip.title = 'Arraste para reordenar';
       dragGrip.textContent = '⋮⋮';
+      dragGrip.addEventListener('pointerdown', () => {
+        card.draggable = true;
+      });
+      dragGrip.addEventListener('pointerup', disableDrag);
+      dragGrip.addEventListener('pointercancel', disableDrag);
 
       const idxLabel = document.createElement('span');
       idxLabel.className = 'module-index';
@@ -171,7 +376,6 @@ export class ModularRackUI {
       const headerActions = document.createElement('div');
       headerActions.className = 'module-header-actions';
 
-      // Keyboard-accessible reorder buttons
       const moveLeftBtn = document.createElement('button');
       moveLeftBtn.type = 'button';
       moveLeftBtn.className = 'icon-btn';
@@ -196,7 +400,8 @@ export class ModularRackUI {
       bypassBtn.textContent = mod.bypass ? 'Bypass' : 'Ativo';
       bypassBtn.addEventListener('click', () => {
         if (this.callbacks.onParamChange) {
-          this.callbacks.onParamChange(id, 'bypass', !mod.bypass);
+          const currentBypass = this.state.modules[id].bypass;
+          this.callbacks.onParamChange(id, 'bypass', !currentBypass);
         }
       });
 
@@ -299,6 +504,7 @@ export class ModularRackUI {
       editRow.className = 'control-btn-row';
       const editBtn = document.createElement('button');
       editBtn.type = 'button';
+      editBtn.dataset.role = 'canvas-edit-btn';
       editBtn.className = `btn-sm${isEditing ? ' is-accent-active' : ''}`;
       editBtn.setAttribute('aria-pressed', String(isEditing));
       editBtn.textContent = isEditing ? 'Editando no Canvas' : 'Desenhar no Canvas';
@@ -328,6 +534,83 @@ export class ModularRackUI {
 
       btnRow.append(resetBtn, invertBtn, smoothBtn);
       body.append(info, editRow, btnRow);
+      return;
+    }
+
+    if (id === 'quantizer') {
+      const selectGrid = document.createElement('div');
+      selectGrid.className = 'control-inline-grid';
+
+      // Root note select
+      const rootWrap = document.createElement('div');
+      rootWrap.className = 'control-row';
+      const rootLabel = document.createElement('label');
+      rootLabel.className = 'control-label';
+      rootLabel.htmlFor = 'ctrl-quant-root';
+      rootLabel.textContent = 'Fundamental';
+      const rootSel = document.createElement('select');
+      rootSel.id = 'ctrl-quant-root';
+      rootSel.className = 'module-select';
+      NOTE_NAMES.forEach((name, idx) => {
+        const opt = document.createElement('option');
+        opt.value = String(idx);
+        opt.textContent = name;
+        if (idx === mod.root) opt.selected = true;
+        rootSel.appendChild(opt);
+      });
+      rootSel.addEventListener('change', () => emit('root', Number(rootSel.value)));
+      rootWrap.append(rootLabel, rootSel);
+
+      // Scale select
+      const scaleWrap = document.createElement('div');
+      scaleWrap.className = 'control-row';
+      const scaleLabel = document.createElement('label');
+      scaleLabel.className = 'control-label';
+      scaleLabel.htmlFor = 'ctrl-quant-scale';
+      scaleLabel.textContent = 'Escala';
+      const scaleSel = document.createElement('select');
+      scaleSel.id = 'ctrl-quant-scale';
+      scaleSel.className = 'module-select';
+      QUANTIZER_SCALES.forEach((sc) => {
+        const opt = document.createElement('option');
+        opt.value = sc.id;
+        opt.textContent = sc.name;
+        if (sc.id === mod.scale) opt.selected = true;
+        scaleSel.appendChild(opt);
+      });
+      scaleSel.addEventListener('change', () => emit('scale', scaleSel.value));
+      scaleWrap.append(scaleLabel, scaleSel);
+
+      selectGrid.append(rootWrap, scaleWrap);
+      body.appendChild(selectGrid);
+
+      body.appendChild(
+        this.createSliderControl({
+          id: 'ctrl-quant-depth',
+          label: 'Depth (Rejeição)',
+          min: 0,
+          max: 1,
+          step: 0.01,
+          value: mod.depth,
+          defaultValue: 0.85,
+          format: (v) => `${Math.round(v * 100)}%`,
+          onInput: (v) => emit('depth', v),
+        })
+      );
+
+      body.appendChild(
+        this.createSliderControl({
+          id: 'ctrl-quant-sharpness',
+          label: 'Sharpness (Q)',
+          min: 0.1,
+          max: 1.0,
+          step: 0.01,
+          value: mod.sharpness,
+          defaultValue: 0.65,
+          format: (v) => `${Math.round(v * 100)}%`,
+          onInput: (v) => emit('sharpness', v),
+        })
+      );
       return;
     }
 
@@ -365,10 +648,11 @@ export class ModularRackUI {
 
       const freezeBtn = document.createElement('button');
       freezeBtn.type = 'button';
+      freezeBtn.dataset.role = 'freeze-btn';
       freezeBtn.className = `btn-sm${mod.freeze ? ' is-accent-active' : ''}`;
       freezeBtn.setAttribute('aria-pressed', String(mod.freeze));
       freezeBtn.textContent = mod.freeze ? 'Freeze: Travado' : 'Freeze';
-      freezeBtn.addEventListener('click', () => emit('freeze', !mod.freeze));
+      freezeBtn.addEventListener('click', () => emit('freeze', !this.state.modules.blur.freeze));
 
       const phaseSeg = document.createElement('div');
       phaseSeg.className = 'seg-group';
@@ -377,12 +661,14 @@ export class ModularRackUI {
 
       const randBtn = document.createElement('button');
       randBtn.type = 'button';
+      randBtn.dataset.role = 'phase-mode-random';
       randBtn.className = `seg-btn${mod.phaseMode === 'random' ? ' is-selected' : ''}`;
       randBtn.textContent = 'Fase Aleatória';
       randBtn.addEventListener('click', () => emit('phaseMode', 'random'));
 
       const propBtn = document.createElement('button');
       propBtn.type = 'button';
+      propBtn.dataset.role = 'phase-mode-propagate';
       propBtn.className = `seg-btn${mod.phaseMode === 'propagate' ? ' is-selected' : ''}`;
       propBtn.textContent = 'Propagada';
       propBtn.addEventListener('click', () => emit('phaseMode', 'propagate'));
@@ -445,6 +731,7 @@ export class ModularRackUI {
 
       const editBtn = document.createElement('button');
       editBtn.type = 'button';
+      editBtn.dataset.role = 'canvas-edit-btn';
       editBtn.className = `btn-sm${isEditing ? ' is-accent-active' : ''}`;
       editBtn.setAttribute('aria-pressed', String(isEditing));
       editBtn.textContent = isEditing ? 'Editando' : 'Desenhar';
@@ -474,48 +761,58 @@ export class ModularRackUI {
     }
 
     if (id === 'pitch') {
-      body.appendChild(
-        this.createSliderControl({
-          id: 'ctrl-pitch-semi',
-          label: 'Pitch Shift',
-          min: -12,
-          max: 12,
-          step: 0.5,
-          value: mod.pitchSemitones,
-          defaultValue: 0,
-          format: (v) => `${v > 0 ? '+' : ''}${v.toFixed(1)} st`,
-          onInput: (v) => emit('pitchSemitones', v),
-        })
-      );
+      const formatSemi = (v) => `${v > 0 ? '+' : ''}${v.toFixed(1)} st`;
+      const formatFreq = (v) => `${v > 0 ? '+' : ''}${Math.round(v)} Hz`;
 
-      body.appendChild(
-        this.createSliderControl({
-          id: 'ctrl-pitch-freq',
-          label: 'Freq Shift',
-          min: -500,
-          max: 500,
-          step: 1,
-          value: mod.freqShiftHz,
-          defaultValue: 0,
-          format: (v) => `${v > 0 ? '+' : ''}${Math.round(v)} Hz`,
-          onInput: (v) => emit('freqShiftHz', v),
-        })
-      );
+      const semiRow = this.createSliderControl({
+        id: 'ctrl-pitch-semi',
+        label: 'Pitch Shift',
+        min: -12,
+        max: 12,
+        step: 0.5,
+        value: mod.pitchSemitones,
+        defaultValue: 0,
+        format: formatSemi,
+        onInput: (v) => emit('pitchSemitones', v),
+      });
+      body.appendChild(semiRow);
+
+      const freqRow = this.createSliderControl({
+        id: 'ctrl-pitch-freq',
+        label: 'Freq Shift',
+        min: -500,
+        max: 500,
+        step: 1,
+        value: mod.freqShiftHz,
+        defaultValue: 0,
+        format: formatFreq,
+        onInput: (v) => emit('freqShiftHz', v),
+      });
+      body.appendChild(freqRow);
 
       const row = document.createElement('div');
       row.className = 'control-btn-row';
       const lockBtn = document.createElement('button');
       lockBtn.type = 'button';
+      lockBtn.dataset.role = 'phase-lock-btn';
       lockBtn.className = `btn-sm${mod.phaseLock ? ' is-accent-active' : ''}`;
       lockBtn.setAttribute('aria-pressed', String(mod.phaseLock));
       lockBtn.textContent = `Phase Lock: ${mod.phaseLock ? 'On' : 'Off'}`;
-      lockBtn.addEventListener('click', () => emit('phaseLock', !mod.phaseLock));
+      lockBtn.addEventListener('click', () => emit('phaseLock', !this.state.modules.pitch.phaseLock));
 
       const zeroBtn = document.createElement('button');
       zeroBtn.type = 'button';
       zeroBtn.className = 'btn-sm';
       zeroBtn.textContent = 'Zerar Shift';
       zeroBtn.addEventListener('click', () => {
+        const semiInput = semiRow.querySelector('#ctrl-pitch-semi');
+        const semiVal = semiRow.querySelector('.control-value');
+        const freqInput = freqRow.querySelector('#ctrl-pitch-freq');
+        const freqVal = freqRow.querySelector('.control-value');
+        if (semiInput) semiInput.value = '0';
+        if (semiVal) semiVal.textContent = formatSemi(0);
+        if (freqInput) freqInput.value = '0';
+        if (freqVal) freqVal.textContent = formatFreq(0);
         emit('pitchSemitones', 0);
         emit('freqShiftHz', 0);
       });
@@ -558,12 +855,72 @@ export class ModularRackUI {
       row.className = 'control-btn-row';
       const invBtn = document.createElement('button');
       invBtn.type = 'button';
+      invBtn.dataset.role = 'invert-btn';
       invBtn.className = `btn-sm${mod.invert ? ' is-accent-active' : ''}`;
       invBtn.setAttribute('aria-pressed', String(mod.invert));
       invBtn.textContent = mod.invert ? 'Invert: Fantasmas' : 'Invert: Off';
-      invBtn.addEventListener('click', () => emit('invert', !mod.invert));
+      invBtn.addEventListener('click', () => emit('invert', !this.state.modules.tracer.invert));
       row.appendChild(invBtn);
       body.appendChild(row);
+      return;
+    }
+
+    if (id === 'decimator') {
+      body.appendChild(
+        this.createSliderControl({
+          id: 'ctrl-dec-thresh',
+          label: 'Gate Thresh',
+          min: 0,
+          max: 1,
+          step: 0.01,
+          value: mod.gateThresh,
+          defaultValue: 0,
+          format: (v) => (v <= 0.005 ? 'Off' : `${Math.round(v * 100)}%`),
+          onInput: (v) => emit('gateThresh', v),
+        })
+      );
+
+      body.appendChild(
+        this.createSliderControl({
+          id: 'ctrl-dec-smooth',
+          label: 'Gate Smooth',
+          min: 0,
+          max: 1,
+          step: 0.01,
+          value: mod.gateSmooth,
+          defaultValue: 0.5,
+          format: (v) => `${Math.round(v * 100)}%`,
+          onInput: (v) => emit('gateSmooth', v),
+        })
+      );
+
+      body.appendChild(
+        this.createSliderControl({
+          id: 'ctrl-dec-bingroup',
+          label: 'Bin Group',
+          min: 1,
+          max: 16,
+          step: 1,
+          value: mod.binGroup,
+          defaultValue: 1,
+          format: (v) => (Math.round(v) <= 1 ? '1 bin (Off)' : `${Math.round(v)} bins`),
+          onInput: (v) => emit('binGroup', Math.round(v)),
+        })
+      );
+
+      body.appendChild(
+        this.createSliderControl({
+          id: 'ctrl-dec-framehold',
+          label: 'Frame Hold',
+          min: 1,
+          max: 32,
+          step: 1,
+          value: mod.frameHold,
+          defaultValue: 1,
+          format: (v) => (Math.round(v) <= 1 ? '1 fr (Off)' : `${Math.round(v)} frames`),
+          onInput: (v) => emit('frameHold', Math.round(v)),
+        })
+      );
       return;
     }
 
@@ -600,12 +957,210 @@ export class ModularRackUI {
       row.className = 'control-btn-row';
       const zeroBtn = document.createElement('button');
       zeroBtn.type = 'button';
+      zeroBtn.dataset.role = 'zero-phase-btn';
       zeroBtn.className = `btn-sm${mod.zeroPhase ? ' is-accent-active' : ''}`;
       zeroBtn.setAttribute('aria-pressed', String(mod.zeroPhase));
       zeroBtn.textContent = mod.zeroPhase ? 'Zero Phase: On' : 'Zero Phase: Off';
-      zeroBtn.addEventListener('click', () => emit('zeroPhase', !mod.zeroPhase));
+      zeroBtn.addEventListener('click', () => emit('zeroPhase', !this.state.modules.phase.zeroPhase));
       row.appendChild(zeroBtn);
       body.appendChild(row);
+      return;
+    }
+
+    if (id === 'pan') {
+      const modeSeg = document.createElement('div');
+      modeSeg.className = 'seg-group seg-group-full';
+      modeSeg.setAttribute('role', 'group');
+      modeSeg.setAttribute('aria-label', 'Modo do Spectral Pan');
+
+      const modes = [
+        { val: 'curve', label: 'Curva', role: 'pan-mode-curve' },
+        { val: 'alternate', label: 'Alternar', role: 'pan-mode-alternate' },
+        { val: 'drift', label: 'Drift', role: 'pan-mode-drift' },
+      ];
+      modes.forEach((m) => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.dataset.role = m.role;
+        btn.className = `seg-btn${mod.mode === m.val ? ' is-selected' : ''}`;
+        btn.textContent = m.label;
+        btn.addEventListener('click', () => emit('mode', m.val));
+        modeSeg.appendChild(btn);
+      });
+      body.appendChild(modeSeg);
+
+      body.appendChild(
+        this.createSliderControl({
+          id: 'ctrl-pan-width',
+          label: 'Width',
+          min: 0,
+          max: 1,
+          step: 0.01,
+          value: mod.width,
+          defaultValue: 0.85,
+          format: (v) => `${Math.round(v * 100)}%`,
+          onInput: (v) => emit('width', v),
+        })
+      );
+
+      body.appendChild(
+        this.createSliderControl({
+          id: 'ctrl-pan-rate',
+          label: 'Drift Rate',
+          min: 0.05,
+          max: 2.0,
+          step: 0.01,
+          value: mod.rate,
+          defaultValue: 0.25,
+          format: (v) => `${v.toFixed(2)} Hz`,
+          onInput: (v) => emit('rate', v),
+        })
+      );
+
+      const btnRow = document.createElement('div');
+      btnRow.className = 'control-btn-row';
+
+      const editBtn = document.createElement('button');
+      editBtn.type = 'button';
+      editBtn.dataset.role = 'canvas-edit-btn';
+      editBtn.className = `btn-sm${isEditing ? ' is-accent-active' : ''}`;
+      editBtn.setAttribute('aria-pressed', String(isEditing));
+      editBtn.textContent = isEditing ? 'Editando' : 'Desenhar';
+      editBtn.addEventListener('click', () => this.callbacks.onToggleCanvasEdit?.('pan'));
+
+      const centerBtn = document.createElement('button');
+      centerBtn.type = 'button';
+      centerBtn.className = 'btn-sm';
+      centerBtn.textContent = 'Centro';
+      centerBtn.addEventListener('click', () => this.callbacks.onPanAction?.('center'));
+
+      const altBtn = document.createElement('button');
+      altBtn.type = 'button';
+      altBtn.className = 'btn-sm';
+      altBtn.textContent = 'Alternar';
+      altBtn.addEventListener('click', () => this.callbacks.onPanAction?.('alternate'));
+
+      const fanBtn = document.createElement('button');
+      fanBtn.type = 'button';
+      fanBtn.className = 'btn-sm';
+      fanBtn.textContent = 'Leque L→R';
+      fanBtn.addEventListener('click', () => this.callbacks.onPanAction?.('fan'));
+
+      btnRow.append(editBtn, centerBtn, altBtn, fanBtn);
+      body.appendChild(btnRow);
+      return;
+    }
+
+    if (id === 'warp') {
+      const modeSeg = document.createElement('div');
+      modeSeg.className = 'seg-group seg-group-full';
+      modeSeg.setAttribute('role', 'group');
+      modeSeg.setAttribute('aria-label', 'Modo do Stretch & Warp');
+
+      const modes = [
+        { val: 'stretch', label: 'Stretch', role: 'warp-mode-stretch' },
+        { val: 'wave', label: 'Wave', role: 'warp-mode-wave' },
+        { val: 'mirror', label: 'Mirror', role: 'warp-mode-mirror' },
+      ];
+      modes.forEach((m) => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.dataset.role = m.role;
+        btn.className = `seg-btn${mod.mode === m.val ? ' is-selected' : ''}`;
+        btn.setAttribute('aria-pressed', String(mod.mode === m.val));
+        btn.textContent = m.label;
+        btn.addEventListener('click', () => emit('mode', m.val));
+        modeSeg.appendChild(btn);
+      });
+      body.appendChild(modeSeg);
+
+      const amountRow = this.createSliderControl({
+        id: 'ctrl-warp-amount',
+        label: 'Amount',
+        min: -1,
+        max: 1,
+        step: 0.01,
+        value: mod.amount,
+        defaultValue: 0,
+        format: (v) => formatWarpAmount(v, this.state?.modules?.warp?.mode || mod.mode),
+        onInput: (v) => emit('amount', v),
+      });
+      const amountValEl = amountRow.querySelector('.control-value');
+      if (amountValEl) amountValEl.dataset.role = 'warp-amount-value';
+      body.appendChild(amountRow);
+
+      body.appendChild(
+        this.createSliderControl({
+          id: 'ctrl-warp-pivot',
+          label: 'Pivot',
+          min: 0,
+          max: 1,
+          step: 0.002,
+          value: pivotHzToNorm(mod.pivotHz),
+          defaultValue: pivotHzToNorm(440),
+          format: (n) => formatPivotHz(normToPivotHz(n)),
+          onInput: (n) => emit('pivotHz', normToPivotHz(n)),
+        })
+      );
+
+      body.appendChild(
+        this.createSliderControl({
+          id: 'ctrl-warp-lfo',
+          label: 'LFO Rate',
+          min: 0,
+          max: 2.0,
+          step: 0.02,
+          value: mod.lfoRate,
+          defaultValue: 0,
+          format: (v) => (v <= 0.005 ? 'Off' : `${v.toFixed(2)} Hz`),
+          onInput: (v) => emit('lfoRate', v),
+        })
+      );
+
+      body.appendChild(
+        this.createSliderControl({
+          id: 'ctrl-warp-mix',
+          label: 'Mix',
+          min: 0,
+          max: 1,
+          step: 0.01,
+          value: mod.mix,
+          defaultValue: 1.0,
+          format: (v) => `${Math.round(v * 100)}%`,
+          onInput: (v) => emit('mix', v),
+        })
+      );
+
+      const actionRow = document.createElement('div');
+      actionRow.className = 'control-btn-row';
+
+      const isVocoder = mod.phaseMode !== 'raw';
+      const phaseBtn = document.createElement('button');
+      phaseBtn.type = 'button';
+      phaseBtn.dataset.role = 'warp-phase-mode-btn';
+      phaseBtn.className = `btn-sm${isVocoder ? ' is-accent-active' : ''}`;
+      phaseBtn.setAttribute('aria-pressed', String(isVocoder));
+      phaseBtn.textContent = isVocoder ? 'Phase: Vocoder' : 'Phase: Raw';
+      phaseBtn.addEventListener('click', () => {
+        const nextPhaseMode = this.state.modules.warp.phaseMode === 'raw' ? 'vocoder' : 'raw';
+        emit('phaseMode', nextPhaseMode);
+      });
+
+      const zeroBtn = document.createElement('button');
+      zeroBtn.type = 'button';
+      zeroBtn.dataset.role = 'warp-zero-btn';
+      zeroBtn.className = 'btn-sm';
+      zeroBtn.textContent = 'Zerar';
+      zeroBtn.addEventListener('click', () => {
+        const input = amountRow.querySelector('#ctrl-warp-amount');
+        const valEl = amountRow.querySelector('[data-role="warp-amount-value"]');
+        if (input) input.value = '0';
+        if (valEl) valEl.textContent = formatWarpAmount(0, this.state.modules.warp.mode);
+        emit('amount', 0);
+      });
+
+      actionRow.append(phaseBtn, zeroBtn);
+      body.appendChild(actionRow);
     }
   }
 }

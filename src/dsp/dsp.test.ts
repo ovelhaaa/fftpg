@@ -186,7 +186,7 @@ test('All 6 spectral modules operate cleanly and measurably transform magnitudes
   engine.applyPitchFreqShift(pMag, pPhase, numBins, ch0);
   assert.ok(pMag[40] > 9.9 && pMag[20] === 0, `Expected bin 20 to shift to bin 40, got ${pMag[40]}`);
 
-  // 5. Blur & Freeze locks magnitude on freeze
+  // 5. Blur & Freeze smoothly crossfades (~3 frames) and locks magnitude on freeze
   const bMag = new Float32Array(numBins).fill(2.0);
   const bPhase = new Float32Array(numBins).fill(0.5);
   engine.setModuleParam('blur', 'attack', 0);
@@ -194,7 +194,12 @@ test('All 6 spectral modules operate cleanly and measurably transform magnitudes
   engine.setModuleParam('blur', 'freeze', false);
   engine.applyBlurFreeze(bMag, bPhase, numBins, ch0);
   engine.setModuleParam('blur', 'freeze', true);
-  engine.applyBlurFreeze(bMag, bPhase, numBins, ch0);
+  // 3 frames complete the click-free freeze crossfade
+  for (let f = 0; f < 3; f++) {
+    const fInMag = new Float32Array(numBins).fill(2.0);
+    const fInPhase = new Float32Array(numBins).fill(0.5);
+    engine.applyBlurFreeze(fInMag, fInPhase, numBins, ch0);
+  }
   const silentMag = new Float32Array(numBins).fill(0.0);
   engine.applyBlurFreeze(silentMag, bPhase, numBins, ch0);
   assert.ok(Math.abs(silentMag[15] - 2.0) < 1e-5, 'Frozen magnitude should hold at 2.0');
@@ -221,6 +226,223 @@ test('All 6 spectral modules operate cleanly and measurably transform magnitudes
   assert.ok(Math.abs(recallMag[10] - 5.0) < 1e-4, `Expected delayed bin 10 = 5.0, got ${recallMag[10]}`);
 });
 
+test('Pitch Shifter (+12 st and -12 st, phaseLock On & Off) shifts sine peaks cleanly without holes or NaN', () => {
+  const sr = 48000;
+  const N = 1024;
+  const fft = new Radix2FFT(N);
+
+  const cases = [
+    { semi: 12, phaseLock: true, srcBin: 24, expectedBin: 48 },
+    { semi: -12, phaseLock: true, srcBin: 48, expectedBin: 24 },
+    { semi: 12, phaseLock: false, srcBin: 24, expectedBin: 48 },
+    { semi: -12, phaseLock: false, srcBin: 48, expectedBin: 24 },
+  ];
+
+  for (const c of cases) {
+    const engine = new SpectralProcessor(sr, { fftSize: N, overlap: 4, windowType: 'hann', dryWet: 1.0 });
+    for (const id of Object.keys(engine.params)) {
+      engine.setModuleParam(id, 'bypass', id !== 'pitch');
+    }
+    engine.setModuleParam('pitch', 'pitchSemitones', c.semi);
+    engine.setModuleParam('pitch', 'freqShiftHz', 0);
+    engine.setModuleParam('pitch', 'phaseLock', c.phaseLock);
+
+    const freqHz = (c.srcBin * sr) / N;
+    const totalBlocks = 36;
+    const blockSize = 128;
+    const totalSamples = totalBlocks * blockSize;
+    const output = new Float32Array(totalSamples);
+
+    for (let b = 0; b < totalBlocks; b++) {
+      const inBlock = new Float32Array(blockSize);
+      for (let i = 0; i < blockSize; i++) {
+        const t = b * blockSize + i;
+        inBlock[i] = 0.4 * Math.sin((2 * Math.PI * freqHz * t) / sr);
+      }
+      const outL = new Float32Array(blockSize);
+      const outR = new Float32Array(blockSize);
+      engine.processBlock([inBlock], [outL, outR]);
+      output.set(outL, b * blockSize);
+    }
+
+    // Check finite samples and preserved energy after warm-up
+    const tailStart = totalSamples - N;
+    const re = new Float32Array(N);
+    const im = new Float32Array(N);
+    let energy = 0;
+    for (let n = 0; n < N; n++) {
+      const s = output[tailStart + n];
+      assert.ok(Number.isFinite(s), `Non-finite output for semi=${c.semi}, phaseLock=${c.phaseLock}`);
+      energy += s * s;
+      const w = 0.5 * (1 - Math.cos((2 * Math.PI * n) / N));
+      re[n] = s * w;
+    }
+    const rms = Math.sqrt(energy / N);
+    assert.ok(rms > 0.08, `Energy collapsed for semi=${c.semi}, phaseLock=${c.phaseLock}: rms=${rms}`);
+
+    fft.forward(re, im);
+    let peakBin = 0;
+    let peakVal = -1;
+    for (let k = 1; k < N / 2; k++) {
+      const m = Math.hypot(re[k], im[k]);
+      if (m > peakVal) {
+        peakVal = m;
+        peakBin = k;
+      }
+    }
+    assert.ok(
+      Math.abs(peakBin - c.expectedBin) <= 1,
+      `Expected peak near bin ${c.expectedBin} for semi=${c.semi} phaseLock=${c.phaseLock}, got bin ${peakBin}`
+    );
+
+    // For phaseLock: false pitch-up (+12 st), also confirm pull-mapping leaves no zero-bin holes on broadband input
+    if (!c.phaseLock && c.semi === 12) {
+      const numBins = engine.numBins!;
+      const flatMag = new Float32Array(numBins).fill(1.0);
+      const flatPhase = new Float32Array(numBins).fill(0.25);
+      engine.applyPitchFreqShift(flatMag, flatPhase, numBins, engine.channels![0]);
+      for (let k = 2; k < numBins - 2; k++) {
+        assert.ok(flatMag[k] > 0.99, `Unexpected spectral hole at bin ${k} during pitch-up pull mapping`);
+      }
+    }
+  }
+});
+
+test('Spectral Delay with high feedback (0.85) remains numerically stable and bounded by complex soft-cap', () => {
+  const sr = 48000;
+  const N = 1024;
+  const engine = new SpectralProcessor(sr, { fftSize: N, overlap: 4, windowType: 'hann', dryWet: 1.0 });
+  const numBins = engine.numBins!;
+  const ch0 = engine.channels![0];
+  const magCap = N * 2.0;
+
+  engine.setModuleParam('delay', 'bypass', false);
+  engine.setModuleParam('delay', 'curve', new Array(64).fill(0.02));
+  engine.setModuleParam('delay', 'spread', 0);
+  engine.setModuleParam('delay', 'feedback', 0.85);
+  engine.setModuleParam('delay', 'mix', 0.85);
+
+  // Drive intensely over 120 frames to trigger complex soft-cap saturation
+  const testPhase = 0.73;
+  let lastMag = 0;
+  let lastPhase = 0;
+  for (let frame = 0; frame < 120; frame++) {
+    const mag = new Float32Array(numBins).fill(N * 0.8);
+    const phase = new Float32Array(numBins).fill(testPhase);
+    engine.applySpectralDelay(mag, phase, numBins, ch0);
+    for (let k = 0; k < numBins; k++) {
+      assert.ok(Number.isFinite(mag[k]) && Number.isFinite(phase[k]), `NaN/Inf in Spectral Delay frame ${frame} bin ${k}`);
+      assert.ok(mag[k] <= magCap * 1.15, `Magnitude exceeded soft-cap bound: ${mag[k]} > ${magCap}`);
+    }
+    lastMag = mag[20];
+    lastPhase = phase[20];
+  }
+
+  assert.ok(lastMag > 0 && lastMag <= magCap, `Expected bounded high-feedback magnitude, got ${lastMag}`);
+  // Phase angle should remain coherent (aligned with constant driving phase)
+  assert.ok(Math.abs(lastPhase - testPhase) < 1e-3, `Complex soft-cap drifted phase: ${lastPhase} vs ${testPhase}`);
+});
+
+test('Blur/Freeze cold-start in propagate mode yields coherent, finite phase progression without jumps', () => {
+  const sr = 48000;
+  const N = 1024;
+  const engine = new SpectralProcessor(sr, { fftSize: N, overlap: 4, windowType: 'hann', dryWet: 1.0 });
+  for (const id of Object.keys(engine.params)) {
+    engine.setModuleParam(id, 'bypass', id !== 'blur');
+  }
+  // Enable freeze IMMEDIATELY from cold start (hasPrevBlurPhase === false)
+  engine.setModuleParam('blur', 'attack', 0.0);
+  engine.setModuleParam('blur', 'release', 0.0);
+  engine.setModuleParam('blur', 'freeze', true);
+  engine.setModuleParam('blur', 'phaseMode', 'propagate');
+
+  const ch0 = engine.channels![0];
+  const numBins = engine.numBins!;
+  const omega = engine.omega!;
+  assert.equal(ch0.hasPrevBlurPhase, false);
+
+  // First cold-start frozen frame should capture omega[k] as safe phase delta fallback
+  const m0 = new Float32Array(numBins).fill(1.5);
+  const p0 = new Float32Array(numBins).fill(0.4);
+  engine.applyBlurFreeze(m0, p0, numBins, ch0);
+  assert.ok(Math.abs(ch0.frozenPhaseDelta[12] - omega[12]) < 1e-6, 'Cold-start freeze should fall back to omega[k]');
+
+  // 1) True cold-start STFT blocks (freeze active on frame 0 with partial Hann window) -> finite & non-silent
+  const engineCold = new SpectralProcessor(sr, { fftSize: N, overlap: 4, windowType: 'hann', dryWet: 1.0 });
+  for (const id of Object.keys(engineCold.params)) {
+    engineCold.setModuleParam(id, 'bypass', id !== 'blur');
+  }
+  engineCold.setModuleParam('blur', 'freeze', true);
+  engineCold.setModuleParam('blur', 'phaseMode', 'propagate');
+
+  let coldMax = 0;
+  for (let b = 0; b < 16; b++) {
+    const inBlock = new Float32Array(128);
+    for (let i = 0; i < 128; i++) {
+      inBlock[i] = 0.35 * Math.sin((2 * Math.PI * 440 * (b * 128 + i)) / sr);
+    }
+    const outL = new Float32Array(128);
+    const outR = new Float32Array(128);
+    engineCold.processBlock([inBlock], [outL, outR]);
+    for (let i = 0; i < 128; i++) {
+      assert.ok(Number.isFinite(outL[i]), 'Cold-start freeze produced NaN/Infinity');
+      const a = Math.abs(outL[i]);
+      if (a > coldMax) coldMax = a;
+    }
+  }
+  assert.ok(coldMax > 0.01 && coldMax < 1.0, `Unexpected frame-0 cold-start freeze output level: ${coldMax}`);
+
+  // 2) Bypass -> Freeze transition (verifies prevBlurPhase & envMag sync while bypassed + 3-frame crossfade)
+  const engineBypass = new SpectralProcessor(sr, { fftSize: N, overlap: 4, windowType: 'hann', dryWet: 1.0 });
+  for (const id of Object.keys(engineBypass.params)) {
+    engineBypass.setModuleParam(id, 'bypass', true);
+  }
+  engineBypass.setModuleParam('blur', 'attack', 0.5);
+  engineBypass.setModuleParam('blur', 'phaseMode', 'propagate');
+
+  let sampleIdx = 0;
+  const runSineBlocks = (blocks: number) => {
+    let peak = 0;
+    for (let b = 0; b < blocks; b++) {
+      const inBlock = new Float32Array(128);
+      for (let i = 0; i < 128; i++) {
+        inBlock[i] = 0.35 * Math.sin((2 * Math.PI * 440 * sampleIdx++) / sr);
+      }
+      const outL = new Float32Array(128);
+      const outR = new Float32Array(128);
+      engineBypass.processBlock([inBlock], [outL, outR]);
+      for (let i = 0; i < 128; i++) {
+        assert.ok(Number.isFinite(outL[i]), 'Bypass-to-freeze produced NaN/Infinity');
+        const a = Math.abs(outL[i]);
+        if (a > peak) peak = a;
+      }
+    }
+    return peak;
+  };
+
+  // Warm up with blur bypassed
+  runSineBlocks(16);
+  assert.equal(engineBypass.channels![0].hasPrevBlurPhase, true, 'prevBlurPhase must stay synced while bypassed');
+  // Un-bypass and freeze simultaneously, then feed silence -> frozen tone must sustain strongly
+  engineBypass.setModuleParam('blur', 'bypass', false);
+  engineBypass.setModuleParam('blur', 'freeze', true);
+  runSineBlocks(6);
+
+  let frozenPeak = 0;
+  const silence = new Float32Array(128);
+  for (let b = 0; b < 12; b++) {
+    const outL = new Float32Array(128);
+    const outR = new Float32Array(128);
+    engineBypass.processBlock([silence], [outL, outR]);
+    for (let i = 0; i < 128; i++) {
+      assert.ok(Number.isFinite(outL[i]));
+      const a = Math.abs(outL[i]);
+      if (a > frozenPeak) frozenPeak = a;
+    }
+  }
+  assert.ok(frozenPeak > 0.15 && frozenPeak < 0.6, `Expected coherent sustained freeze level, got ${frozenPeak}`);
+});
+
 test('Worklet source code compiles cleanly as valid JS and presets serialize/validate safely', () => {
   const src = buildWorkletSource();
   assert.ok(src.includes("registerProcessor('spectral-lab-processor'"));
@@ -233,8 +455,8 @@ test('Worklet source code compiles cleanly as valid JS and presets serialize/val
   const sm = smoothCurve([0, -60, 0], -60, 6);
   assert.equal(sm[1], -30);
 
-  // Preset JSON round-trip for all 4 factory presets
-  assert.equal(FACTORY_PRESETS.length, 4);
+  // Preset JSON round-trip for all 9 factory presets
+  assert.equal(FACTORY_PRESETS.length, 9);
   for (const preset of FACTORY_PRESETS) {
     const json = serializePresetJson(preset.state);
     const restored = parseAndValidatePresetJson(json);
@@ -242,6 +464,8 @@ test('Worklet source code compiles cleanly as valid JS and presets serialize/val
     assert.equal(restored.global.fftSize, preset.state.global.fftSize);
     assert.equal(restored.modules.filter.curveDb.length, 64);
     assert.equal(restored.modules.delay.curve.length, 64);
+    assert.equal(restored.modules.pan.curvePan.length, 64);
+    assert.ok(restored.modules.warp, 'Restored preset must contain warp module');
   }
 
   // Rejects malformed JSON
@@ -249,4 +473,452 @@ test('Worklet source code compiles cleanly as valid JS and presets serialize/val
   assert.throws(() => parseAndValidatePresetJson('{}'));
   const defJson = serializePresetJson(createDefaultState());
   assert.equal(parseAndValidatePresetJson(defJson).global.windowType, 'hann');
+});
+
+test('Spectral Quantizer passes in-scale bins near 1.0 and attenuates off-scale bins proportionally to depth', () => {
+  const sr = 48000;
+  const N = 4096; // High bin resolution (~11.72 Hz/bin)
+  const engine = new SpectralProcessor(sr, { fftSize: N, overlap: 4, windowType: 'hann', dryWet: 1.0 });
+  const numBins = engine.numBins!;
+  const binHz = sr / N;
+
+  // Root = A (9), scale = fifthOctave ([0, 7] -> A and E only)
+  engine.setModuleParam('quantizer', 'bypass', false);
+  engine.setModuleParam('quantizer', 'root', 9);
+  engine.setModuleParam('quantizer', 'scale', 'fifthOctave');
+  engine.setModuleParam('quantizer', 'sharpness', 0.9);
+  engine.setModuleParam('quantizer', 'depth', 0.9);
+
+  // Bin closest to A6 (1760 Hz -> bin 150 = 1757.81 Hz, ~2 cents from exact A6) -> in scale
+  const binA6 = Math.round(1760 / binHz);
+  // Bin closest to C7 (~2093 Hz, 3 semitones away from A / 4 from E) -> clearly off scale
+  const binC7 = Math.round(2093 / binHz);
+
+  const mag = new Float32Array(numBins).fill(1.0);
+  engine.applyQuantizer(mag, numBins);
+
+  assert.ok(mag[binA6] > 0.95, `In-scale bin A6 should have gain near 1.0, got ${mag[binA6]}`);
+  // At depth = 0.9, far off-scale bin should approach (1 - depth) = 0.1
+  assert.ok(mag[binC7] < 0.15, `Off-scale bin C7 should be attenuated near 0.1, got ${mag[binC7]}`);
+
+  // Reducing depth to 0.4 should proportionally raise the off-scale floor near 0.6
+  engine.setModuleParam('quantizer', 'depth', 0.4);
+  const magHalf = new Float32Array(numBins).fill(1.0);
+  engine.applyQuantizer(magHalf, numBins);
+  assert.ok(
+    magHalf[binC7] > 0.55 && magHalf[binC7] < 0.65,
+    `Off-scale attenuation should scale proportionally with depth (0.4 -> ~0.6), got ${magHalf[binC7]}`
+  );
+  assert.ok(magHalf[binA6] > 0.97, `In-scale bin should remain near 1.0 at depth=0.4, got ${magHalf[binA6]}`);
+
+  // Verify sharpness narrows passband around a slightly detuned bin (~0.3 semitones from A6)
+  engine.setModuleParam('quantizer', 'depth', 1.0);
+  engine.setModuleParam('quantizer', 'sharpness', 0.15);
+  const magWide = new Float32Array(numBins).fill(1.0);
+  engine.applyQuantizer(magWide, numBins);
+
+  engine.setModuleParam('quantizer', 'sharpness', 0.95);
+  const magSharp = new Float32Array(numBins).fill(1.0);
+  engine.applyQuantizer(magSharp, numBins);
+  assert.ok(
+    magSharp[binA6 + 3] < magWide[binA6 + 3] * 0.5,
+    `Higher sharpness should significantly narrow bin selectivity (${magSharp[binA6 + 3]} vs ${magWide[binA6 + 3]})`
+  );
+});
+
+test('Spectral Pan converts mono input into distinct L/R stereo output with equal-power conservation', () => {
+  const sr = 48000;
+  const N = 1024;
+  const engine = new SpectralProcessor(sr, { fftSize: N, overlap: 4, windowType: 'hann', dryWet: 1.0 });
+  for (const id of Object.keys(engine.params)) {
+    engine.setModuleParam(id, 'bypass', id !== 'pan');
+  }
+
+  // Hard pan Left on low/mid bands and Hard pan Right on high bands
+  const panCurve = new Array(64).fill(0).map((_, i) => (i < 32 ? -1.0 : 1.0));
+  engine.setModuleParam('pan', 'mode', 'curve');
+  engine.setModuleParam('pan', 'width', 1.0);
+  engine.setModuleParam('pan', 'curvePan', panCurve);
+
+  // Feed a mono dual-tone signal: 300 Hz (low -> hard L) + 4000 Hz (high -> hard R)
+  const blockSize = 128;
+  const totalBlocks = 48;
+  let energyL = 0;
+  let energyR = 0;
+  let diffEnergy = 0;
+  let inputEnergy = 0;
+
+  const startMeasureBlock = 20; // after STFT latency & pan smoother convergence
+  for (let b = 0; b < totalBlocks; b++) {
+    const monoIn = new Float32Array(blockSize);
+    for (let i = 0; i < blockSize; i++) {
+      const t = b * blockSize + i;
+      monoIn[i] =
+        0.25 * Math.sin((2 * Math.PI * 300 * t) / sr) +
+        0.25 * Math.sin((2 * Math.PI * 4000 * t) / sr);
+    }
+    const outL = new Float32Array(blockSize);
+    const outR = new Float32Array(blockSize);
+    // Explicitly pass MONO input [monoIn] with STEREO output [outL, outR]
+    engine.processBlock([monoIn], [outL, outR]);
+
+    for (let i = 0; i < blockSize; i++) {
+      assert.ok(Number.isFinite(outL[i]) && Number.isFinite(outR[i]), 'Spectral Pan produced NaN/Infinity');
+      if (b >= startMeasureBlock) {
+        energyL += outL[i] * outL[i];
+        energyR += outR[i] * outR[i];
+        const d = outL[i] - outR[i];
+        diffEnergy += d * d;
+        inputEnergy += monoIn[i] * monoIn[i];
+      }
+    }
+  }
+
+  assert.ok(diffEnergy > 0.5, `Expected distinct L and R stereo channels from mono input, got diffEnergy=${diffEnergy}`);
+  // Equal-power law: (E_L + E_R) / 2 should closely match mono input energy E_in
+  const avgStereoPower = (energyL + energyR) / 2;
+  const ratio = avgStereoPower / inputEnergy;
+  assert.ok(
+    ratio > 0.88 && ratio < 1.12,
+    `Equal-power conservation violated: avgStereoPower/inputEnergy = ${ratio}`
+  );
+});
+
+test('Gate & Decimator stays numerically stable and transforms frames with frameHold, binGroup, and gateThresh', () => {
+  const sr = 48000;
+  const N = 1024;
+  const engine = new SpectralProcessor(sr, { fftSize: N, overlap: 4, windowType: 'hann', dryWet: 1.0 });
+  for (const id of Object.keys(engine.params)) {
+    engine.setModuleParam(id, 'bypass', id !== 'decimator');
+  }
+  engine.setModuleParam('decimator', 'frameHold', 6);
+  engine.setModuleParam('decimator', 'binGroup', 4);
+  engine.setModuleParam('decimator', 'gateThresh', 0.35);
+  engine.setModuleParam('decimator', 'gateSmooth', 0.4);
+
+  const numBins = engine.numBins!;
+  const ch0 = engine.channels![0];
+
+  // Unit check: binGroup=4 equalizes adjacent 4-bin groups, gate attenuates quiet bins
+  const m1 = new Float32Array(numBins).fill(0.05);
+  m1[9] = 4.0; // strong peak inside group [9, 10, 11, 12]
+  engine.applyDecimator(m1, numBins, ch0);
+  assert.ok(Math.abs(m1[9] - m1[10]) < 1e-6 && Math.abs(m1[11] - m1[12]) < 1e-6, 'binGroup should average adjacent bins');
+  assert.ok(m1[50] < 0.04, `Quiet bin below gateThresh should be attenuated, got ${m1[50]}`);
+
+  // Next frame (counter=1 < frameHold=6) should hold previous spectrum even if input changes
+  const m2 = new Float32Array(numBins).fill(0.0);
+  engine.applyDecimator(m2, numBins, ch0);
+  assert.ok(m2[9] > 0.5, `frameHold should retain held bin magnitude on subsequent frame, got ${m2[9]}`);
+
+  // Full STFT block stability check
+  let maxOut = 0;
+  for (let b = 0; b < 32; b++) {
+    const inBlock = new Float32Array(128);
+    for (let i = 0; i < 128; i++) {
+      const t = b * 128 + i;
+      inBlock[i] = 0.35 * Math.sin((2 * Math.PI * 520 * t) / sr) + 0.1 * Math.sin((2 * Math.PI * 2100 * t) / sr);
+    }
+    const outL = new Float32Array(128);
+    const outR = new Float32Array(128);
+    engine.processBlock([inBlock], [outL, outR]);
+    for (let i = 0; i < 128; i++) {
+      assert.ok(Number.isFinite(outL[i]) && Number.isFinite(outR[i]), 'Decimator produced NaN/Infinity');
+      const a = Math.abs(outL[i]);
+      if (a > maxOut) maxOut = a;
+    }
+  }
+  assert.ok(maxOut > 0.05 && maxOut < 1.0, `Unexpected Decimator output level: ${maxOut}`);
+});
+
+test('Backwards compatibility: v1 JSON preset with only 6 modules migrates cleanly to 10 modules', () => {
+  const legacyV1Preset = {
+    version: 1,
+    presetName: 'Legacy v1 Patch',
+    global: {
+      fftSize: 2048,
+      overlap: 4,
+      windowType: 'blackman',
+      dryWet: 0.75,
+    },
+    chainOrder: ['pitch', 'filter', 'delay', 'blur', 'tracer', 'phase'],
+    modules: {
+      filter: { bypass: false, curveDb: new Array(64).fill(-3) },
+      blur: { bypass: false, attack: 0.2, release: 0.8, freeze: false, phaseMode: 'propagate' },
+      delay: { bypass: true, curve: new Array(64).fill(0.3), feedback: 0.5, spread: 0.1, mix: 0.5 },
+      pitch: { bypass: false, pitchSemitones: 5, freqShiftHz: -20, phaseLock: true },
+      tracer: { bypass: true, topN: 16, invert: true, contrast: 0.3 },
+      phase: { bypass: true, jitter: 0.1, crush: 4, zeroPhase: false },
+    },
+  };
+
+  const migrated = parseAndValidatePresetJson(JSON.stringify(legacyV1Preset));
+  assert.equal(migrated.presetName, 'Legacy v1 Patch');
+  assert.equal(migrated.global.windowType, 'blackman');
+  assert.equal(migrated.global.dryWet, 0.75);
+  assert.equal(migrated.chainOrder.length, 10);
+  // Original 6-module ordering preserved at front, 4 newer modules appended at end
+  assert.deepEqual(migrated.chainOrder.slice(0, 6), ['pitch', 'filter', 'delay', 'blur', 'tracer', 'phase']);
+  assert.deepEqual(migrated.chainOrder.slice(6), ['quantizer', 'decimator', 'pan', 'warp']);
+
+  // Existing v1 module params preserved
+  assert.equal(migrated.modules.pitch.pitchSemitones, 5);
+  assert.equal(migrated.modules.blur.phaseMode, 'propagate');
+
+  // New modules safely initialized in bypass: true
+  assert.equal(migrated.modules.quantizer.bypass, true);
+  assert.equal(migrated.modules.decimator.bypass, true);
+  assert.equal(migrated.modules.pan.bypass, true);
+  assert.equal(migrated.modules.pan.curvePan.length, 64);
+  assert.equal(migrated.modules.warp.bypass, true);
+});
+
+test('Spectral Stretch & Warp neutrality: active with amount=0 preserves signal with zero NaN and zero frequency shift', () => {
+  const sr = 48000;
+  const N = 1024;
+  const fft = new Radix2FFT(N);
+  const engine = new SpectralProcessor(sr, { fftSize: N, overlap: 4, windowType: 'hann', dryWet: 1.0 });
+
+  for (const id of Object.keys(engine.params)) {
+    engine.setModuleParam(id, 'bypass', id !== 'warp');
+  }
+  engine.setModuleParam('warp', 'mode', 'stretch');
+  engine.setModuleParam('warp', 'amount', 0.0);
+  engine.setModuleParam('warp', 'pivotHz', 440);
+  engine.setModuleParam('warp', 'lfoRate', 0.0);
+  engine.setModuleParam('warp', 'mix', 1.0);
+  engine.setModuleParam('warp', 'phaseMode', 'vocoder');
+
+  const srcBin = 16;
+  const freqHz = (srcBin * sr) / N;
+  const blockSize = 128;
+  const totalBlocks = 32;
+  const totalSamples = totalBlocks * blockSize;
+  const inputAll = new Float32Array(totalSamples);
+  const outputAll = new Float32Array(totalSamples);
+
+  for (let i = 0; i < totalSamples; i++) {
+    inputAll[i] = 0.4 * Math.sin((2 * Math.PI * freqHz * i) / sr);
+  }
+
+  for (let b = 0; b < totalBlocks; b++) {
+    const start = b * blockSize;
+    const inCh = inputAll.subarray(start, start + blockSize);
+    const outL = new Float32Array(blockSize);
+    const outR = new Float32Array(blockSize);
+    engine.processBlock([inCh], [outL, outR]);
+    outputAll.set(outL, start);
+  }
+
+  const latency = engine.latencySamples ?? (N - 1);
+  let maxErr = 0;
+  for (let i = N + 256; i < totalSamples; i++) {
+    assert.ok(Number.isFinite(outputAll[i]), `Non-finite neutral warp sample at ${i}`);
+    const err = Math.abs(outputAll[i] - inputAll[i - latency]);
+    if (err > maxErr) maxErr = err;
+  }
+  assert.ok(maxErr < 1e-4, `Neutral warp (amount=0) altered signal: maxErr=${maxErr}`);
+
+  // Confirm dominant spectral peak stays at srcBin
+  const re = new Float32Array(N);
+  const im = new Float32Array(N);
+  const tailStart = totalSamples - N;
+  for (let n = 0; n < N; n++) {
+    re[n] = outputAll[tailStart + n] * (0.5 * (1 - Math.cos((2 * Math.PI * n) / N)));
+  }
+  fft.forward(re, im);
+  let peakBin = 0;
+  let peakVal = -1;
+  for (let k = 1; k < N / 2; k++) {
+    const m = Math.hypot(re[k], im[k]);
+    if (m > peakVal) {
+      peakVal = m;
+      peakBin = k;
+    }
+  }
+  assert.equal(peakBin, srcBin, `Expected neutral peak at bin ${srcBin}, got ${peakBin}`);
+});
+
+test('Spectral Stretch & Warp pivot stretch anchors 440 Hz and stretches 880 Hz above 1000 Hz', () => {
+  const sr = 48000;
+  const N = 2048;
+  const fft = new Radix2FFT(N);
+
+  const measurePeakHz = (inputHz: number) => {
+    const engine = new SpectralProcessor(sr, { fftSize: N, overlap: 4, windowType: 'hann', dryWet: 1.0 });
+    for (const id of Object.keys(engine.params)) {
+      engine.setModuleParam(id, 'bypass', id !== 'warp');
+    }
+    engine.setModuleParam('warp', 'mode', 'stretch');
+    engine.setModuleParam('warp', 'pivotHz', 440);
+    engine.setModuleParam('warp', 'amount', 0.6);
+    engine.setModuleParam('warp', 'lfoRate', 0.0);
+    engine.setModuleParam('warp', 'mix', 1.0);
+    engine.setModuleParam('warp', 'phaseMode', 'vocoder');
+
+    const blockSize = 128;
+    const totalBlocks = 64;
+    const totalSamples = totalBlocks * blockSize;
+    const output = new Float32Array(totalSamples);
+
+    for (let b = 0; b < totalBlocks; b++) {
+      const inBlock = new Float32Array(blockSize);
+      for (let i = 0; i < blockSize; i++) {
+        const t = b * blockSize + i;
+        inBlock[i] = 0.4 * Math.sin((2 * Math.PI * inputHz * t) / sr);
+      }
+      const outL = new Float32Array(blockSize);
+      const outR = new Float32Array(blockSize);
+      engine.processBlock([inBlock], [outL, outR]);
+      output.set(outL, b * blockSize);
+    }
+
+    const tailStart = totalSamples - N;
+    const re = new Float32Array(N);
+    const im = new Float32Array(N);
+    let energy = 0;
+    for (let n = 0; n < N; n++) {
+      const s = output[tailStart + n];
+      assert.ok(Number.isFinite(s), `Non-finite stretch output for ${inputHz} Hz`);
+      energy += s * s;
+      re[n] = s * (0.5 * (1 - Math.cos((2 * Math.PI * n) / N)));
+    }
+    assert.ok(Math.sqrt(energy / N) > 0.05, `Stretch output energy collapsed for ${inputHz} Hz`);
+
+    fft.forward(re, im);
+    let peakBin = 0;
+    let peakVal = -1;
+    for (let k = 1; k < N / 2; k++) {
+      const m = Math.hypot(re[k], im[k]);
+      if (m > peakVal) {
+        peakVal = m;
+        peakBin = k;
+      }
+    }
+    return (peakBin * sr) / N;
+  };
+
+  const peak440 = measurePeakHz(440);
+  assert.ok(
+    Math.abs(peak440 - 440) <= 30,
+    `Pivot sine at 440 Hz should remain anchored around 440 Hz, got ${peak440.toFixed(1)} Hz`
+  );
+
+  const peak880 = measurePeakHz(880);
+  assert.ok(
+    peak880 > 1000,
+    `880 Hz harmonic with pivot=440 Hz and amount=0.6 should stretch above 1000 Hz, got ${peak880.toFixed(1)} Hz`
+  );
+});
+
+test('Spectral Stretch & Warp Wave and Mirror (Log & Linear) with LFO stay finite and bounded in vocoder & raw modes', () => {
+  const sr = 48000;
+  const N = 1024;
+  const configs = [
+    { mode: 'wave', amount: 0.75, phaseMode: 'vocoder' },
+    { mode: 'wave', amount: -0.65, phaseMode: 'raw' },
+    { mode: 'mirror', amount: 0.85, phaseMode: 'vocoder' }, // Log Mirror
+    { mode: 'mirror', amount: 0.85, phaseMode: 'raw' }, // Log Mirror raw
+    { mode: 'mirror', amount: -0.85, phaseMode: 'vocoder' }, // Linear Mirror
+    { mode: 'mirror', amount: -0.85, phaseMode: 'raw' }, // Linear Mirror raw
+  ];
+
+  for (const cfg of configs) {
+    const engine = new SpectralProcessor(sr, { fftSize: N, overlap: 4, windowType: 'hann', dryWet: 1.0 });
+    for (const id of Object.keys(engine.params)) {
+      engine.setModuleParam(id, 'bypass', id !== 'warp');
+    }
+    engine.setModuleParam('warp', 'mode', cfg.mode);
+    engine.setModuleParam('warp', 'amount', cfg.amount);
+    engine.setModuleParam('warp', 'pivotHz', 660);
+    engine.setModuleParam('warp', 'lfoRate', 0.9);
+    engine.setModuleParam('warp', 'mix', 0.8);
+    engine.setModuleParam('warp', 'phaseMode', cfg.phaseMode);
+
+    const blockSize = 128;
+    const totalBlocks = 48;
+    let energySum = 0;
+    let measuredSamples = 0;
+    let maxPeak = 0;
+
+    for (let b = 0; b < totalBlocks; b++) {
+      const inBlock = new Float32Array(blockSize);
+      for (let i = 0; i < blockSize; i++) {
+        const t = b * blockSize + i;
+        inBlock[i] =
+          0.22 * Math.sin((2 * Math.PI * 330 * t) / sr) +
+          0.18 * Math.sin((2 * Math.PI * 660 * t) / sr) +
+          0.14 * Math.sin((2 * Math.PI * 1320 * t) / sr);
+      }
+      const outL = new Float32Array(blockSize);
+      const outR = new Float32Array(blockSize);
+      engine.processBlock([inBlock], [outL, outR]);
+
+      for (let i = 0; i < blockSize; i++) {
+        const s = outL[i];
+        assert.ok(
+          Number.isFinite(s) && Number.isFinite(outR[i]),
+          `Non-finite output in mode=${cfg.mode} amount=${cfg.amount} phaseMode=${cfg.phaseMode}`
+        );
+        const absS = Math.abs(s);
+        if (absS > maxPeak) maxPeak = absS;
+        if (b >= 16) {
+          energySum += s * s;
+          measuredSamples++;
+        }
+      }
+    }
+
+    const rms = Math.sqrt(energySum / measuredSamples);
+    assert.ok(
+      rms > 0.03 && rms < 0.9 && maxPeak <= 1.0,
+      `Controlled energy check failed for mode=${cfg.mode} amount=${cfg.amount} phaseMode=${cfg.phaseMode}: rms=${rms}, maxPeak=${maxPeak}`
+    );
+    assert.ok(engine.channels![0].warpLfoPhase !== 0, 'LFO phase should advance when lfoRate > 0');
+  }
+});
+
+test('Backwards compatibility: pre-warp v2 JSON preset (9 modules without warp) migrates cleanly to 10 modules', () => {
+  const preWarpJson = {
+    version: 2,
+    presetName: 'Legacy v2 Without Warp',
+    global: {
+      fftSize: 2048,
+      overlap: 4,
+      windowType: 'hann',
+      dryWet: 0.9,
+    },
+    chainOrder: ['quantizer', 'filter', 'blur', 'delay', 'pitch', 'tracer', 'decimator', 'phase', 'pan'],
+    modules: {
+      filter: { bypass: false, curveDb: new Array(64).fill(0) },
+      quantizer: { bypass: false, root: 2, scale: 'dorian', depth: 0.8, sharpness: 0.7 },
+      blur: { bypass: true, attack: 0.1, release: 0.5, freeze: false, phaseMode: 'random' },
+      delay: { bypass: true, curve: new Array(64).fill(0.25), feedback: 0.4, spread: 0, mix: 0.5 },
+      pitch: { bypass: true, pitchSemitones: 0, freqShiftHz: 0, phaseLock: true },
+      tracer: { bypass: true, topN: 24, invert: false, contrast: 0 },
+      decimator: { bypass: true, gateThresh: 0, gateSmooth: 0.5, binGroup: 1, frameHold: 1 },
+      phase: { bypass: true, jitter: 0, crush: 0, zeroPhase: false },
+      pan: { bypass: false, mode: 'alternate', width: 0.9, rate: 0.3, curvePan: new Array(64).fill(0) },
+    },
+  };
+
+  const migrated = parseAndValidatePresetJson(JSON.stringify(preWarpJson));
+  assert.equal(migrated.presetName, 'Legacy v2 Without Warp');
+  assert.equal(migrated.chainOrder.length, 10);
+  assert.equal(migrated.chainOrder[9], 'warp', 'Missing warp module must be appended to end of chainOrder');
+  assert.deepEqual(migrated.chainOrder.slice(0, 9), preWarpJson.chainOrder);
+
+  // Preserved existing settings
+  assert.equal(migrated.modules.quantizer.bypass, false);
+  assert.equal(migrated.modules.quantizer.scale, 'dorian');
+  assert.equal(migrated.modules.pan.mode, 'alternate');
+
+  // Newly added warp module safely defaulted in bypass
+  assert.equal(migrated.modules.warp.bypass, true);
+  assert.equal(migrated.modules.warp.mode, 'stretch');
+  assert.equal(migrated.modules.warp.amount, 0);
+  assert.equal(migrated.modules.warp.pivotHz, 440);
+  assert.equal(migrated.modules.warp.lfoRate, 0);
+  assert.equal(migrated.modules.warp.mix, 1);
+  assert.equal(migrated.modules.warp.phaseMode, 'vocoder');
 });

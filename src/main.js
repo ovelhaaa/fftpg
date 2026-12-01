@@ -1,5 +1,5 @@
 /**
- * Spectral Lab — FFT Playground
+ * Spectral Lab — FFT Playground (v2)
  * Main Vanilla JS Application Controller
  */
 
@@ -11,6 +11,7 @@ import {
   createDefaultState,
   createFlatDelayCurve,
   createFlatFilterCurve,
+  createFlatPanCurve,
   invertFilterCurve,
   parseAndValidatePresetJson,
   serializePresetJson,
@@ -41,13 +42,18 @@ function linearToPct(peak) {
 class SpectralLabApp {
   constructor() {
     this.state = createDefaultState();
-    this.canvasEditMode = 'view'; // 'view' | 'filter' | 'delay'
+    this.canvasViewMode = 'curves'; // 'curves' | 'waterfall'
+    this.canvasEditMode = 'view'; // 'view' | 'filter' | 'delay' | 'pan'
     this.sampleRate = 48000;
     this.statusTimer = null;
+    this.recTimerInterval = null;
 
     this.dom = {
       audioToggleBtn: document.getElementById('btn-audio-toggle'),
       audioStateLabel: document.getElementById('audio-state-label'),
+      recToggleBtn: document.getElementById('btn-rec-toggle'),
+      recBtnLabel: document.getElementById('rec-btn-label'),
+      recTimer: document.getElementById('rec-timer'),
       statusBanner: document.getElementById('status-banner'),
       presetSelect: document.getElementById('preset-select'),
       exportJsonBtn: document.getElementById('btn-export-json'),
@@ -91,6 +97,7 @@ class SpectralLabApp {
 
       // Canvas & toolbar
       canvas: document.getElementById('spectrum-canvas'),
+      canvasViewBtns: Array.from(document.querySelectorAll('[data-canvas-view]')),
       canvasModeBtns: Array.from(document.querySelectorAll('[data-canvas-mode]')),
       canvasFilterTools: document.getElementById('canvas-filter-tools'),
       canvasFilterReset: document.getElementById('btn-canvas-filter-reset'),
@@ -100,6 +107,11 @@ class SpectralLabApp {
       canvasDelayFlat: document.getElementById('btn-canvas-delay-flat'),
       canvasDelayUp: document.getElementById('btn-canvas-delay-up'),
       canvasDelayDown: document.getElementById('btn-canvas-delay-down'),
+      canvasPanTools: document.getElementById('canvas-pan-tools'),
+      canvasPanCenter: document.getElementById('btn-canvas-pan-center'),
+      canvasPanAlternate: document.getElementById('btn-canvas-pan-alternate'),
+      canvasPanFan: document.getElementById('btn-canvas-pan-fan'),
+      canvasPanSmooth: document.getElementById('btn-canvas-pan-smooth'),
 
       // Signal flow & rack
       flowChain: document.getElementById('signal-flow-chain'),
@@ -122,6 +134,16 @@ class SpectralLabApp {
         this.dom.micStatus.textContent = errMsg;
         this.showBanner(errMsg, true);
       },
+      onRecordingSaved: (filename) => {
+        this.syncRecordingUi(false);
+        if (filename) {
+          this.showBanner(`Gravação salva: ${filename}`);
+        }
+      },
+      onRecordingError: (errMsg) => {
+        this.syncRecordingUi(false);
+        this.showBanner(errMsg, true);
+      },
     });
 
     this.canvas = new SpectrumCanvas(this.dom.canvas, {
@@ -130,7 +152,7 @@ class SpectralLabApp {
         if (this.state.modules.filter.bypass) {
           this.state.modules.filter.bypass = false;
           this.engine.setModuleParam('filter', 'bypass', false);
-          this.rackUI.render(this.state, this.canvasEditMode === 'view' ? null : this.canvasEditMode);
+          this.rackUI.syncState(this.state, this.canvasEditMode === 'view' ? null : this.canvasEditMode);
         }
         this.engine.setModuleParam('filter', 'curveDb', curveDb);
         this.updateFilterCardSummary();
@@ -140,9 +162,27 @@ class SpectralLabApp {
         if (this.state.modules.delay.bypass) {
           this.state.modules.delay.bypass = false;
           this.engine.setModuleParam('delay', 'bypass', false);
-          this.rackUI.render(this.state, this.canvasEditMode === 'view' ? null : this.canvasEditMode);
+          this.rackUI.syncState(this.state, this.canvasEditMode === 'view' ? null : this.canvasEditMode);
         }
         this.engine.setModuleParam('delay', 'curve', curve);
+      },
+      onPanCurveChange: (curvePan) => {
+        this.state.modules.pan.curvePan = curvePan;
+        let needSync = false;
+        if (this.state.modules.pan.bypass) {
+          this.state.modules.pan.bypass = false;
+          this.engine.setModuleParam('pan', 'bypass', false);
+          needSync = true;
+        }
+        if (this.state.modules.pan.mode !== 'curve') {
+          this.state.modules.pan.mode = 'curve';
+          this.engine.setModuleParam('pan', 'mode', 'curve');
+          needSync = true;
+        }
+        if (needSync) {
+          this.rackUI.syncState(this.state, this.canvasEditMode === 'view' ? null : this.canvasEditMode);
+        }
+        this.engine.setModuleParam('pan', 'curvePan', curvePan);
       },
     });
 
@@ -156,16 +196,18 @@ class SpectralLabApp {
         this.state.modules[moduleId][key] = value;
         this.engine.setModuleParam(moduleId, key, value);
         this.canvas.syncCurves(this.state);
-        // Re-render rack when discrete toggles or bypasses change so button states stay exact
+        // Surgically sync discrete toggles / bypasses / warp amount without destroying DOM focus
         if (
           key === 'bypass' ||
           key === 'freeze' ||
           key === 'phaseMode' ||
           key === 'phaseLock' ||
           key === 'invert' ||
-          key === 'zeroPhase'
+          key === 'zeroPhase' ||
+          key === 'mode' ||
+          (moduleId === 'warp' && key === 'amount')
         ) {
-          this.rackUI.render(this.state, this.canvasEditMode === 'view' ? null : this.canvasEditMode);
+          this.rackUI.syncState(this.state, this.canvasEditMode === 'view' ? null : this.canvasEditMode);
         }
       },
       onToggleCanvasEdit: (moduleId) => {
@@ -174,16 +216,33 @@ class SpectralLabApp {
       },
       onFilterAction: (action) => this.applyFilterCurveAction(action),
       onDelayAction: (action) => this.applyDelayCurveAction(action),
+      onPanAction: (action) => this.applyPanCurveAction(action),
     });
 
+    this.populatePresetSelect();
     this.bindControls();
     this.syncUiFromState();
     this.startFileProgressLoop();
   }
 
+  populatePresetSelect() {
+    const sel = this.dom.presetSelect;
+    if (!sel) return;
+    const existing = new Set(Array.from(sel.options).map((o) => o.value));
+    for (const preset of FACTORY_PRESETS) {
+      if (!existing.has(preset.id)) {
+        const opt = document.createElement('option');
+        opt.value = preset.id;
+        opt.textContent = preset.name;
+        sel.appendChild(opt);
+      }
+    }
+  }
+
   bindControls() {
-    // Primary Start / Stop Audio CTA
+    // Primary Start / Stop Audio CTA & Direct Output Rec Button
     this.dom.audioToggleBtn.addEventListener('click', () => this.toggleAudio());
+    this.dom.recToggleBtn.addEventListener('click', () => this.toggleRecording());
 
     // Source tabs
     this.dom.sourceTabs.forEach((tab) => {
@@ -294,7 +353,14 @@ class SpectralLabApp {
       this.engine.setDryWet(1.0);
     });
 
-    // Canvas mode buttons
+    // Canvas view mode (Curves vs Waterfall)
+    this.dom.canvasViewBtns.forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this.setCanvasViewMode(btn.dataset.canvasView);
+      });
+    });
+
+    // Canvas edit mode (View / Filter / Delay / Pan)
     this.dom.canvasModeBtns.forEach((btn) => {
       btn.addEventListener('click', () => {
         this.setCanvasEditMode(btn.dataset.canvasMode);
@@ -307,6 +373,10 @@ class SpectralLabApp {
     this.dom.canvasDelayFlat.addEventListener('click', () => this.applyDelayCurveAction('flat'));
     this.dom.canvasDelayUp.addEventListener('click', () => this.applyDelayCurveAction('rampUp'));
     this.dom.canvasDelayDown.addEventListener('click', () => this.applyDelayCurveAction('rampDown'));
+    this.dom.canvasPanCenter.addEventListener('click', () => this.applyPanCurveAction('center'));
+    this.dom.canvasPanAlternate.addEventListener('click', () => this.applyPanCurveAction('alternate'));
+    this.dom.canvasPanFan.addEventListener('click', () => this.applyPanCurveAction('fan'));
+    this.dom.canvasPanSmooth.addEventListener('click', () => this.applyPanCurveAction('smooth'));
 
     // Presets & JSON Export / Import
     this.dom.presetSelect.addEventListener('change', () => {
@@ -331,12 +401,14 @@ class SpectralLabApp {
   async toggleAudio() {
     if (this.engine.isRunning) {
       await this.engine.stop();
+      this.syncRecordingUi(false);
       this.canvas.setAudioActive(false);
       document.body.dataset.audioState = 'idle';
       this.dom.audioToggleBtn.textContent = 'Iniciar Áudio';
       this.dom.audioToggleBtn.classList.remove('is-running');
       this.dom.audioToggleBtn.setAttribute('aria-pressed', 'false');
       this.dom.audioStateLabel.textContent = 'Em espera';
+      this.dom.filePlayBtn.textContent = 'Play';
       this.updateMeters(0, 0);
       return;
     }
@@ -359,6 +431,52 @@ class SpectralLabApp {
     }
   }
 
+  async toggleRecording() {
+    if (this.engine.isRecording) {
+      await this.engine.stopRecording();
+      this.syncRecordingUi(false);
+      return;
+    }
+
+    try {
+      if (!this.engine.isRunning) {
+        await this.toggleAudio();
+        if (!this.engine.isRunning) return;
+      }
+      this.engine.startRecording();
+      this.syncRecordingUi(true);
+      this.showBanner('Gravando saída master...');
+    } catch (err) {
+      this.syncRecordingUi(false);
+      this.showBanner(`Não foi possível gravar: ${err.message || err}`, true);
+    }
+  }
+
+  syncRecordingUi(recording) {
+    if (this.recTimerInterval !== null) {
+      window.clearInterval(this.recTimerInterval);
+      this.recTimerInterval = null;
+    }
+
+    this.dom.recToggleBtn.classList.toggle('is-recording', recording);
+    this.dom.recToggleBtn.setAttribute('aria-pressed', String(recording));
+    this.dom.recBtnLabel.textContent = recording ? 'Parar Rec' : 'Rec';
+    document.body.dataset.recording = recording ? 'true' : 'false';
+
+    if (recording) {
+      this.dom.recTimer.textContent = '00:00';
+      this.recTimerInterval = window.setInterval(() => {
+        if (!this.engine.isRecording) {
+          this.syncRecordingUi(false);
+          return;
+        }
+        this.dom.recTimer.textContent = formatClock(this.engine.getRecordingElapsedSec());
+      }, 250);
+    } else {
+      this.dom.recTimer.textContent = '00:00';
+    }
+  }
+
   selectSourceTab(src) {
     this.dom.sourceTabs.forEach((tab) => {
       const selected = tab.dataset.source === src;
@@ -367,6 +485,17 @@ class SpectralLabApp {
     });
     Object.keys(this.dom.sourcePanes).forEach((key) => {
       this.dom.sourcePanes[key].hidden = key !== src;
+    });
+  }
+
+  setCanvasViewMode(viewMode) {
+    const mode = viewMode === 'waterfall' ? 'waterfall' : 'curves';
+    this.canvasViewMode = mode;
+    this.canvas.setViewMode(mode);
+    this.dom.canvasViewBtns.forEach((btn) => {
+      const active = btn.dataset.canvasView === mode;
+      btn.classList.toggle('is-selected', active);
+      btn.setAttribute('aria-pressed', String(active));
     });
   }
 
@@ -379,7 +508,8 @@ class SpectralLabApp {
     });
     this.dom.canvasFilterTools.hidden = mode !== 'filter';
     this.dom.canvasDelayTools.hidden = mode !== 'delay';
-    this.rackUI.render(this.state, mode === 'view' ? null : mode);
+    this.dom.canvasPanTools.hidden = mode !== 'pan';
+    this.rackUI.syncState(this.state, mode === 'view' ? null : mode);
   }
 
   applyFilterCurveAction(action) {
@@ -409,6 +539,34 @@ class SpectralLabApp {
     this.state.modules.delay.curve = next;
     this.engine.setModuleParam('delay', 'curve', next);
     this.canvas.syncCurves(this.state);
+  }
+
+  applyPanCurveAction(action) {
+    let next = this.state.modules.pan.curvePan.slice();
+    if (action === 'center') {
+      next = createFlatPanCurve(0);
+    } else if (action === 'alternate') {
+      next = Array.from({ length: NUM_BANDS }, (_, i) => (i % 2 === 0 ? -0.85 : 0.85));
+    } else if (action === 'fan') {
+      next = Array.from({ length: NUM_BANDS }, (_, i) =>
+        Number((-1 + 2 * (i / (NUM_BANDS - 1))).toFixed(3))
+      );
+    } else if (action === 'smooth') {
+      next = smoothCurve(next, -1, 1);
+    }
+
+    this.state.modules.pan.curvePan = next;
+    let needSync = false;
+    if (this.state.modules.pan.mode !== 'curve') {
+      this.state.modules.pan.mode = 'curve';
+      this.engine.setModuleParam('pan', 'mode', 'curve');
+      needSync = true;
+    }
+    this.engine.setModuleParam('pan', 'curvePan', next);
+    this.canvas.syncCurves(this.state);
+    if (needSync) {
+      this.rackUI.syncState(this.state, this.canvasEditMode === 'view' ? null : this.canvasEditMode);
+    }
   }
 
   updateFilterCardSummary() {
