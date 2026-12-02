@@ -19,7 +19,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { pathToFileURL } from 'node:url';
+import { pathToFileURL, fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
 import { createDspBundle } from '../src/dsp/dsp-core.js';
 import { createSpectralLabWorkletProcessorClass } from '../src/dsp/worklet-loader.js';
@@ -67,8 +67,62 @@ function tryGitCommand(args: string[]): string | null {
   }
 }
 
-function getWorkingTreeProvenance(dspCoreSource: Buffer, dspCommitOverride: string | null = null) {
-  const dspCoreSha256 = sha256Short(dspCoreSource);
+export interface DspFileHashEntry {
+  path: string;
+  sha256: string;
+}
+
+export interface DspProvenanceIdentity {
+  mode: 'modular' | 'monolithic';
+  dspCoreSha256: string;
+  fileCount: number;
+  files: DspFileHashEntry[];
+}
+
+const MODULAR_DSP_SUBDIRS = ['core', 'modules', 'registry', 'runtime'];
+
+export function computeWorkingTreeDspIdentity(dspRoot = path.resolve('src/dsp')): DspProvenanceIdentity {
+  const relPaths: string[] = [];
+  const facadePath = path.join(dspRoot, 'dsp-core.js');
+  if (fs.existsSync(facadePath)) {
+    relPaths.push('src/dsp/dsp-core.js');
+  }
+  for (const sub of MODULAR_DSP_SUBDIRS) {
+    const dir = path.join(dspRoot, sub);
+    if (!fs.existsSync(dir)) continue;
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      if (entry.isFile() && entry.name.endsWith('.js') && !entry.name.startsWith('_')) {
+        relPaths.push(`src/dsp/${sub}/${entry.name}`);
+      }
+    }
+  }
+  relPaths.sort();
+
+  const files: DspFileHashEntry[] = [];
+  const composite = crypto.createHash('sha256');
+  for (const rel of relPaths) {
+    const full = path.resolve(rel);
+    const buf = fs.readFileSync(full);
+    const hash = sha256Short(buf);
+    files.push({ path: rel, sha256: hash });
+    composite.update(rel);
+    composite.update('\0');
+    composite.update(buf);
+    composite.update('\0');
+  }
+
+  return {
+    mode: files.length > 1 ? 'modular' : 'monolithic',
+    dspCoreSha256: composite.digest('hex').slice(0, 16),
+    fileCount: files.length,
+    files,
+  };
+}
+
+function getWorkingTreeProvenance(
+  dspIdentity: DspProvenanceIdentity,
+  dspCommitOverride: string | null = null
+) {
   const harnessBuf = fs.readFileSync(path.resolve('scripts/render-regression.ts'));
   const harnessSha256 = sha256Short(harnessBuf);
 
@@ -82,7 +136,10 @@ function getWorkingTreeProvenance(dspCoreSource: Buffer, dspCommitOverride: stri
 
   return {
     dspCommit: dspCommitOverride ?? headCommit,
-    dspCoreSha256,
+    dspCoreSha256: dspIdentity.dspCoreSha256,
+    dspProvenanceMode: dspIdentity.mode,
+    dspFileCount: dspIdentity.fileCount,
+    dspManifest: dspIdentity.files,
     harnessSha256,
     fixtureVersion: FIXTURE_VERSION,
     prngSeed: DEFAULT_PRNG_SEED,
@@ -838,38 +895,101 @@ function classifyDifference(
 
 async function loadDspBundleFromGitCommit(commitRef: string): Promise<{
   bundle: { Radix2FFT: any; SpectralProcessor: any };
-  sourceBuf: Buffer;
+  dspIdentity: DspProvenanceIdentity;
   resolvedCommit: string;
 }> {
   const resolvedCommit = tryGitCommand(['rev-parse', '--verify', commitRef]);
   if (!resolvedCommit) {
     throw new Error(
-      `Não foi possível resolver o commit git "${commitRef}". Verifique se está em um clone git válido com histórico contendo o baseline pré-M1.`
-    );
-  }
-  let rawCode: string;
-  try {
-    rawCode = execFileSync('git', ['show', `${resolvedCommit}:src/dsp/dsp-core.js`], {
-      stdio: ['ignore', 'pipe', 'pipe'],
-      maxBuffer: 16 * 1024 * 1024,
-    }).toString('utf8');
-  } catch (err: any) {
-    throw new Error(
-      `Falha ao extrair src/dsp/dsp-core.js do commit ${resolvedCommit}: ${err?.message || err}`
+      `Não foi possível resolver o commit git "${commitRef}". Verifique se está em um clone git válido com histórico contendo o baseline.`
     );
   }
 
+  const treeListRaw = tryGitCommand(['ls-tree', '-r', '--name-only', resolvedCommit, 'src/dsp']) || '';
+  const allGitDspFiles = treeListRaw
+    .split(/\r?\n/)
+    .map((s) => s.trim())
+    .filter((s) => s.endsWith('.js') && !path.basename(s).startsWith('_'));
+
+  const isModularCommit = allGitDspFiles.includes('src/dsp/runtime/spectral-processor.js');
+
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fftpg-baseline-'));
-  const tmpFile = path.join(tmpDir, 'dsp-core-baseline.mjs');
-  fs.writeFileSync(tmpFile, rawCode, 'utf8');
   try {
-    const mod = await import(`${pathToFileURL(tmpFile).href}?t=${Date.now()}`);
+    if (!isModularCommit) {
+      let rawCode: string;
+      try {
+        rawCode = execFileSync('git', ['show', `${resolvedCommit}:src/dsp/dsp-core.js`], {
+          stdio: ['ignore', 'pipe', 'pipe'],
+          maxBuffer: 16 * 1024 * 1024,
+        }).toString('utf8');
+      } catch (err: any) {
+        throw new Error(
+          `Falha ao extrair src/dsp/dsp-core.js do commit ${resolvedCommit}: ${err?.message || err}`
+        );
+      }
+      const tmpFile = path.join(tmpDir, 'dsp-core-baseline.mjs');
+      fs.writeFileSync(tmpFile, rawCode, 'utf8');
+      const mod = await import(`${pathToFileURL(tmpFile).href}?t=${Date.now()}`);
+      if (typeof mod.createDspBundle !== 'function') {
+        throw new Error(`Commit ${resolvedCommit}: src/dsp/dsp-core.js não exporta createDspBundle()`);
+      }
+      const buf = Buffer.from(rawCode, 'utf8');
+      const hash = sha256Short(buf);
+      return {
+        bundle: mod.createDspBundle(),
+        dspIdentity: {
+          mode: 'monolithic',
+          dspCoreSha256: hash,
+          fileCount: 1,
+          files: [{ path: 'src/dsp/dsp-core.js', sha256: hash }],
+        },
+        resolvedCommit,
+      };
+    }
+
+    // Modular commit (M2+): materialize all relevant src/dsp/*.js files and hash deterministically
+    const relevantFiles = allGitDspFiles
+      .filter(
+        (p) =>
+          p === 'src/dsp/dsp-core.js' ||
+          MODULAR_DSP_SUBDIRS.some((sub) => p.startsWith(`src/dsp/${sub}/`))
+      )
+      .sort();
+
+    fs.writeFileSync(path.join(tmpDir, 'package.json'), JSON.stringify({ type: 'module' }));
+    const manifestEntries: DspFileHashEntry[] = [];
+    const composite = crypto.createHash('sha256');
+
+    for (const rel of relevantFiles) {
+      const buf = execFileSync('git', ['show', `${resolvedCommit}:${rel}`], {
+        stdio: ['ignore', 'pipe', 'pipe'],
+        maxBuffer: 16 * 1024 * 1024,
+      });
+      const dest = path.join(tmpDir, rel);
+      fs.mkdirSync(path.dirname(dest), { recursive: true });
+      fs.writeFileSync(dest, buf);
+
+      const hash = sha256Short(buf);
+      manifestEntries.push({ path: rel, sha256: hash });
+      composite.update(rel);
+      composite.update('\0');
+      composite.update(buf);
+      composite.update('\0');
+    }
+
+    const entryFile = path.join(tmpDir, 'src/dsp/dsp-core.js');
+    const mod = await import(`${pathToFileURL(entryFile).href}?t=${Date.now()}`);
     if (typeof mod.createDspBundle !== 'function') {
       throw new Error(`Commit ${resolvedCommit}: src/dsp/dsp-core.js não exporta createDspBundle()`);
     }
     return {
       bundle: mod.createDspBundle(),
-      sourceBuf: Buffer.from(rawCode, 'utf8'),
+      dspIdentity: {
+        mode: 'modular',
+        dspCoreSha256: composite.digest('hex').slice(0, 16),
+        fileCount: manifestEntries.length,
+        files: manifestEntries,
+      },
       resolvedCommit,
     };
   } finally {
@@ -882,23 +1002,23 @@ async function runRenderLabel(
   options: { baselineCommit?: string; allowDirtyBaseline?: boolean } = {}
 ) {
   let bundle: { Radix2FFT: any; SpectralProcessor: any };
-  let sourceBuf: Buffer;
+  let dspIdentity: DspProvenanceIdentity;
   let dspCommitOverride: string | null = null;
 
   if (label === 'baseline') {
     const commitRef = options.baselineCommit || DEFAULT_BASELINE_COMMIT;
     if (options.allowDirtyBaseline) {
-      sourceBuf = fs.readFileSync(path.resolve('src/dsp/dsp-core.js'));
+      dspIdentity = computeWorkingTreeDspIdentity();
       bundle = createDspBundle();
       dspCommitOverride = null;
     } else {
       const loaded = await loadDspBundleFromGitCommit(commitRef);
       bundle = loaded.bundle;
-      sourceBuf = loaded.sourceBuf;
+      dspIdentity = loaded.dspIdentity;
       dspCommitOverride = loaded.resolvedCommit;
     }
   } else {
-    sourceBuf = fs.readFileSync(path.resolve('src/dsp/dsp-core.js'));
+    dspIdentity = computeWorkingTreeDspIdentity();
     bundle = createDspBundle();
   }
 
@@ -910,7 +1030,7 @@ async function runRenderLabel(
   fs.mkdirSync(origOutDir, { recursive: true });
   fs.mkdirSync(regDir, { recursive: true });
 
-  const provenance = getWorkingTreeProvenance(sourceBuf, dspCommitOverride);
+  const provenance = getWorkingTreeProvenance(dspIdentity, dspCommitOverride);
   const cases = buildRenderCases();
   const writtenOriginals = new Set<string>();
   const entries: any[] = [];
@@ -1394,7 +1514,7 @@ async function main() {
 }
 
 const isDirectRun =
-  process.argv[1] && path.resolve(process.argv[1]) === path.resolve(new URL(import.meta.url).pathname);
+  process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
 
 if (isDirectRun) {
   main().catch((err) => {
