@@ -162,6 +162,9 @@ class SpectralLabApp {
         if (info.sampleRate) this.sampleRate = info.sampleRate;
         this.updateStftSpecs();
       },
+      onProcessorError: (errMsg) => {
+        this.showBanner(errMsg, true);
+      },
       onFileEnded: () => {
         this.dom.filePlayBtn.textContent = 'Play';
       },

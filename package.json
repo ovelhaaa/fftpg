@@ -8,7 +8,11 @@
     "build": "vite build",
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
-    "lint": "tsc --noEmit"
+    "lint": "tsc --noEmit",
+    "test": "tsx --test src/dsp/dsp.test.ts src/dsp/m1-reliability.test.ts",
+    "test:dsp": "tsx --test src/dsp/dsp.test.ts",
+    "benchmark:dsp": "tsx scripts/benchmark-dsp.ts",
+    "render:regression": "tsx scripts/render-regression.ts"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",

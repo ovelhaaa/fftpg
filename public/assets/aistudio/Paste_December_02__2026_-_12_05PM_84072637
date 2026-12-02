@@ -1,0 +1,918 @@
+# FFTPG — M1: DSP Core Reliability & Correctness
+
+## 1. Contexto e objetivo
+
+Repositório: `ovelhaaa/fftpg`
+
+O FFTPG (Spectral Lab) é uma estação modular de processamento espectral em tempo real baseada em STFT, implementada em JavaScript e executada via AudioWorklet.
+
+Esta milestone inaugura um processo de evolução técnica e musical do projeto. Antes de introduzir novos efeitos, precisamos consolidar a confiabilidade do núcleo DSP, corrigir problemas de sincronização, gerenciamento de estados, continuidade de fase, transições e estabilidade numérica.
+
+O objetivo da M1 não é reformular a sonoridade dos efeitos, mas estabelecer uma fundação confiável para as próximas milestones.
+
+## 2. Diretrizes obrigatórias
+
+- Preserve os 11 módulos existentes e suas funcionalidades.
+- Preserve a compatibilidade com os presets atuais e legados.
+- Não introduza novos efeitos nesta milestone.
+- Não migre o DSP para WASM.
+- Não realize uma reformulação visual abrangente.
+- Preserve o processamento espectral compartilhado, evitando FFT/IFFT adicionais entre módulos.
+- Preserve a utilização do mesmo núcleo DSP nos testes e no AudioWorklet.
+- Evite alocações no caminho crítico de processamento.
+- Não utilize alterações de ganho, clipping ou normalização para simplesmente mascarar problemas do DSP.
+- Preserve os artefatos criativos intencionais dos algoritmos.
+- Não flexibilize testes existentes apenas para acomodar regressões.
+- Documente todas as alterações sonoras potencialmente relevantes.
+
+Antes de implementar, inspecione o estado atual do repositório e confirme cada problema descrito neste documento. Caso algum problema já tenha sido corrigido, valide a correção com testes de regressão.
+
+---
+
+# 3. M1.1 — Baseline e infraestrutura de regressão
+
+Antes de modificar o comportamento do DSP, estabeleça uma baseline reproduzível.
+
+## 3.1. Suíte existente
+
+Execute integralmente `src/dsp/dsp.test.ts`.
+
+Adicione ao `package.json` comandos funcionais para:
+
+- `npm test`
+- `npm run test:dsp`
+- `npm run benchmark:dsp`
+- `npm run render:regression`
+
+Utilize ferramentas compatíveis com as dependências existentes, evitando dependências desnecessárias.
+
+Inclua lockfile consistente e documente os comandos de execução.
+
+## 3.2. Sinais de referência
+
+Crie fixtures determinísticas para:
+
+- Impulso.
+- Senoides alinhadas aos bins.
+- Senoides desalinhadas dos bins.
+- Multitone.
+- Sweep logarítmico.
+- Ruído branco.
+- Ruído rosa.
+- Trem de impulsos.
+- Sinal percussivo sintético.
+- Acordes sintéticos com conteúdo harmônico.
+- Sinais estéreo decorrelacionados.
+- Sinais presentes exclusivamente em L ou R.
+- Sidechain com conteúdo variável no tempo.
+
+Todos os sinais aleatórios devem utilizar seeds reproduzíveis.
+
+## 3.3. Baseline musical
+
+Implemente um harness de renderização offline utilizando o núcleo DSP existente.
+
+Gere arquivos WAV de referência para os 12 factory presets e para configurações representativas dos módulos isolados.
+
+Registre:
+
+- Sample rate.
+- FFT size.
+- Overlap.
+- Window type.
+- Latência.
+- Peak.
+- RMS.
+- Crest factor.
+- Energia espectral.
+- Ocorrências de NaN ou Infinity.
+- Seed do gerador aleatório.
+- Hash ou identificação do commit utilizado.
+
+Preserve a baseline anterior às alterações para comparação posterior.
+
+Não versione arquivos WAV grandes desnecessariamente. Disponibilize scripts reproduzíveis para regenerá-los.
+
+---
+
+# 4. M1.2 — Correção da sincronização STFT estéreo
+
+Prioridade: crítica.
+
+## 4.1. Problema identificado
+
+Em `processBlock()`, o processamento percorre primeiro todas as amostras de um canal e depois as do outro.
+
+Além disso, o número de canais efetivamente processados depende do número de canais de entrada e do estado do Spectral Pan.
+
+Isso pode produzir:
+
+- Divergência dos ponteiros temporais.
+- Estados obsoletos no canal direito.
+- Reativação de conteúdo antigo.
+- Desalinhamento de frames.
+- Divergência de modulações compartilhadas.
+- Utilização incorreta do espectro do sidechain.
+
+## 4.2. Implementação
+
+Reestruture o scheduling da STFT em torno de um relógio global compartilhado.
+
+A arquitetura lógica deverá seguir:
+
+```text
+Render Quantum
+    |
+    v
+Input A-L / A-R / B
+    |
+    v
+Shared Sample Clock
+    |
+    v
+Synchronized Input Rings
+    |
+    v
+STFT Frame Boundary
+    |
+    +-- Analysis A-L
+    +-- Analysis A-R
+    +-- Analysis B (when required)
+    |
+    v
+Frame-Consistent Spectral Processing
+    |
+    +-- Synthesis L
+    +-- Synthesis R
+    |
+    v
+Synchronized Overlap-Add
+    |
+    v
+Latency-Compensated Output
+```
+
+Requisitos:
+
+- Ambos os canais devem compartilhar o mesmo índice temporal.
+- A progressão de frames deve ser independente do estado de bypass do Spectral Pan.
+- Entradas mono devem ser distribuídas de maneira explícita e consistente.
+- Mudanças mono/estéreo não devem reativar buffers antigos.
+- O estado de modulações compartilhadas deve avançar exatamente uma vez por frame.
+- Preserve a latência interna atualmente declarada, `fftSize - 1`, ou demonstre e documente matematicamente qualquer alteração necessária.
+- Suporte quantums de tamanho variável.
+- Não assuma que o quantum do AudioWorklet será sempre de 128 amostras.
+- Não introduza alocações por frame.
+
+É aceitável utilizar buffers espectrais independentes para L/R quando necessário, desde que pré-alocados e acompanhados de avaliação de consumo.
+
+## 4.3. Testes obrigatórios
+
+Teste todas as combinações suportadas de FFT size, overlap e janela.
+
+Inclua:
+
+- Entrada mono e saída estéreo.
+- Entrada estéreo.
+- Mudanças mono → estéreo → mono durante processamento.
+- Ativação e desativação do Spectral Pan.
+- Entrada exclusivamente em L.
+- Entrada exclusivamente em R.
+- Comparação entre canais para sinais idênticos.
+- Quantums de 32, 64, 128, 256 e tamanhos irregulares.
+- Múltiplos frames STFT dentro do mesmo quantum.
+
+O resultado DSP deve ser independente do particionamento do mesmo sinal em diferentes tamanhos de blocos, respeitando tolerâncias numéricas adequadas.
+
+---
+
+# 5. M1.3 — Sincronização e consistência do sidechain
+
+Prioridade: crítica.
+
+## 5.1. Problema identificado
+
+O espectro B é calculado durante o processamento do canal esquerdo e armazenado em buffers compartilhados.
+
+Quando múltiplos hops ocorrem no mesmo quantum, o canal direito pode acessar um frame B correspondente a outro instante temporal.
+
+## 5.2. Correção
+
+Garanta que cada frame do sidechain esteja associado ao mesmo índice temporal dos frames A-L e A-R.
+
+A análise B deverá:
+
+- Ocorrer no máximo uma vez por frame quando a configuração exigir sidechain mono.
+- Ser acessada pelos canais L/R de maneira consistente.
+- Permanecer corretamente sincronizada mesmo quando módulos forem reordenados.
+- Manter o histórico temporal da entrada mesmo quando nenhum efeito utiliza B, evitando dados obsoletos na ativação.
+- Ter uma política explícita para entrada desconectada ou silenciosa.
+
+Introduza, pelo menos internamente, um identificador monotônico de frame que facilite testes de sincronização.
+
+## 5.3. Correção do envelope estéreo do vocoder
+
+Atualmente, o envelope do vocoder clássico é extraído somente durante o processamento do canal esquerdo.
+
+Quando A é o modulador estéreo, implemente um envelope Stereo Linked baseado na energia combinada de L/R.
+
+Utilize uma combinação energeticamente consistente, evitando cancelamento por diferença de fase entre os canais.
+
+A extração deverá considerar os espectros no ponto em que o módulo Vocoder se encontra na cadeia, e não simplesmente o espectro original de entrada.
+
+Isso pode exigir scheduling por módulo e por frame, em vez de executar toda a cadeia de L antes da cadeia de R.
+
+Quando B é o modulador mono, preserve seu envelope compartilhado.
+
+Não implemente ainda novos modos avançados Mid/Side ou Independent Stereo. Deixe-os previstos para milestones posteriores.
+
+## 5.4. Testes
+
+- Sidechain com impulsos alternados.
+- Sidechain com mudanças abruptas de frequência.
+- FFT 512 com overlap 8.
+- Vocoder com modulador exclusivamente no canal direito.
+- Modulator estéreo em oposição de fase.
+- Troca de routing.
+- Desconexão e reconexão de B.
+- Vocoder precedido por módulos que alteram o espectro A.
+- Comparação entre diferentes tamanhos de quantum.
+
+---
+
+# 6. M1.4 — Gerenciamento explícito de estados DSP
+
+Prioridade: crítica.
+
+## 6.1. Objetivo
+
+Eliminar a recuperação involuntária de áudio antigo e estabelecer uma política clara de lifecycle para módulos temporais.
+
+Audite especialmente:
+
+- Spectral Delay.
+- Blur & Freeze.
+- Pitch Shifter.
+- Warp.
+- Decimator.
+- Spectral Pan.
+- Vocoder.
+- Estados de modulação e phase tracking.
+
+## 6.2. Políticas de transição
+
+Defina e documente três políticas internas:
+
+### RESET
+
+Limpa os estados temporais relevantes.
+
+Deve ser utilizado por padrão quando um novo preset é carregado.
+
+### PRESERVE
+
+Mantém estados compatíveis durante alterações ordinárias de parâmetros.
+
+Por exemplo, desenhar uma curva de filtro não deve limpar o conteúdo do Spectral Delay.
+
+### SPILLOVER
+
+Permite que caudas existentes terminem de maneira controlada.
+
+Nesta milestone, implemente apenas o necessário para estabelecer a política e garantir segurança. Caso um spillover completo exija mudanças arquiteturais relevantes, documente-o como extensão futura.
+
+Não simule spillover por meio de reprodução de frames obsoletos.
+
+## 6.3. Reset individual
+
+Introduza funções internas explícitas, equivalentes a:
+
+```js
+resetModuleState(moduleId, policy);
+resetAllModuleStates(policy);
+resetTransportState();
+```
+
+Os nomes e assinaturas podem ser adaptados à arquitetura existente.
+
+O reset deverá ser:
+
+- Determinístico.
+- Livre de resíduos involuntários.
+- Consistente entre canais.
+- Seguro durante processamento.
+- Compatível com buffers pré-alocados.
+
+Evite limpar grandes buffers de uma só vez em um quantum crítico. Considere mecanismos de invalidação lógica, índices de validade ou limpeza incremental quando necessário.
+
+## 6.4. Spectral Delay em bypass
+
+Corrija a situação em que o buffer deixa de avançar durante bypass e retorna contendo frames antigos.
+
+Defina comportamento temporal explícito para:
+
+- Bypass.
+- Reativação.
+- Reset.
+- Troca de preset.
+- Mudança de FFT.
+- Mudança de fonte de áudio.
+
+O comportamento padrão não deve produzir ecos antigos inesperadamente.
+
+## 6.5. Reordenação de módulos
+
+Audite a consequência da mudança de posição dos módulos que mantêm estado temporal.
+
+O histórico de um módulo pode deixar de ser semanticamente válido quando seus módulos predecessores mudam.
+
+Implemente uma política conservadora de reinicialização ou transição para esses casos.
+
+## 6.6. Testes
+
+Inclua cenários de:
+
+- Recall de preset com a mesma configuração STFT.
+- Recall entre presets com diferentes configurações STFT.
+- Bypass e reativação após silêncio.
+- Freeze seguido de troca de preset.
+- Delay com feedback seguido de troca de preset.
+- Mudança de fonte.
+- Reordenação da cadeia.
+- Stop/start do engine.
+
+---
+
+# 7. M1.5 — Estabilidade numérica e saturação espectral
+
+## 7.1. Soft-cap descontínuo
+
+Audite os limitadores de magnitude presentes no Spectral Delay e no Vocoder.
+
+O comportamento identificado é equivalente a:
+
+```js
+if (magnitude > cap) {
+  magnitude = cap * Math.tanh(magnitude / cap);
+}
+```
+
+Essa formulação é descontínua no ponto de entrada do limitador, pois `tanh(1)` é aproximadamente 0,7616.
+
+Corrija utilizando uma função contínua com joelho suave.
+
+Uma alternativa:
+
+```js
+function softLimitMagnitude(magnitude, knee, ceiling) {
+  if (!Number.isFinite(magnitude) || magnitude <= 0) {
+    return 0;
+  }
+
+  if (magnitude <= knee) {
+    return magnitude;
+  }
+
+  const headroom = ceiling - knee;
+
+  if (headroom <= 0) {
+    return ceiling;
+  }
+
+  return knee + headroom *
+    Math.tanh((magnitude - knee) / headroom);
+}
+```
+
+Considere essa formulação uma referência, não uma obrigação de implementação literal.
+
+Requisitos:
+
+- Continuidade C1 no joelho.
+- Monotonicidade.
+- Limite superior definido.
+- Preservação da fase complexa.
+- Ausência de alteração significativa abaixo do joelho.
+- Tratamento seguro de valores não finitos.
+- Limites coerentes com FFT size e coherent gain.
+
+Para buffers complexos, aplique o limitador como fator radial, preservando o argumento do número complexo.
+
+## 7.2. Outras proteções
+
+Audite:
+
+- Divisões por zero.
+- Logaritmos de valores inválidos.
+- Índices de buffers.
+- Valores não finitos.
+- Coeficientes inválidos.
+- Feedback extremo.
+- Colisões de remapeamento espectral.
+- Valores anormalmente altos em cadeias de múltiplos efeitos.
+
+Não transforme a sanitização de saída em substituto para corrigir a origem de instabilidades.
+
+Adicione contadores de diagnóstico para:
+
+- Non-finite inputs.
+- Non-finite spectral values.
+- Non-finite outputs.
+- Spectral limiting events.
+- Output clipping events.
+- Invalid parameter events.
+- State resets.
+
+A telemetria deve ser opcional, agregada e de baixo custo.
+
+## 7.3. Testes
+
+Valide matematicamente a curva de saturação, incluindo continuidade, monotonicidade, preservação de fase e comportamento próximo ao joelho.
+
+Teste Spectral Delay e Vocoder com sinais de alta energia e combinações extremas de parâmetros.
+
+---
+
+# 8. M1.6 — Continuidade de fase e transições
+
+## 8.1. Pitch Shifter
+
+O módulo Pitch não mantém necessariamente seu histórico de fase atualizado durante bypass.
+
+Corrija a transição bypass → ativo.
+
+Garanta que:
+
+- O histórico de fase esteja atualizado ou seja corretamente inicializado.
+- Não sejam utilizadas diferenças de fase de frames não consecutivos.
+- A primeira estimativa de frequência instantânea seja válida.
+- Mudanças entre phase-lock ligado e desligado tenham política explícita.
+- A reativação não produza bursts ou silêncio inesperado.
+
+Não implemente ainda um novo algoritmo de pitch shifting.
+
+Preserve os modos atuais, corrigindo apenas problemas de inicialização, continuidade e lifecycle.
+
+## 8.2. Warp e Freeze
+
+Audite os mesmos aspectos nos módulos Warp e Blur & Freeze.
+
+Preserve o comportamento criativo intencional dos modos random e raw.
+
+Verifique:
+
+- Cold start.
+- Bypass.
+- Reativação.
+- Mudanças de modo.
+- Reset.
+- Mudança de configuração STFT.
+- Transição freeze/unfreeze.
+
+## 8.3. Suavização de parâmetros
+
+Introduza mecanismos mínimos de smoothing para parâmetros cujo ajuste abrupto possa provocar artefatos.
+
+Priorize:
+
+- Global Dry/Wet.
+- Filter curve.
+- Delay feedback.
+- Delay mix.
+- Pan curve.
+- Pan width.
+- Pitch ratio.
+- Frequency shift.
+- Warp amount.
+- Vocoder mix.
+
+Utilize constantes expressas em segundos ou milissegundos, não números fixos de frames.
+
+Uma formulação possível:
+
+```js
+const alpha = Math.exp(-hopSeconds / timeConstant);
+current = alpha * current + (1 - alpha) * target;
+```
+
+Para o global Dry/Wet, considere smoothing em nível de amostras.
+
+Atenção: não aplique indiscriminadamente smoothing escalar a parâmetros discretos ou estados com implicações topológicas.
+
+Para mudanças de delay time, bypass, modos e reordenação, utilize estratégias de transição apropriadas à operação.
+
+Não suavize operações explicitamente destinadas à produção de glitches de maneira que sua finalidade criativa seja perdida.
+
+## 8.4. Compatibilidade sonora
+
+Caso a suavização altere significativamente um preset existente, documente a alteração e avalie uma configuração conservadora.
+
+---
+
+# 9. M1.7 — Validação de parâmetros e segurança do estado
+
+## 9.1. Validação na fronteira do DSP
+
+O núcleo não deve pressupor que todas as mensagens recebidas da UI ou de presets sejam válidas.
+
+Audite `setModuleParam()`, `setChainOrder()`, `applyFullState()` e as mensagens do AudioWorklet.
+
+Implemente:
+
+- Allowlist de módulos.
+- Allowlist de parâmetros por módulo.
+- Validação de tipos.
+- Validação de enums.
+- Limites numéricos.
+- Tratamento de NaN e Infinity.
+- Validação de arrays e curvas.
+- Tratamento de objetos nulos.
+- Rejeição de chaves desconhecidas.
+- Rejeição de valores estruturalmente inválidos.
+
+Não permita que atribuições genéricas modifiquem propriedades arbitrárias dos objetos de estado.
+
+Mantenha valores inválidos anteriores seguros ou utilize defaults explícitos, conforme política documentada.
+
+## 9.2. Chain order
+
+Garanta que a cadeia contenha exatamente uma ocorrência de cada módulo suportado.
+
+A ordem informada deve ser preservada para IDs válidos.
+
+- Remova duplicatas.
+- Ignore IDs desconhecidos.
+- Adicione módulos ausentes conforme a política de compatibilidade.
+- Não execute módulos repetidos acidentalmente.
+
+## 9.3. Limites inconsistentes
+
+Verifique divergências entre os limites adotados pelo DSP, pela interface e pelo importador de presets.
+
+Exemplo: limites diferentes de feedback máximo do Spectral Delay.
+
+Estabeleça constantes compartilhadas ou uma fonte de verdade mínima, sem realizar ainda toda a reformulação estrutural prevista para M2.
+
+## 9.4. Testes
+
+Adicione fuzz testing determinístico para:
+
+- Parâmetros aleatórios.
+- Tipos incorretos.
+- Valores extremos.
+- Arrays incompletos.
+- Arrays excessivamente grandes.
+- Ordens de módulos duplicadas.
+- Presets legados.
+- Estados parcialmente definidos.
+
+Nenhum estado inválido deve provocar falha não controlada do AudioWorklet.
+
+---
+
+# 10. M1.8 — Reconfiguração transacional do AudioWorklet
+
+## 10.1. Problema
+
+A reconfiguração STFT depende atualmente de timers da thread principal, fades e confirmações sem identificação robusta de transação.
+
+Isso pode produzir inconsistências durante alterações rápidas ou concorrentes.
+
+## 10.2. Implementação
+
+Introduza um protocolo de reconfiguração com identificador de transação.
+
+Exemplo conceitual:
+
+```js
+{
+  type: "configure",
+  transactionId: 42,
+  config: {
+    fftSize: 2048,
+    overlap: 4,
+    windowType: "hann"
+  }
+}
+```
+
+Resposta:
+
+```js
+{
+  type: "configured",
+  transactionId: 42,
+  status: "ready",
+  config: { /* effective configuration */ },
+  latencySamples: 2047
+}
+```
+
+Requisitos:
+
+- Confirmações obsoletas não podem finalizar transações recentes.
+- Alterações rápidas devem ser coalescidas quando apropriado.
+- O engine deve distinguir configuração solicitada de configuração efetivamente aplicada.
+- Alterações de preset e STFT devem possuir ordenação consistente.
+- O ganho master deve retornar corretamente após sucesso ou falha.
+- O fade-in deve considerar o preenchimento inicial da pipeline STFT.
+- Não permita que o usuário fique indefinidamente sem áudio.
+- Minimize alocações pesadas na thread de áudio.
+- Não trate timers da UI como relógio preciso do DSP.
+
+Se a implementação de engines simultâneos para crossfade completo for excessivamente invasiva nesta milestone, utilize uma transição segura de mute/reconfigure/warm-up/unmute e documente suas limitações.
+
+---
+
+# 11. M1.9 — Robustez da camada Web Audio
+
+Audite `src/audio/engine.js` e os pontos correspondentes em `src/main.js`.
+
+Corrija:
+
+## Inicialização
+
+- Falhas parciais na criação do AudioContext.
+- Falha no carregamento do AudioWorklet.
+- Tentativas repetidas de start.
+- Corridas entre start e stop.
+- Limpeza adequada de recursos.
+- Tratamento de `processorerror`.
+
+## Microfone
+
+- Solicitações concorrentes de `getUserMedia`.
+- Solicitações obsoletas que terminam após troca de fonte.
+- Garantia de encerramento de tracks não utilizados.
+- Consistência da interface com o estado efetivo.
+
+Utilize identificadores de geração ou estratégia equivalente.
+
+## Arquivos de áudio
+
+- Corridas durante decodificação.
+- Preservação correta de posição ao mudar de fonte.
+- Consistência entre posição, playback e estado visual.
+- Encerramento e desconexão de nós antigos.
+- Comportamento equivalente para arquivos A e B.
+
+## Mensagens
+
+- Agrupe atualizações excessivas provenientes de sliders e desenho de curvas.
+- Preserve o valor final de cada parâmetro.
+- Evite filas crescentes de mensagens.
+- Garanta aplicação consistente em limites de frame quando apropriado.
+
+Não introduza novas funcionalidades de transporte ou edição de arquivos além do necessário para corrigir bugs.
+
+---
+
+# 12. M1.10 — Alinhamento dry/wet e estágio de saída
+
+O soft-clipper atual é aplicado mesmo com Dry/Wet em 0%.
+
+Diferencie conceitualmente:
+
+1. Dry signal compensado pela latência STFT.
+2. Wet signal processado.
+3. Mix global.
+4. Proteção master de saída.
+
+Preserve a proteção contra picos perigosos durante utilização normal.
+
+Não introduza um bypass sem latência como padrão, pois isso pode causar problemas de alinhamento temporal.
+
+Disponibilize, pelo menos no harness de testes, uma forma explícita de desativar a proteção master para avaliar a transparência matemática do DSP.
+
+Não remova silenciosamente a proteção existente da aplicação.
+
+Documente:
+
+- Latência.
+- Headroom.
+- Ponto de atuação do limiter.
+- Significado de Dry/Wet em 0%.
+- Diferença entre transparência do núcleo e proteção master.
+
+---
+
+# 13. Qualificação e benchmarks
+
+## 13.1. Reconstrução neutra
+
+Teste todas as 36 combinações existentes:
+
+- FFT: 512, 1024, 2048, 4096.
+- Overlap: 2, 4, 8.
+- Window: Hann, Blackman, Rectangular.
+
+Utilize sinais abaixo do limiar de proteção master.
+
+Metas sugeridas:
+
+- Erro máximo de reconstrução inferior a `1e-4`.
+- Null test após compensação de latência.
+- Ausência de comb filtering em Dry/Wet intermediário.
+- Nenhum NaN ou Infinity.
+- Ausência de resíduos após reset completo.
+
+Caso alguma meta não seja atingida, investigue e documente a causa. Não declare sucesso sem evidência.
+
+## 13.2. Desempenho
+
+Crie benchmarks representativos para:
+
+- Cadeia neutra.
+- Módulos isolados.
+- Todos os módulos ativos.
+- Spectral Delay com feedback elevado.
+- Vocoder.
+- Pitch + Warp.
+- Pan + Delay + Vocoder.
+- Cadeias representativas dos factory presets.
+
+Avalie sample rates de 44,1, 48 e 96 kHz, quando suportados.
+
+Registre:
+
+- Tempo médio.
+- P50.
+- P95.
+- P99.
+- Pior tempo observado.
+- Estimativa de memória.
+- Realocações durante reconfiguração.
+- Tempo de inicialização.
+
+Para 128 amostras a 48 kHz, o orçamento teórico é de aproximadamente 2,67 ms.
+
+Utilize como objetivo inicial P99 inferior a 50% do orçamento no ambiente de referência.
+
+Não confunda benchmarks offline em Node.js com medições reais do AudioWorklet. Identifique explicitamente o ambiente de cada resultado.
+
+## 13.3. Alocações
+
+Audite o caminho crítico:
+
+- `processBlock()`
+- `processStftFrame()`
+- Processamento dos módulos.
+- Consumo de frames visuais.
+- Mensagens de telemetria.
+
+Diferencie alocações explícitas do DSP, structured cloning de mensagens e possíveis alocações internas do runtime JavaScript.
+
+Evite afirmações absolutas de zero allocation sem evidência apropriada.
+
+---
+
+# 14. Regressão auditiva A/B
+
+Disponibilize um mecanismo simples para comparação das renderizações antes e depois da M1.
+
+Preferencialmente, crie uma página estática de audition acessível no ambiente de desenvolvimento, com:
+
+- Seleção de sinal de referência.
+- Seleção de preset.
+- Reprodução da baseline.
+- Reprodução da versão atual.
+- Alternância A/B.
+- Reprodução do sinal original.
+- Informações sobre configurações.
+- Opção de compensação de latência.
+- Opção de loudness matching exclusivamente para audição.
+- Download dos WAVs.
+
+A compensação de loudness não deve alterar os arquivos utilizados nos testes objetivos.
+
+Classifique cada diferença encontrada como:
+
+- Correção intencional.
+- Alteração sonora esperada.
+- Regressão potencial.
+- Regressão confirmada.
+- Diferença desprezível.
+
+Não declare equivalência perceptual com base apenas em RMS, pico ou métricas espectrais.
+
+---
+
+# 15. Documentação
+
+Crie:
+
+```text
+docs/
+  roadmap/
+    FFTPG_ROADMAP.md
+  milestones/
+    M1_DSP_RELIABILITY.md
+    M1_VALIDATION_REPORT.md
+  architecture/
+    STFT_FRAME_SCHEDULING.md
+    DSP_STATE_LIFECYCLE.md
+    PARAMETER_VALIDATION.md
+    AUDIOWORKLET_PROTOCOL.md
+  testing/
+    REGRESSION_HARNESS.md
+    DSP_BENCHMARKS.md
+```
+
+O roadmap deve registrar as milestones futuras:
+
+- M1 — DSP Core Reliability & Correctness.
+- M2 — Modular DSP Architecture.
+- M3 — Musical Quality Refinement.
+- M4 — Transport & Modulation Matrix.
+- M5 — Spectral Math & Morph.
+- M6 — Spectral Memory Bank.
+- M7 — Advanced Creative Processing.
+- M8 — Spectral Editing & Offline Processing.
+- M9 — Final Qualification & Deployment.
+
+Não implemente funcionalidades dessas etapas antecipadamente.
+
+---
+
+# 16. CI e critérios de aceitação
+
+Adicione workflow GitHub Actions para executar:
+
+- Instalação reproduzível de dependências.
+- Lint/type checking.
+- Build de produção.
+- Testes DSP.
+- Testes de regressão determinísticos.
+
+Benchmarks dependentes de hardware não devem utilizar thresholds arbitrários que provoquem falhas instáveis no CI.
+
+## Definition of Done
+
+A M1 somente estará concluída quando:
+
+- Todos os testes existentes passarem.
+- Os novos testes de regressão passarem.
+- O scheduling estéreo estiver sincronizado.
+- O sidechain estiver temporalmente consistente.
+- O vocoder não depender exclusivamente do canal esquerdo para modulação estéreo.
+- Estados antigos não forem recuperados involuntariamente.
+- A saturação espectral for contínua.
+- O phase tracking não utilizar históricos obsoletos.
+- Os parâmetros forem validados na fronteira do DSP.
+- A cadeia não aceitar módulos duplicados.
+- As reconfigurações forem transacionais.
+- O build de produção funcionar.
+- Os 12 factory presets permanecerem utilizáveis.
+- Não houver regressões relevantes não documentadas.
+- As limitações remanescentes estiverem explicitamente registradas.
+
+---
+
+# 17. Organização da implementação
+
+Realize a implementação em commits pequenos e coerentes, preferencialmente:
+
+```text
+test: establish deterministic DSP regression baseline
+fix: synchronize stereo STFT frame scheduling
+fix: align sidechain analysis and vocoder envelopes
+fix: define spectral module state lifecycle
+fix: implement continuous spectral magnitude limiting
+fix: stabilize phase tracking and parameter transitions
+fix: validate DSP parameters and module ordering
+fix: make AudioWorklet reconfiguration transactional
+fix: harden Web Audio source lifecycle
+test: qualify DSP reliability and performance
+docs: finalize M1 technical report
+```
+
+Não faça merge automático de alterações que apresentem regressões auditivas relevantes ou falhas de qualificação.
+
+Abra um PR dedicado à M1, com descrição detalhada dos resultados.
+
+---
+
+# 18. Relatório final obrigatório
+
+Ao concluir, apresente:
+
+1. Resumo executivo das alterações.
+2. Bugs confirmados no código original.
+3. Bugs corrigidos.
+4. Problemas não reproduzidos.
+5. Arquivos modificados.
+6. Decisões arquiteturais.
+7. Resultados completos dos testes.
+8. Comparação dos benchmarks antes/depois.
+9. Comparação de consumo de memória.
+10. Alterações sonoras esperadas.
+11. Instruções para audição A/B.
+12. Limitações e dívida técnica remanescente.
+13. Link do PR.
+14. Recomendação fundamentada sobre a prontidão para M2.
+
+Se algum requisito não puder ser cumprido, registre explicitamente o motivo.
+
+**Prioridade absoluta: correção, determinismo, estabilidade temporal e preservação da identidade sonora do FFTPG.**
+
+A M1 deverá estabelecer uma fundação suficientemente confiável para que as próximas milestones possam explorar operações espectrais muito mais complexas sem acumular problemas estruturais.

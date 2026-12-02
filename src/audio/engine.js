@@ -80,12 +80,30 @@ export class SpectralAudioEngine {
     this.micSourceNode = null;
     this.micGainNode = null;
 
-    // Anti-click STFT reconfiguration fade tracking
+    // Anti-click transactional STFT reconfiguration tracking (M1.8)
     this.masterNominalGain = 0.85;
+    this.requestedConfig = { fftSize: 2048, overlap: 4, windowType: 'hann' };
+    this.effectiveConfig = { fftSize: 2048, overlap: 4, windowType: 'hann' };
     this.currentStftSig = { fftSize: 2048, overlap: 4, windowType: 'hann' };
+    this.reconfigTxCounter = 0;
+    this.activeTxId = 0;
     this.pendingReconfigTimer = null;
     this.fadeRestoreTimer = null;
     this.awaitingReconfigFadeIn = false;
+    this.queuedReconfigBuilder = null;
+
+    // Lifecycle & async race protection generation counters (M1.9)
+    this.lifecycleGen = 0;
+    this.startInFlightPromise = null;
+    this.micGen = 0;
+    this.fileDecodeGen = 0;
+    this.scFileDecodeGen = 0;
+
+    // Coalesced high-rate parameter update queue (M1.9)
+    this.pendingParamUpdates = new Map(); // `${moduleId}:${key}` -> { moduleId, key, value }
+    this.pendingDryWet = null;
+    this.paramFlushScheduled = false;
+    this.paramFlushHandle = null;
 
     // Direct output recorder state
     this.recordDestNode = null;
@@ -100,108 +118,190 @@ export class SpectralAudioEngine {
     this.lastState = null;
   }
 
+  async _cleanupFailedContext(ctxToClose) {
+    this.workletNode = null;
+    this.inputGainNode = null;
+    this.sidechainGainNode = null;
+    this.vocSynthBus = null;
+    this.vocSynthShelf = null;
+    this.masterGainNode = null;
+    this.recordDestNode = null;
+    if (this.ctx === ctxToClose) {
+      this.ctx = null;
+    }
+    if (ctxToClose) {
+      try {
+        await ctxToClose.close();
+      } catch {
+        // ignore close errors
+      }
+    }
+  }
+
   async start(initialState) {
     this.lastState = initialState;
-    if (this.isRunning && this.ctx) {
+
+    // Coalesce concurrent start() calls cleanly (M1.9)
+    if (this.startInFlightPromise) {
+      return this.startInFlightPromise;
+    }
+
+    const myGen = ++this.lifecycleGen;
+
+    const runStart = async () => {
+      if (this.isRunning && this.ctx) {
+        if (this.ctx.state === 'suspended') {
+          await this.ctx.resume();
+        }
+        return;
+      }
+
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      if (!AudioCtx) {
+        throw new Error('Web Audio API não é suportada neste navegador.');
+      }
+
+      if (!this.ctx) {
+        const freshCtx = new AudioCtx({ latencyHint: 'interactive' });
+        this.ctx = freshCtx;
+        const blobUrl = createWorkletBlobUrl();
+        try {
+          try {
+            await freshCtx.audioWorklet.addModule(blobUrl);
+          } finally {
+            URL.revokeObjectURL(blobUrl);
+          }
+
+          // Abort cleanly if stop() was called during async addModule()
+          if (myGen !== this.lifecycleGen) {
+            await this._cleanupFailedContext(freshCtx);
+            return;
+          }
+
+          this.inputGainNode = freshCtx.createGain();
+          this.inputGainNode.gain.value = this.inputGain;
+
+          this.sidechainGainNode = freshCtx.createGain();
+          this.sidechainGainNode.gain.value = this.sidechainGain;
+
+          // Polyphonic Vocoder Synth bus -> +4 dB high-shelf at 2500 Hz -> sidechainGainNode
+          this.vocSynthBus = freshCtx.createGain();
+          this.vocSynthBus.gain.value = 0.72;
+          this.vocSynthShelf = freshCtx.createBiquadFilter();
+          this.vocSynthShelf.type = 'highshelf';
+          this.vocSynthShelf.frequency.value = 2500;
+          this.vocSynthShelf.gain.value = 4.0;
+          this.vocSynthBus.connect(this.vocSynthShelf);
+          this.vocSynthShelf.connect(this.sidechainGainNode);
+
+          this.workletNode = new AudioWorkletNode(freshCtx, 'spectral-lab-processor', {
+            numberOfInputs: 2,
+            numberOfOutputs: 1,
+            outputChannelCount: [2],
+            channelCount: 2,
+            channelCountMode: 'explicit',
+            processorOptions: {
+              initialConfig: initialState ? initialState.global : {},
+            },
+          });
+
+          this.workletNode.onprocessorerror = (event) => {
+            this.restoreMasterGainSafe();
+            this.clearReconfigTimers();
+            const errMsg =
+              (event && event.message) ||
+              'Erro interno no AudioWorklet DSP. Tente reiniciar o motor de áudio.';
+            if (this.callbacks.onProcessorError) {
+              this.callbacks.onProcessorError(errMsg);
+            }
+          };
+
+          this.workletNode.port.onmessage = (event) => {
+            const msg = event && event.data;
+            if (!msg) return;
+            if (msg.type === 'spectrum' && this.callbacks.onSpectrum) {
+              this.callbacks.onSpectrum(msg);
+            } else if (msg.type === 'configured') {
+              this.handleWorkletConfigured(msg);
+            }
+          };
+
+          this.masterGainNode = freshCtx.createGain();
+          this.masterGainNode.gain.value = this.masterNominalGain;
+
+          this.inputGainNode.connect(this.workletNode, 0, 0);
+          this.sidechainGainNode.connect(this.workletNode, 0, 1);
+          this.workletNode.connect(this.masterGainNode);
+          this.masterGainNode.connect(freshCtx.destination);
+
+          if (initialState && initialState.global) {
+            const initSig = {
+              fftSize: initialState.global.fftSize || 2048,
+              overlap: initialState.global.overlap || 4,
+              windowType: initialState.global.windowType || 'hann',
+            };
+            this.requestedConfig = { ...initSig };
+            this.effectiveConfig = { ...initSig };
+            this.currentStftSig = { ...initSig };
+          }
+
+          if (initialState) {
+            const txId = ++this.reconfigTxCounter;
+            this.activeTxId = txId;
+            this.workletNode.port.postMessage({
+              type: 'fullState',
+              transactionId: txId,
+              state: initialState,
+              statePolicy: 'RESET',
+            });
+          }
+        } catch (err) {
+          await this._cleanupFailedContext(freshCtx);
+          throw err;
+        }
+      } else {
+        // Resuming after stop(): reset transport/temporal DSP state cleanly (M1.4)
+        this.resetWorkletState('transport');
+      }
+
+      if (myGen !== this.lifecycleGen || !this.ctx) return;
+
       if (this.ctx.state === 'suspended') {
         await this.ctx.resume();
       }
-      return;
-    }
 
-    const AudioCtx = window.AudioContext || window.webkitAudioContext;
-    if (!AudioCtx) {
-      throw new Error('Web Audio API não é suportada neste navegador.');
-    }
-
-    if (!this.ctx) {
-      this.ctx = new AudioCtx({ latencyHint: 'interactive' });
-      const blobUrl = createWorkletBlobUrl();
-      try {
-        await this.ctx.audioWorklet.addModule(blobUrl);
-      } finally {
-        URL.revokeObjectURL(blobUrl);
-      }
-
-      this.inputGainNode = this.ctx.createGain();
-      this.inputGainNode.gain.value = this.inputGain;
-
-      this.sidechainGainNode = this.ctx.createGain();
-      this.sidechainGainNode.gain.value = this.sidechainGain;
-
-      // Polyphonic Vocoder Synth bus -> +4 dB high-shelf at 2500 Hz -> sidechainGainNode
-      this.vocSynthBus = this.ctx.createGain();
-      this.vocSynthBus.gain.value = 0.72;
-      this.vocSynthShelf = this.ctx.createBiquadFilter();
-      this.vocSynthShelf.type = 'highshelf';
-      this.vocSynthShelf.frequency.value = 2500;
-      this.vocSynthShelf.gain.value = 4.0;
-      this.vocSynthBus.connect(this.vocSynthShelf);
-      this.vocSynthShelf.connect(this.sidechainGainNode);
-
-      this.workletNode = new AudioWorkletNode(this.ctx, 'spectral-lab-processor', {
-        numberOfInputs: 2,
-        numberOfOutputs: 1,
-        outputChannelCount: [2],
-        channelCount: 2,
-        channelCountMode: 'explicit',
-        processorOptions: {
-          initialConfig: initialState ? initialState.global : {},
-        },
-      });
-
-      this.workletNode.port.onmessage = (event) => {
-        const msg = event.data;
-        if (!msg) return;
-        if (msg.type === 'spectrum' && this.callbacks.onSpectrum) {
-          this.callbacks.onSpectrum(msg);
-        } else if (msg.type === 'configured') {
-          this.fadeInMasterAfterReconfig();
-          if (this.callbacks.onConfigured) {
-            this.callbacks.onConfigured(msg);
-          }
+      if (myGen !== this.lifecycleGen) {
+        if (this.ctx && this.ctx.state === 'running') {
+          await this.ctx.suspend();
         }
-      };
-
-      this.masterGainNode = this.ctx.createGain();
-      this.masterGainNode.gain.value = this.masterNominalGain;
-
-      this.inputGainNode.connect(this.workletNode, 0, 0);
-      this.sidechainGainNode.connect(this.workletNode, 0, 1);
-      this.workletNode.connect(this.masterGainNode);
-      this.masterGainNode.connect(this.ctx.destination);
-
-      if (initialState && initialState.global) {
-        this.currentStftSig = {
-          fftSize: initialState.global.fftSize || 2048,
-          overlap: initialState.global.overlap || 4,
-          windowType: initialState.global.windowType || 'hann',
-        };
+        return;
       }
 
-      if (initialState) {
-        this.workletNode.port.postMessage({
-          type: 'fullState',
-          state: initialState,
-        });
+      this.isRunning = true;
+      await this.activateCurrentSource();
+      if (myGen !== this.lifecycleGen || !this.isRunning) return;
+      this.activateSidechainSource();
+    };
+
+    const promise = runStart();
+    this.startInFlightPromise = promise;
+    try {
+      await promise;
+    } finally {
+      if (this.startInFlightPromise === promise) {
+        this.startInFlightPromise = null;
       }
     }
-
-    if (this.ctx.state === 'suspended') {
-      await this.ctx.resume();
-    }
-
-    this.isRunning = true;
-    await this.activateCurrentSource();
-    this.activateSidechainSource();
   }
 
   async stop() {
+    this.lifecycleGen++;
     if (this.isRecording) {
       await this.stopRecording();
     }
 
     this.isRunning = false;
+    this.flushPendingParams();
     this.clearReconfigTimers();
     this.stopInternalGenerator();
     this.stopFileSource(true);
@@ -210,11 +310,8 @@ export class SpectralAudioEngine {
     this.stopSidechainFileSource(true);
     this.stopSidechainNoise();
 
-    if (this.ctx && this.masterGainNode) {
-      const now = this.ctx.currentTime;
-      this.masterGainNode.gain.cancelScheduledValues(now);
-      this.masterGainNode.gain.setValueAtTime(this.masterNominalGain, now);
-    }
+    this.resetWorkletState('transport');
+    this.restoreMasterGainSafe();
 
     if (this.ctx && this.ctx.state === 'running') {
       await this.ctx.suspend();
@@ -223,6 +320,13 @@ export class SpectralAudioEngine {
 
   getSampleRate() {
     return this.ctx ? this.ctx.sampleRate : 48000;
+  }
+
+  restoreMasterGainSafe() {
+    if (!this.ctx || !this.masterGainNode) return;
+    const now = this.ctx.currentTime;
+    this.masterGainNode.gain.cancelScheduledValues(now);
+    this.masterGainNode.gain.setValueAtTime(this.masterNominalGain, now);
   }
 
   clearReconfigTimers() {
@@ -235,9 +339,47 @@ export class SpectralAudioEngine {
       this.fadeRestoreTimer = null;
     }
     this.awaitingReconfigFadeIn = false;
+    this.queuedReconfigBuilder = null;
   }
 
-  fadeInMasterAfterReconfig() {
+  handleWorkletConfigured(msg) {
+    const txId = typeof msg.transactionId === 'number' ? msg.transactionId : 0;
+
+    // Ignore stale transaction confirmations when a newer transaction is active (M1.8)
+    if (txId > 0 && this.activeTxId > 0 && txId < this.activeTxId) {
+      return;
+    }
+
+    const cfg = msg.config || {
+      fftSize: msg.fftSize,
+      overlap: msg.overlap,
+      windowType: msg.windowType,
+    };
+    if (cfg.fftSize && cfg.overlap && cfg.windowType) {
+      this.effectiveConfig = {
+        fftSize: cfg.fftSize,
+        overlap: cfg.overlap,
+        windowType: cfg.windowType,
+      };
+      this.currentStftSig = { ...this.effectiveConfig };
+    }
+
+    // If a newer coalesced reconfiguration was queued while waiting, dispatch it immediately
+    if (this.queuedReconfigBuilder) {
+      const nextBuilder = this.queuedReconfigBuilder;
+      this.queuedReconfigBuilder = null;
+      this._dispatchTransactionalMessage(nextBuilder);
+      return;
+    }
+
+    this.fadeInMasterAfterReconfig(txId);
+    if (this.callbacks.onConfigured) {
+      this.callbacks.onConfigured(msg);
+    }
+  }
+
+  fadeInMasterAfterReconfig(txId = 0) {
+    if (txId > 0 && this.activeTxId > 0 && txId < this.activeTxId) return;
     if (!this.awaitingReconfigFadeIn) return;
     this.awaitingReconfigFadeIn = false;
     if (this.fadeRestoreTimer !== null) {
@@ -252,22 +394,55 @@ export class SpectralAudioEngine {
     this.masterGainNode.gain.linearRampToValueAtTime(this.masterNominalGain, now + 0.015);
   }
 
-  scheduleMasterFadeForReconfig(sendMessageFn) {
+  _dispatchTransactionalMessage(buildMessageFn) {
+    if (!this.workletNode) {
+      this.restoreMasterGainSafe();
+      return;
+    }
+    this.flushPendingParams();
+    const txId = ++this.reconfigTxCounter;
+    this.activeTxId = txId;
+    const payload = buildMessageFn(txId);
+    this.workletNode.port.postMessage(payload);
+
+    if (this.fadeRestoreTimer !== null) {
+      window.clearTimeout(this.fadeRestoreTimer);
+    }
+    // Guaranteed master gain restoration safety fallback (M1.8)
+    this.fadeRestoreTimer = window.setTimeout(() => {
+      this.fadeRestoreTimer = null;
+      if (this.activeTxId === txId) {
+        this.fadeInMasterAfterReconfig(txId);
+      }
+    }, 250);
+  }
+
+  scheduleMasterFadeForReconfig(buildMessageFn) {
     if (!this.workletNode) return;
 
     // If audio context is not actively running, apply immediately with gain restored
     if (!this.ctx || !this.masterGainNode || this.ctx.state !== 'running') {
       this.clearReconfigTimers();
-      if (this.ctx && this.masterGainNode) {
-        const now = this.ctx.currentTime;
-        this.masterGainNode.gain.cancelScheduledValues(now);
-        this.masterGainNode.gain.setValueAtTime(this.masterNominalGain, now);
-      }
-      sendMessageFn();
+      this.restoreMasterGainSafe();
+      this.flushPendingParams();
+      const txId = ++this.reconfigTxCounter;
+      this.activeTxId = txId;
+      this.workletNode.port.postMessage(buildMessageFn(txId));
       return;
     }
 
-    this.clearReconfigTimers();
+    // Coalesce rapid STFT / preset reconfiguration requests (M1.8)
+    if (this.pendingReconfigTimer !== null) {
+      this.queuedReconfigBuilder = buildMessageFn;
+      return;
+    }
+    if (this.awaitingReconfigFadeIn) {
+      // Master is already faded down awaiting prior tx; supersede & dispatch latest immediately
+      this.queuedReconfigBuilder = null;
+      this._dispatchTransactionalMessage(buildMessageFn);
+      return;
+    }
+
     const now = this.ctx.currentTime;
     this.masterGainNode.gain.cancelScheduledValues(now);
     const current = Math.max(0.0001, this.masterGainNode.gain.value);
@@ -275,44 +450,99 @@ export class SpectralAudioEngine {
     this.masterGainNode.gain.linearRampToValueAtTime(0.0001, now + 0.01);
 
     this.awaitingReconfigFadeIn = true;
+    this.queuedReconfigBuilder = buildMessageFn;
     this.pendingReconfigTimer = window.setTimeout(() => {
       this.pendingReconfigTimer = null;
-      sendMessageFn();
-
-      // Safety fallback in case the context suspends or response is delayed
-      this.fadeRestoreTimer = window.setTimeout(() => {
-        this.fadeRestoreTimer = null;
+      const latestBuilder = this.queuedReconfigBuilder;
+      this.queuedReconfigBuilder = null;
+      if (latestBuilder) {
+        this._dispatchTransactionalMessage(latestBuilder);
+      } else {
         this.fadeInMasterAfterReconfig();
-      }, 120);
+      }
     }, 11);
   }
 
-  // --- Worklet messaging ---
+  // --- Coalesced Worklet Messaging (M1.9) ---
+
+  _scheduleParamFlush() {
+    if (this.paramFlushScheduled) return;
+    this.paramFlushScheduled = true;
+    const flush = () => {
+      this.paramFlushScheduled = false;
+      this.paramFlushHandle = null;
+      this.flushPendingParams();
+    };
+    if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+      this.paramFlushHandle = window.requestAnimationFrame(flush);
+    } else {
+      this.paramFlushHandle = setTimeout(flush, 16);
+    }
+  }
+
+  flushPendingParams() {
+    if (this.paramFlushScheduled && this.paramFlushHandle !== null) {
+      if (typeof window !== 'undefined' && typeof window.cancelAnimationFrame === 'function') {
+        window.cancelAnimationFrame(this.paramFlushHandle);
+      } else {
+        clearTimeout(this.paramFlushHandle);
+      }
+      this.paramFlushScheduled = false;
+      this.paramFlushHandle = null;
+    }
+
+    const hasParams = this.pendingParamUpdates.size > 0;
+    const hasDryWet = this.pendingDryWet !== null;
+    if (!hasParams && !hasDryWet) return;
+
+    const updates = hasParams ? Array.from(this.pendingParamUpdates.values()) : [];
+    const dryWet = this.pendingDryWet;
+    this.pendingParamUpdates.clear();
+    this.pendingDryWet = null;
+
+    if (!this.workletNode) return;
+    const msg = { type: 'batchParams', updates };
+    if (dryWet !== null) {
+      msg.dryWet = dryWet;
+    }
+    this.workletNode.port.postMessage(msg);
+  }
+
+  resetWorkletState(scope = 'all', moduleId = null, policy = 'RESET') {
+    if (!this.workletNode) return;
+    this.flushPendingParams();
+    this.workletNode.port.postMessage({
+      type: 'resetState',
+      scope,
+      moduleId,
+      policy,
+    });
+  }
 
   configureStft(fftSize, overlap, windowType) {
+    this.requestedConfig = { fftSize, overlap, windowType };
     this.currentStftSig = { fftSize, overlap, windowType };
     if (!this.workletNode) return;
-    this.scheduleMasterFadeForReconfig(() => {
-      if (!this.workletNode) return;
-      this.workletNode.port.postMessage({
-        type: 'configure',
-        fftSize,
-        overlap,
-        windowType,
-      });
-    });
+    this.scheduleMasterFadeForReconfig((txId) => ({
+      type: 'configure',
+      transactionId: txId,
+      config: { fftSize, overlap, windowType },
+      fftSize,
+      overlap,
+      windowType,
+      resetState: true,
+    }));
   }
 
   setDryWet(value) {
     if (!this.workletNode) return;
-    this.workletNode.port.postMessage({
-      type: 'dryWet',
-      value,
-    });
+    this.pendingDryWet = value;
+    this._scheduleParamFlush();
   }
 
   setChainOrder(order) {
     if (!this.workletNode) return;
+    this.flushPendingParams();
     this.workletNode.port.postMessage({
       type: 'chainOrder',
       order,
@@ -321,46 +551,59 @@ export class SpectralAudioEngine {
 
   setModuleParam(moduleId, key, value) {
     if (!this.workletNode) return;
-    this.workletNode.port.postMessage({
-      type: 'param',
+    // Coalesce high-rate updates preserving final value per (moduleId, key) (M1.9)
+    const clonedValue = Array.isArray(value) ? value.slice() : value;
+    this.pendingParamUpdates.set(`${moduleId}:${key}`, {
       moduleId,
       key,
-      value,
+      value: clonedValue,
     });
+    this._scheduleParamFlush();
   }
 
-  applyFullState(state) {
+  applyFullState(state, statePolicy = 'RESET') {
     this.lastState = state;
     if (!this.workletNode) return;
 
     const g = (state && state.global) || {};
-    const nextFft = g.fftSize || this.currentStftSig.fftSize;
-    const nextOverlap = g.overlap || this.currentStftSig.overlap;
-    const nextWindow = g.windowType || this.currentStftSig.windowType;
+    const nextFft = g.fftSize || this.effectiveConfig.fftSize;
+    const nextOverlap = g.overlap || this.effectiveConfig.overlap;
+    const nextWindow = g.windowType || this.effectiveConfig.windowType;
 
     const willReconfigure =
-      nextFft !== this.currentStftSig.fftSize ||
-      nextOverlap !== this.currentStftSig.overlap ||
-      nextWindow !== this.currentStftSig.windowType;
+      nextFft !== this.effectiveConfig.fftSize ||
+      nextOverlap !== this.effectiveConfig.overlap ||
+      nextWindow !== this.effectiveConfig.windowType ||
+      nextFft !== this.requestedConfig.fftSize ||
+      nextOverlap !== this.requestedConfig.overlap ||
+      nextWindow !== this.requestedConfig.windowType;
 
-    this.currentStftSig = {
+    this.requestedConfig = {
       fftSize: nextFft,
       overlap: nextOverlap,
       windowType: nextWindow,
     };
+    this.currentStftSig = { ...this.requestedConfig };
+
+    // Drop stale pending slider updates superseded by fullState
+    this.pendingParamUpdates.clear();
+    this.pendingDryWet = null;
 
     if (willReconfigure) {
-      this.scheduleMasterFadeForReconfig(() => {
-        if (!this.workletNode) return;
-        this.workletNode.port.postMessage({
-          type: 'fullState',
-          state,
-        });
-      });
+      this.scheduleMasterFadeForReconfig((txId) => ({
+        type: 'fullState',
+        transactionId: txId,
+        state,
+        statePolicy,
+      }));
     } else {
+      const txId = ++this.reconfigTxCounter;
+      this.activeTxId = txId;
       this.workletNode.port.postMessage({
         type: 'fullState',
+        transactionId: txId,
         state,
+        statePolicy,
       });
     }
   }
@@ -383,8 +626,21 @@ export class SpectralAudioEngine {
 
   async setSourceType(type) {
     if (!['internal', 'file', 'mic'].includes(type)) return;
+    const changed = this.sourceType !== type;
+    if (changed && this.sourceType === 'file' && this.filePlaying && this.ctx && this.fileBuffer) {
+      // Preserve file playback position when switching away from File A (M1.9)
+      const elapsed = this.ctx.currentTime - this.fileStartTime;
+      const dur = this.fileBuffer.duration;
+      this.fileOffset = this.fileLoop
+        ? (this.fileOffset + elapsed) % dur
+        : Math.min(dur, this.fileOffset + elapsed);
+    }
     this.sourceType = type;
     if (!this.isRunning) return;
+    if (changed) {
+      // Reset temporal module state on audio source switch (M1.4)
+      this.resetWorkletState('all', null, 'RESET');
+    }
     await this.activateCurrentSource();
   }
 
@@ -738,7 +994,9 @@ export class SpectralAudioEngine {
 
   async loadAudioFile(file) {
     if (!file) return null;
+    const decodeGen = ++this.fileDecodeGen;
     const arrayBuffer = await file.arrayBuffer();
+    if (decodeGen !== this.fileDecodeGen) return null;
 
     // Create a temporary or active context for decoding
     let decodeCtx = this.ctx;
@@ -751,6 +1009,9 @@ export class SpectralAudioEngine {
 
     try {
       const audioBuffer = await decodeCtx.decodeAudioData(arrayBuffer.slice(0));
+      // Ignore stale decode result if a newer file load started (M1.9)
+      if (decodeGen !== this.fileDecodeGen) return null;
+
       this.stopFileSource(true);
       this.fileBuffer = audioBuffer;
       this.fileName = file.name;
@@ -873,6 +1134,9 @@ export class SpectralAudioEngine {
       return;
     }
 
+    // Generation guard against concurrent getUserMedia races & track leaks (M1.9)
+    const reqGen = ++this.micGen;
+
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
         audio: {
@@ -883,10 +1147,21 @@ export class SpectralAudioEngine {
         video: false,
       });
 
-      // Check if user switched away while awaiting permission
-      if (!this.isRunning || this.sourceType !== 'mic') {
+      // Discard & stop tracks if stopMic(), another startMic(), or source change happened in flight
+      if (reqGen !== this.micGen || !this.isRunning || this.sourceType !== 'mic' || !this.ctx || !this.inputGainNode) {
         stream.getTracks().forEach((t) => t.stop());
         return;
+      }
+
+      // Clean any previous mic nodes before attaching
+      if (this.micStream) {
+        this.micStream.getTracks().forEach((t) => t.stop());
+      }
+      if (this.micSourceNode) {
+        try { this.micSourceNode.disconnect(); } catch { /* ignore */ }
+      }
+      if (this.micGainNode) {
+        try { this.micGainNode.disconnect(); } catch { /* ignore */ }
       }
 
       this.micStream = stream;
@@ -902,6 +1177,7 @@ export class SpectralAudioEngine {
         this.callbacks.onMicReady(track ? track.label || 'Microfone Ativo' : 'Microfone Ativo');
       }
     } catch (err) {
+      if (reqGen !== this.micGen) return;
       const msg =
         err && err.name === 'NotAllowedError'
           ? 'Permissão de microfone negada. Libere o acesso no navegador para usar a entrada ao vivo.'
@@ -913,6 +1189,7 @@ export class SpectralAudioEngine {
   }
 
   stopMic() {
+    this.micGen++;
     if (this.micSourceNode) {
       try {
         this.micSourceNode.disconnect();
@@ -1086,6 +1363,14 @@ export class SpectralAudioEngine {
   setSidechainSourceType(type) {
     if (!['synth', 'file', 'noise'].includes(type)) return;
     if (this.sidechainSourceType === type) return;
+    if (this.sidechainSourceType === 'file' && this.scFilePlaying && this.ctx && this.scFileBuffer) {
+      // Preserve File B playback position when switching away (M1.9)
+      const elapsed = this.ctx.currentTime - this.scFileStartTime;
+      const dur = this.scFileBuffer.duration;
+      this.scFileOffset = this.scFileLoop
+        ? (this.scFileOffset + elapsed) % dur
+        : Math.min(dur, this.scFileOffset + elapsed);
+    }
     this.sidechainSourceType = type;
     if (!this.isRunning) {
       if (type !== 'synth') {
@@ -1154,7 +1439,9 @@ export class SpectralAudioEngine {
 
   async loadSidechainFile(file) {
     if (!file) return null;
+    const decodeGen = ++this.scFileDecodeGen;
     const arrayBuffer = await file.arrayBuffer();
+    if (decodeGen !== this.scFileDecodeGen) return null;
 
     let decodeCtx = this.ctx;
     let tempCtx = null;
@@ -1166,6 +1453,9 @@ export class SpectralAudioEngine {
 
     try {
       const audioBuffer = await decodeCtx.decodeAudioData(arrayBuffer.slice(0));
+      // Ignore stale decode result if a newer File B load started (M1.9)
+      if (decodeGen !== this.scFileDecodeGen) return null;
+
       this.stopSidechainFileSource(true);
       this.scFileBuffer = audioBuffer;
       this.scFileName = file.name;

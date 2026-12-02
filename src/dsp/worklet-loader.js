@@ -1,6 +1,8 @@
 /**
  * Creates a self-contained Blob URL for the SpectralLabWorkletProcessor.
  * Works across all browsers and environments with zero CORS or path issues.
+ * Implements M1.8 transactional reconfiguration protocol, M1.9 coalesced batchParams,
+ * M1.4 explicit state reset commands, and M1.5 diagnostics reporting.
  */
 
 import { createDspBundle } from './dsp-core.js';
@@ -10,7 +12,7 @@ export function buildWorkletSource() {
 
   return `
 const __spectralDspBundle = (${bundleSource})();
-const { SpectralProcessor } = __spectralDspBundle;
+const { SpectralProcessor, STATE_POLICIES } = __spectralDspBundle;
 
 class SpectralLabWorkletProcessor extends AudioWorkletProcessor {
   constructor(options) {
@@ -18,15 +20,31 @@ class SpectralLabWorkletProcessor extends AudioWorkletProcessor {
     const initialConfig = (options && options.processorOptions && options.processorOptions.initialConfig) || {};
     this.engine = new SpectralProcessor(sampleRate, initialConfig);
 
+    // Worklet-side short anti-click fade-in ramp after STFT reconfiguration (M1.8)
+    this.reconfigFadeLen = 64;
+    this.reconfigFadePos = this.reconfigFadeLen;
+    this.lastTransactionId = 0;
+
     this.port.onmessage = (event) => {
-      const msg = event.data;
+      const msg = event && event.data;
       if (!msg || typeof msg !== 'object') return;
 
       switch (msg.type) {
-        case 'configure':
-          this.engine.configure(msg.fftSize, msg.overlap, msg.windowType);
+        case 'configure': {
+          const txId = typeof msg.transactionId === 'number' ? msg.transactionId : 0;
+          const cfg = (msg.config && typeof msg.config === 'object') ? msg.config : msg;
+          this.engine.configure(cfg.fftSize, cfg.overlap, cfg.windowType);
+          this.reconfigFadePos = 0;
+          this.lastTransactionId = txId;
           this.port.postMessage({
             type: 'configured',
+            transactionId: txId,
+            status: 'ready',
+            config: {
+              fftSize: this.engine.fftSize,
+              overlap: this.engine.overlap,
+              windowType: this.engine.windowType,
+            },
             fftSize: this.engine.fftSize,
             overlap: this.engine.overlap,
             windowType: this.engine.windowType,
@@ -34,8 +52,9 @@ class SpectralLabWorkletProcessor extends AudioWorkletProcessor {
             sampleRate,
           });
           break;
+        }
         case 'dryWet':
-          this.engine.dryWet = Math.max(0, Math.min(1, Number(msg.value) || 0));
+          this.engine.setDryWet(msg.value);
           break;
         case 'chainOrder':
           this.engine.setChainOrder(msg.order);
@@ -43,10 +62,67 @@ class SpectralLabWorkletProcessor extends AudioWorkletProcessor {
         case 'param':
           this.engine.setModuleParam(msg.moduleId, msg.key, msg.value);
           break;
-        case 'fullState':
-          this.engine.applyFullState(msg.state);
+        case 'batchParams': {
+          const updates = msg.updates;
+          if (Array.isArray(updates)) {
+            for (let i = 0; i < updates.length; i++) {
+              const u = updates[i];
+              if (u && typeof u === 'object') {
+                this.engine.setModuleParam(u.moduleId, u.key, u.value);
+              }
+            }
+          }
+          if (msg.dryWet !== undefined) {
+            this.engine.setDryWet(msg.dryWet);
+          }
+          break;
+        }
+        case 'resetState': {
+          const scope = msg.scope || 'all';
+          const policy = msg.policy || STATE_POLICIES.RESET;
+          if (scope === 'transport') {
+            this.engine.resetTransportState();
+          } else if (scope === 'module' && typeof msg.moduleId === 'string') {
+            this.engine.resetModuleState(msg.moduleId, policy);
+          } else {
+            this.engine.resetAllModuleStates(policy);
+          }
+          break;
+        }
+        case 'setMasterLimiter':
+          this.engine.setMasterLimiterEnabled(Boolean(msg.enabled));
+          break;
+        case 'getDiagnostics':
+          this.port.postMessage({
+            type: 'diagnostics',
+            transactionId: typeof msg.transactionId === 'number' ? msg.transactionId : 0,
+            diagnostics: this.engine.getDiagnostics(),
+          });
+          break;
+        case 'fullState': {
+          const txId = typeof msg.transactionId === 'number' ? msg.transactionId : 0;
+          const prevFft = this.engine.fftSize;
+          const prevOv = this.engine.overlap;
+          const prevWin = this.engine.windowType;
+          const policy = msg.statePolicy || STATE_POLICIES.RESET;
+          this.engine.applyFullState(msg.state, { statePolicy: policy });
+          if (
+            this.engine.fftSize !== prevFft ||
+            this.engine.overlap !== prevOv ||
+            this.engine.windowType !== prevWin
+          ) {
+            this.reconfigFadePos = 0;
+          }
+          this.lastTransactionId = txId;
           this.port.postMessage({
             type: 'configured',
+            transactionId: txId,
+            status: 'ready',
+            config: {
+              fftSize: this.engine.fftSize,
+              overlap: this.engine.overlap,
+              windowType: this.engine.windowType,
+            },
             fftSize: this.engine.fftSize,
             overlap: this.engine.overlap,
             windowType: this.engine.windowType,
@@ -54,6 +130,7 @@ class SpectralLabWorkletProcessor extends AudioWorkletProcessor {
             sampleRate,
           });
           break;
+        }
         default:
           break;
       }
@@ -65,6 +142,21 @@ class SpectralLabWorkletProcessor extends AudioWorkletProcessor {
     const sidechain = inputs[1] || [];
     const output = outputs[0] || [];
     const hasVis = this.engine.processBlock(input, output, sidechain);
+
+    // Apply short fade-in ramp immediately following an STFT buffer reconfiguration
+    if (this.reconfigFadePos < this.reconfigFadeLen && output.length > 0) {
+      const len = output[0].length;
+      const fadeLen = this.reconfigFadeLen;
+      const invFadeLen = 1 / fadeLen;
+      let pos = this.reconfigFadePos;
+      for (let i = 0; i < len && pos < fadeLen; i++, pos++) {
+        const g = pos * invFadeLen;
+        for (let ch = 0; ch < output.length; ch++) {
+          output[ch][i] *= g;
+        }
+      }
+      this.reconfigFadePos = pos;
+    }
 
     if (hasVis) {
       const frame = this.engine.consumeVisualFrame();
