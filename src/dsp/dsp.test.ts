@@ -455,8 +455,8 @@ test('Worklet source code compiles cleanly as valid JS and presets serialize/val
   const sm = smoothCurve([0, -60, 0], -60, 6);
   assert.equal(sm[1], -30);
 
-  // Preset JSON round-trip for all 9 factory presets
-  assert.equal(FACTORY_PRESETS.length, 9);
+  // Preset JSON round-trip for all 12 factory presets
+  assert.equal(FACTORY_PRESETS.length, 12);
   for (const preset of FACTORY_PRESETS) {
     const json = serializePresetJson(preset.state);
     const restored = parseAndValidatePresetJson(json);
@@ -466,6 +466,7 @@ test('Worklet source code compiles cleanly as valid JS and presets serialize/val
     assert.equal(restored.modules.delay.curve.length, 64);
     assert.equal(restored.modules.pan.curvePan.length, 64);
     assert.ok(restored.modules.warp, 'Restored preset must contain warp module');
+    assert.ok(restored.modules.vocoder, 'Restored preset must contain vocoder module');
   }
 
   // Rejects malformed JSON
@@ -631,7 +632,7 @@ test('Gate & Decimator stays numerically stable and transforms frames with frame
   assert.ok(maxOut > 0.05 && maxOut < 1.0, `Unexpected Decimator output level: ${maxOut}`);
 });
 
-test('Backwards compatibility: v1 JSON preset with only 6 modules migrates cleanly to 10 modules', () => {
+test('Backwards compatibility: v1 JSON preset with only 6 modules migrates cleanly to 11 modules', () => {
   const legacyV1Preset = {
     version: 1,
     presetName: 'Legacy v1 Patch',
@@ -656,10 +657,10 @@ test('Backwards compatibility: v1 JSON preset with only 6 modules migrates clean
   assert.equal(migrated.presetName, 'Legacy v1 Patch');
   assert.equal(migrated.global.windowType, 'blackman');
   assert.equal(migrated.global.dryWet, 0.75);
-  assert.equal(migrated.chainOrder.length, 10);
-  // Original 6-module ordering preserved at front, 4 newer modules appended at end
+  assert.equal(migrated.chainOrder.length, 11);
+  // Original 6-module ordering preserved at front, 5 newer modules appended at end
   assert.deepEqual(migrated.chainOrder.slice(0, 6), ['pitch', 'filter', 'delay', 'blur', 'tracer', 'phase']);
-  assert.deepEqual(migrated.chainOrder.slice(6), ['quantizer', 'decimator', 'pan', 'warp']);
+  assert.deepEqual(migrated.chainOrder.slice(6), ['quantizer', 'decimator', 'pan', 'warp', 'vocoder']);
 
   // Existing v1 module params preserved
   assert.equal(migrated.modules.pitch.pitchSemitones, 5);
@@ -671,6 +672,7 @@ test('Backwards compatibility: v1 JSON preset with only 6 modules migrates clean
   assert.equal(migrated.modules.pan.bypass, true);
   assert.equal(migrated.modules.pan.curvePan.length, 64);
   assert.equal(migrated.modules.warp.bypass, true);
+  assert.equal(migrated.modules.vocoder.bypass, true);
 });
 
 test('Spectral Stretch & Warp neutrality: active with amount=0 preserves signal with zero NaN and zero frequency shift', () => {
@@ -878,7 +880,7 @@ test('Spectral Stretch & Warp Wave and Mirror (Log & Linear) with LFO stay finit
   }
 });
 
-test('Backwards compatibility: pre-warp v2 JSON preset (9 modules without warp) migrates cleanly to 10 modules', () => {
+test('Backwards compatibility: pre-warp v2 JSON preset (9 modules without warp) migrates cleanly to 11 modules', () => {
   const preWarpJson = {
     version: 2,
     presetName: 'Legacy v2 Without Warp',
@@ -904,8 +906,8 @@ test('Backwards compatibility: pre-warp v2 JSON preset (9 modules without warp) 
 
   const migrated = parseAndValidatePresetJson(JSON.stringify(preWarpJson));
   assert.equal(migrated.presetName, 'Legacy v2 Without Warp');
-  assert.equal(migrated.chainOrder.length, 10);
-  assert.equal(migrated.chainOrder[9], 'warp', 'Missing warp module must be appended to end of chainOrder');
+  assert.equal(migrated.chainOrder.length, 11);
+  assert.deepEqual(migrated.chainOrder.slice(9), ['warp', 'vocoder']);
   assert.deepEqual(migrated.chainOrder.slice(0, 9), preWarpJson.chainOrder);
 
   // Preserved existing settings
@@ -913,7 +915,7 @@ test('Backwards compatibility: pre-warp v2 JSON preset (9 modules without warp) 
   assert.equal(migrated.modules.quantizer.scale, 'dorian');
   assert.equal(migrated.modules.pan.mode, 'alternate');
 
-  // Newly added warp module safely defaulted in bypass
+  // Newly added modules safely defaulted in bypass
   assert.equal(migrated.modules.warp.bypass, true);
   assert.equal(migrated.modules.warp.mode, 'stretch');
   assert.equal(migrated.modules.warp.amount, 0);
@@ -921,4 +923,359 @@ test('Backwards compatibility: pre-warp v2 JSON preset (9 modules without warp) 
   assert.equal(migrated.modules.warp.lfoRate, 0);
   assert.equal(migrated.modules.warp.mix, 1);
   assert.equal(migrated.modules.warp.phaseMode, 'vocoder');
+  assert.equal(migrated.modules.vocoder.bypass, true);
+});
+
+test('Dual-Input processBlock backwards compatibility without sidechainChannels argument', () => {
+  const sr = 48000;
+  const N = 1024;
+  const engine = new SpectralProcessor(sr, { fftSize: N, overlap: 4, windowType: 'hann', dryWet: 1.0 });
+  for (const id of Object.keys(engine.params)) {
+    engine.setModuleParam(id, 'bypass', true);
+  }
+
+  let peakOut = 0;
+  for (let b = 0; b < 24; b++) {
+    const inBlock = new Float32Array(128);
+    for (let i = 0; i < 128; i++) {
+      inBlock[i] = 0.4 * Math.sin((2 * Math.PI * 440 * (b * 128 + i)) / sr);
+    }
+    const outL = new Float32Array(128);
+    const outR = new Float32Array(128);
+    // Call with only 2 arguments (omitting sidechainChannels)
+    engine.processBlock([inBlock], [outL, outR]);
+    for (let i = 0; i < 128; i++) {
+      assert.ok(Number.isFinite(outL[i]) && Number.isFinite(outR[i]), '2-arg processBlock produced NaN/Inf');
+      const a = Math.abs(outL[i]);
+      if (a > peakOut) peakOut = a;
+    }
+  }
+  const frame = engine.consumeVisualFrame();
+  assert.ok(peakOut > 0.35, `Expected clean pass-through output, got peakOut=${peakOut}`);
+  assert.equal(frame.peakSc, 0, 'Omitted sidechain should report peakSc === 0');
+});
+
+test('Vocoder Classic performs real modulation: silent modulator silences carrier; 1000 Hz modulator focuses energy near 1000 Hz', () => {
+  const sr = 48000;
+  const N = 1024;
+  const fft = new Radix2FFT(N);
+
+  // Helper: rich broadband harmonic sawtooth chord carrier
+  const makeCarrierSample = (t: number) => {
+    const freqs = [130.81, 196.0, 261.63];
+    let s = 0;
+    for (let f = 0; f < freqs.length; f++) {
+      const ph = ((t * freqs[f]) / sr) % 1;
+      s += (2 * ph - 1) * 0.22;
+    }
+    return s;
+  };
+
+  // Part A: Silent modulator (Main A) + Active carrier (Sidechain B) -> near-zero output
+  const engSilent = new SpectralProcessor(sr, { fftSize: N, overlap: 4, windowType: 'hann', dryWet: 1.0 });
+  for (const id of Object.keys(engSilent.params)) {
+    engSilent.setModuleParam(id, 'bypass', id !== 'vocoder');
+  }
+  engSilent.setModuleParam('vocoder', 'mode', 'classic');
+  engSilent.setModuleParam('vocoder', 'routing', 'mainMod');
+  engSilent.setModuleParam('vocoder', 'bands', 24);
+  engSilent.setModuleParam('vocoder', 'formantShift', 0);
+  engSilent.setModuleParam('vocoder', 'release', 0.035);
+  engSilent.setModuleParam('vocoder', 'sibilance', 0.4);
+  engSilent.setModuleParam('vocoder', 'mix', 1.0);
+
+  let silentEnergy = 0;
+  for (let b = 0; b < 32; b++) {
+    const modBlock = new Float32Array(128); // silence
+    const carBlock = new Float32Array(128);
+    for (let i = 0; i < 128; i++) {
+      carBlock[i] = makeCarrierSample(b * 128 + i);
+    }
+    const outL = new Float32Array(128);
+    const outR = new Float32Array(128);
+    engSilent.processBlock([modBlock], [outL, outR], [carBlock]);
+    if (b >= 16) {
+      for (let i = 0; i < 128; i++) {
+        assert.ok(Number.isFinite(outL[i]), 'Silent-modulator vocoder produced NaN');
+        silentEnergy += outL[i] * outL[i];
+      }
+    }
+  }
+  const silentRms = Math.sqrt(silentEnergy / (16 * 128));
+  assert.ok(silentRms < 1e-4, `Silent modulator must yield near-zero vocoder output, got rms=${silentRms}`);
+
+  // Part B: 1000 Hz sine modulator (Main A) + broadband sawtooth carrier (Sidechain B) -> energy focused near 1000 Hz
+  const engMod = new SpectralProcessor(sr, { fftSize: N, overlap: 4, windowType: 'hann', dryWet: 1.0 });
+  for (const id of Object.keys(engMod.params)) {
+    engMod.setModuleParam(id, 'bypass', id !== 'vocoder');
+  }
+  engMod.setModuleParam('vocoder', 'mode', 'classic');
+  engMod.setModuleParam('vocoder', 'routing', 'mainMod');
+  engMod.setModuleParam('vocoder', 'bands', 24);
+  engMod.setModuleParam('vocoder', 'formantShift', 0);
+  engMod.setModuleParam('vocoder', 'release', 0.035);
+  engMod.setModuleParam('vocoder', 'sibilance', 0.0);
+  engMod.setModuleParam('vocoder', 'mix', 1.0);
+
+  const totalBlocks = 40;
+  const totalSamples = totalBlocks * 128;
+  const outputAll = new Float32Array(totalSamples);
+  for (let b = 0; b < totalBlocks; b++) {
+    const modBlock = new Float32Array(128);
+    const carBlock = new Float32Array(128);
+    for (let i = 0; i < 128; i++) {
+      const t = b * 128 + i;
+      modBlock[i] = 0.55 * Math.sin((2 * Math.PI * 1000 * t) / sr);
+      carBlock[i] = makeCarrierSample(t);
+    }
+    const outL = new Float32Array(128);
+    const outR = new Float32Array(128);
+    engMod.processBlock([modBlock], [outL, outR], [carBlock]);
+    outputAll.set(outL, b * 128);
+  }
+
+  const tailStart = totalSamples - N;
+  const re = new Float32Array(N);
+  const im = new Float32Array(N);
+  let rmsSum = 0;
+  for (let n = 0; n < N; n++) {
+    const s = outputAll[tailStart + n];
+    assert.ok(Number.isFinite(s), 'Active vocoder produced NaN/Infinity');
+    rmsSum += s * s;
+    re[n] = s * (0.5 * (1 - Math.cos((2 * Math.PI * n) / N)));
+  }
+  const activeRms = Math.sqrt(rmsSum / N);
+  assert.ok(activeRms > 0.03, `Expected audible modulated vocoder output, got rms=${activeRms}`);
+
+  fft.forward(re, im);
+  let near1kEnergy = 0;
+  let totalBandEnergy = 0;
+  const binHz = sr / N;
+  for (let k = 1; k < N / 2; k++) {
+    const m2 = re[k] * re[k] + im[k] * im[k];
+    const hz = k * binHz;
+    totalBandEnergy += m2;
+    if (hz >= 750 && hz <= 1300) {
+      near1kEnergy += m2;
+    }
+  }
+  const concentration = near1kEnergy / (totalBandEnergy + 1e-12);
+  assert.ok(
+    concentration > 0.65,
+    `Expected vocoder output energy concentrated near 1000 Hz (>65%), got ${(concentration * 100).toFixed(1)}%`
+  );
+  const visFrame = engMod.consumeVisualFrame();
+  assert.ok(visFrame.peakSc > 0.2, `Expected non-zero peakSc telemetry, got ${visFrame.peakSc}`);
+});
+
+test('Vocoder Formant Shift (+6 / -6 st) shifts spectral centroid and Sibilance preserves HF noise energy', () => {
+  const sr = 48000;
+  const N = 1024;
+  const fft = new Radix2FFT(N);
+  const binHz = sr / N;
+
+  const runFormantCase = (formantShift: number) => {
+    const engine = new SpectralProcessor(sr, { fftSize: N, overlap: 4, windowType: 'hann', dryWet: 1.0 });
+    for (const id of Object.keys(engine.params)) {
+      engine.setModuleParam(id, 'bypass', id !== 'vocoder');
+    }
+    engine.setModuleParam('vocoder', 'mode', 'classic');
+    engine.setModuleParam('vocoder', 'routing', 'mainMod');
+    engine.setModuleParam('vocoder', 'bands', 24);
+    engine.setModuleParam('vocoder', 'formantShift', formantShift);
+    engine.setModuleParam('vocoder', 'release', 0.025);
+    engine.setModuleParam('vocoder', 'sibilance', 0.0);
+    engine.setModuleParam('vocoder', 'mix', 1.0);
+
+    const totalBlocks = 36;
+    const output = new Float32Array(totalBlocks * 128);
+    for (let b = 0; b < totalBlocks; b++) {
+      const modBlock = new Float32Array(128);
+      const carBlock = new Float32Array(128);
+      for (let i = 0; i < 128; i++) {
+        const t = b * 128 + i;
+        modBlock[i] = 0.55 * Math.sin((2 * Math.PI * 1000 * t) / sr);
+        // Broadband harmonic carrier (sawtooth at 110 Hz)
+        const ph = ((t * 110) / sr) % 1;
+        carBlock[i] = (2 * ph - 1) * 0.45;
+      }
+      const outL = new Float32Array(128);
+      const outR = new Float32Array(128);
+      engine.processBlock([modBlock], [outL, outR], [carBlock]);
+      output.set(outL, b * 128);
+    }
+
+    const tailStart = output.length - N;
+    const re = new Float32Array(N);
+    const im = new Float32Array(N);
+    for (let n = 0; n < N; n++) {
+      const s = output[tailStart + n];
+      assert.ok(Number.isFinite(s), `Non-finite output for formantShift=${formantShift}`);
+      re[n] = s * (0.5 * (1 - Math.cos((2 * Math.PI * n) / N)));
+    }
+    fft.forward(re, im);
+    let weightedHz = 0;
+    let magSum = 0;
+    for (let k = 1; k < N / 2; k++) {
+      const m = Math.hypot(re[k], im[k]);
+      weightedHz += k * binHz * m;
+      magSum += m;
+    }
+    return weightedHz / (magSum + 1e-12);
+  };
+
+  const centroidDown = runFormantCase(-6);
+  const centroidUp = runFormantCase(6);
+  assert.ok(
+    centroidUp > centroidDown * 1.4,
+    `Formant Shift +6 st (${centroidUp.toFixed(0)} Hz) should sit significantly above -6 st (${centroidDown.toFixed(0)} Hz)`
+  );
+
+  // Sibilance test: high-frequency sibilant modulator (> 5 kHz) with sibilance=0.8 preserves strong HF energy
+  const engSib = new SpectralProcessor(sr, { fftSize: N, overlap: 4, windowType: 'hann', dryWet: 1.0 });
+  for (const id of Object.keys(engSib.params)) {
+    engSib.setModuleParam(id, 'bypass', id !== 'vocoder');
+  }
+  engSib.setModuleParam('vocoder', 'mode', 'classic');
+  engSib.setModuleParam('vocoder', 'routing', 'mainMod');
+  engSib.setModuleParam('vocoder', 'bands', 24);
+  engSib.setModuleParam('vocoder', 'formantShift', 0);
+  engSib.setModuleParam('vocoder', 'release', 0.025);
+  engSib.setModuleParam('vocoder', 'sibilance', 0.8);
+  engSib.setModuleParam('vocoder', 'mix', 1.0);
+
+  let seed = 1337;
+  const nextRand = () => {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    return (seed / 0xffffffff) * 2 - 1;
+  };
+
+  let prevNoise = 0;
+  const sibBlocks = 36;
+  const sibOut = new Float32Array(sibBlocks * 128);
+  for (let b = 0; b < sibBlocks; b++) {
+    const modBlock = new Float32Array(128);
+    const carBlock = new Float32Array(128);
+    for (let i = 0; i < 128; i++) {
+      const t = b * 128 + i;
+      // High-pass differentiated noise (sibilant "sss" energy)
+      const white = nextRand();
+      modBlock[i] = (white - prevNoise) * 0.32;
+      prevNoise = white;
+      // Low-frequency tone carrier (little HF energy on its own -> sibilance injector must supply HF air)
+      carBlock[i] = 0.4 * Math.sin((2 * Math.PI * 220 * t) / sr);
+    }
+    const outL = new Float32Array(128);
+    const outR = new Float32Array(128);
+    engSib.processBlock([modBlock], [outL, outR], [carBlock]);
+    sibOut.set(outL, b * 128);
+  }
+
+  const tailStart = sibOut.length - N;
+  const re = new Float32Array(N);
+  const im = new Float32Array(N);
+  for (let n = 0; n < N; n++) {
+    const s = sibOut[tailStart + n];
+    assert.ok(Number.isFinite(s), 'Sibilance vocoder produced NaN/Infinity');
+    re[n] = s * (0.5 * (1 - Math.cos((2 * Math.PI * n) / N)));
+  }
+  fft.forward(re, im);
+  let hfEnergy = 0;
+  for (let k = Math.round(3200 / binHz); k < N / 2; k++) {
+    hfEnergy += re[k] * re[k] + im[k] * im[k];
+  }
+  assert.ok(hfEnergy > 1.0, `Expected preserved HF sibilance energy (> 3.2 kHz), got ${hfEnergy}`);
+});
+
+test('Vocoder Raw and Phase Swap modes stay numerically stable and pre-vocoder 10-module JSON migrates cleanly', () => {
+  const sr = 48000;
+  const N = 1024;
+  const cases = [
+    { mode: 'raw', routing: 'mainMod', mix: 1.0 },
+    { mode: 'raw', routing: 'sidechainMod', mix: 0.8 },
+    { mode: 'phaseSwap', routing: 'mainMod', mix: 1.0 },
+    { mode: 'phaseSwap', routing: 'sidechainMod', mix: 0.85 },
+  ];
+
+  for (const cfg of cases) {
+    const engine = new SpectralProcessor(sr, { fftSize: N, overlap: 4, windowType: 'hann', dryWet: 1.0 });
+    for (const id of Object.keys(engine.params)) {
+      engine.setModuleParam(id, 'bypass', id !== 'vocoder');
+    }
+    engine.setModuleParam('vocoder', 'mode', cfg.mode);
+    engine.setModuleParam('vocoder', 'routing', cfg.routing);
+    engine.setModuleParam('vocoder', 'mix', cfg.mix);
+
+    let energySum = 0;
+    let maxPeak = 0;
+    let count = 0;
+
+    for (let b = 0; b < 36; b++) {
+      const mainBlock = new Float32Array(128);
+      const scBlock = new Float32Array(128);
+      for (let i = 0; i < 128; i++) {
+        const t = b * 128 + i;
+        mainBlock[i] =
+          0.25 * Math.sin((2 * Math.PI * 330 * t) / sr) +
+          0.2 * Math.sin((2 * Math.PI * 990 * t) / sr);
+        const ph = ((t * 165) / sr) % 1;
+        scBlock[i] = (2 * ph - 1) * 0.35;
+      }
+      const outL = new Float32Array(128);
+      const outR = new Float32Array(128);
+      engine.processBlock([mainBlock], [outL, outR], [scBlock]);
+
+      for (let i = 0; i < 128; i++) {
+        assert.ok(
+          Number.isFinite(outL[i]) && Number.isFinite(outR[i]),
+          `Non-finite output in vocoder mode=${cfg.mode} routing=${cfg.routing}`
+        );
+        const a = Math.abs(outL[i]);
+        if (a > maxPeak) maxPeak = a;
+        if (b >= 16) {
+          energySum += outL[i] * outL[i];
+          count++;
+        }
+      }
+    }
+
+    const rms = Math.sqrt(energySum / count);
+    assert.ok(
+      rms > 0.02 && maxPeak <= 1.0,
+      `Vocoder mode=${cfg.mode} routing=${cfg.routing} stability failed: rms=${rms}, maxPeak=${maxPeak}`
+    );
+  }
+
+  // Pre-vocoder 10-module JSON backwards compatibility
+  const preVocoderJson = {
+    version: 2,
+    presetName: 'Legacy 10-Module With Warp',
+    global: { fftSize: 2048, overlap: 4, windowType: 'hann', dryWet: 1.0 },
+    chainOrder: ['filter', 'quantizer', 'blur', 'delay', 'pitch', 'tracer', 'decimator', 'phase', 'pan', 'warp'],
+    modules: {
+      filter: { bypass: true, curveDb: new Array(64).fill(0) },
+      quantizer: { bypass: true, root: 0, scale: 'minorPentatonic', depth: 0.85, sharpness: 0.65 },
+      blur: { bypass: true, attack: 0.05, release: 0.45, freeze: false, phaseMode: 'random' },
+      delay: { bypass: true, curve: new Array(64).fill(0.25), feedback: 0.45, spread: 0, mix: 0.65 },
+      pitch: { bypass: true, pitchSemitones: 0, freqShiftHz: 0, phaseLock: true },
+      tracer: { bypass: true, topN: 24, invert: false, contrast: 0 },
+      decimator: { bypass: true, gateThresh: 0, gateSmooth: 0.5, binGroup: 1, frameHold: 1 },
+      phase: { bypass: true, jitter: 0, crush: 0, zeroPhase: false },
+      pan: { bypass: true, mode: 'curve', width: 0.85, rate: 0.25, curvePan: new Array(64).fill(0) },
+      warp: { bypass: false, mode: 'stretch', amount: 0.5, pivotHz: 440, lfoRate: 0.1, mix: 1.0, phaseMode: 'vocoder' },
+    },
+  };
+
+  const migrated = parseAndValidatePresetJson(JSON.stringify(preVocoderJson));
+  assert.equal(migrated.chainOrder.length, 11);
+  assert.equal(migrated.chainOrder[10], 'vocoder', 'Missing vocoder module must be appended at end');
+  assert.equal(migrated.modules.warp.bypass, false);
+  assert.equal(migrated.modules.vocoder.bypass, true);
+  assert.equal(migrated.modules.vocoder.mode, 'classic');
+  assert.equal(migrated.modules.vocoder.routing, 'mainMod');
+  assert.equal(migrated.modules.vocoder.bands, 24);
+  assert.equal(migrated.modules.vocoder.formantShift, 0);
+  assert.equal(migrated.modules.vocoder.release, 0.035);
+  assert.equal(migrated.modules.vocoder.sibilance, 0.4);
+  assert.equal(migrated.modules.vocoder.mix, 1.0);
 });

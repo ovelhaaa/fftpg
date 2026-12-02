@@ -25,6 +25,7 @@ export function createDspBundle() {
     'phase',
     'pan',
     'warp',
+    'vocoder',
   ];
 
   const QUANTIZER_SCALES = {
@@ -269,7 +270,7 @@ export function createDspBundle() {
   }
 
   /**
-   * Core STFT + 10-Module Reorderable Spectral Processor.
+   * Core STFT + 11-Module Reorderable Spectral Processor (with Dual-Input Sidechain).
    * Zero heap allocations inside processBlock() / processStftFrame().
    */
   class SpectralProcessor {
@@ -283,7 +284,7 @@ export function createDspBundle() {
       this.windowType = initialConfig.windowType || 'hann';
       this.dryWet = initialConfig.dryWet !== undefined ? initialConfig.dryWet : 1.0;
 
-      // Module execution order (10 modules)
+      // Module execution order (11 modules)
       this.chainOrder = initialConfig.chainOrder
         ? initialConfig.chainOrder.slice()
         : VALID_MODULE_IDS.slice();
@@ -356,6 +357,16 @@ export function createDspBundle() {
           mix: 1.0, // 0.0 .. 1.0
           phaseMode: 'vocoder', // 'vocoder' | 'raw'
         },
+        vocoder: {
+          bypass: true,
+          mode: 'classic', // 'classic' | 'raw' | 'phaseSwap'
+          routing: 'mainMod', // 'mainMod' | 'sidechainMod'
+          bands: 24, // 8 | 16 | 24 | 32 | 48
+          formantShift: 0.0, // -12.0 .. +12.0 st
+          release: 0.035, // 0.005 .. 0.5 s
+          sibilance: 0.40, // 0.0 .. 1.0
+          mix: 1.0, // 0.0 .. 1.0
+        },
       };
 
       // Default delay curve = 0.25 (500ms)
@@ -375,6 +386,7 @@ export function createDspBundle() {
       this.visPending = false;
       this.peakIn = 0;
       this.peakOut = 0;
+      this.peakSc = 0;
 
       this.configure(this.fftSize, this.overlap, this.windowType);
     }
@@ -518,6 +530,37 @@ export function createDspBundle() {
       this.warpInMagCopy = new Float32Array(this.numBins);
       this.warpInPhaseCopy = new Float32Array(this.numBins);
 
+      // Dual-Input Sidechain B mono analysis buffers (zero alloc per frame)
+      this.scInputRing = new Float32Array(this.ringSize);
+      this.scFftRe = new Float32Array(validFft);
+      this.scFftIm = new Float32Array(validFft);
+      this.scMag = new Float32Array(this.numBins);
+      this.scPhase = new Float32Array(this.numBins);
+
+      // Vocoder & Cross-Synthesis pre-allocated buffers (zero alloc per frame)
+      this.vocBandRaw = new Float32Array(64);
+      this.vocBandEnv = new Float32Array(64);
+      this.vocBandBinCount = new Int32Array(64);
+      this.vocBinToBand = new Int32Array(this.numBins);
+      this.vocBinPos = new Float32Array(this.numBins);
+      this.vocCarrierTilt = new Float32Array(this.numBins);
+      this.vocOutMag = new Float32Array(this.numBins);
+      this.vocOutPhase = new Float32Array(this.numBins);
+      this.vocInMagCopy = new Float32Array(this.numBins);
+      this.vocInPhaseCopy = new Float32Array(this.numBins);
+      this.vocSibGain = 0;
+
+      // Soft +3 dB/octave carrier pre-emphasis table anchored at 300 Hz
+      const binHz = this.sampleRate / validFft;
+      this.vocCarrierTilt[0] = 0.7;
+      for (let k = 1; k < this.numBins; k++) {
+        const freq = k * binHz;
+        const tilt = Math.pow(Math.max(80, freq) / 300, 0.5);
+        this.vocCarrierTilt[k] = clamp(tilt, 0.55, 4.0);
+      }
+      this.vocHfStartBin = clamp(Math.round(3200 / binHz), 1, this.numBins - 2);
+      this.vocSibStartBin = clamp(Math.round(3000 / binHz), 1, this.numBins - 2);
+
       // Tracer Top-N scratch buffers (min-heap up to 128)
       this.heapMag = new Float32Array(130);
       this.heapIdx = new Int32Array(130);
@@ -531,6 +574,8 @@ export function createDspBundle() {
       this.visAccumCount = 0;
 
       this.updateBlurCoeffs();
+      this.updateVocoderBandMap();
+      this.updateVocoderCoeffs();
     }
 
     updateFilterGains() {
@@ -641,6 +686,47 @@ export function createDspBundle() {
       this.blurReleaseCoeff = rel <= 0.0005 ? 0.0 : Math.exp(-hopSec / rel);
     }
 
+    updateVocoderBandMap() {
+      const validBands = [8, 16, 24, 32, 48];
+      const rawBands = Math.round(Number(this.params.vocoder.bands) || 24);
+      const bands = validBands.includes(rawBands) ? rawBands : 24;
+      this.vocActiveBands = bands;
+
+      const counts = this.vocBandBinCount;
+      const binToBand = this.vocBinToBand;
+      const binPos = this.vocBinPos;
+      counts.fill(0);
+
+      const numBins = this.numBins;
+      const binHz = this.sampleRate / this.fftSize;
+      const logMin = Math.log2(80);
+      const logMax = Math.log2(14000);
+      const logSpan = logMax - logMin;
+      const maxBand = bands - 1;
+      const maxBin = numBins - 2;
+
+      binToBand[0] = 0;
+      binPos[0] = 0;
+
+      for (let k = 1; k < numBins; k++) {
+        const freq = clamp(k * binHz, 80, 14000);
+        const norm = (Math.log2(freq) - logMin) / logSpan;
+        const pos = clamp(norm * maxBand, 0, maxBand);
+        const b = clamp(Math.round(pos), 0, maxBand);
+        binPos[k] = pos;
+        binToBand[k] = b;
+        if (k <= maxBin) {
+          counts[b]++;
+        }
+      }
+    }
+
+    updateVocoderCoeffs() {
+      const hopSec = this.hopSize / this.sampleRate;
+      const rel = clamp(Number(this.params.vocoder.release) || 0.035, 0.005, 0.5);
+      this.vocReleaseCoeff = Math.exp(-hopSec / rel);
+    }
+
     setChainOrder(order) {
       if (!Array.isArray(order)) return;
       const filtered = order.filter((id) => VALID_MODULE_IDS.includes(id));
@@ -692,6 +778,10 @@ export function createDspBundle() {
         this.updateQuantizerGains();
       } else if (moduleId === 'pan' && (key === 'mode' || key === 'width')) {
         this.updatePanAngles();
+      } else if (moduleId === 'vocoder' && key === 'bands') {
+        this.updateVocoderBandMap();
+      } else if (moduleId === 'vocoder' && key === 'release') {
+        this.updateVocoderCoeffs();
       }
     }
 
@@ -726,7 +816,7 @@ export function createDspBundle() {
       }
     }
 
-    // --- 10 Spectral Modules (all zero-allocation in-place) ---
+    // --- 11 Spectral Modules (all zero-allocation in-place) ---
 
     applyFilter(mag, numBins) {
       const gains = this.binFilterGain;
@@ -1435,6 +1525,207 @@ export function createDspBundle() {
       }
     }
 
+    applyVocoder(mag, phase, numBins, chIndex = 0) {
+      const p = this.params.vocoder;
+      const mode = p.mode === 'raw' || p.mode === 'phaseSwap' ? p.mode : 'classic';
+      const routing = p.routing === 'sidechainMod' ? 'sidechainMod' : 'mainMod';
+      const bands = this.vocActiveBands || 24;
+      const formantShift = clamp(Number(p.formantShift) || 0, -12.0, 12.0);
+      const sibilance = clamp(Number(p.sibilance) || 0, 0.0, 1.0);
+      const rawMix = Number(p.mix);
+      const mix = Number.isFinite(rawMix) ? clamp(rawMix, 0.0, 1.0) : 1.0;
+
+      if (mix < 0.001) return;
+
+      const origMag = this.vocInMagCopy;
+      const origPhase = this.vocInPhaseCopy;
+      for (let k = 0; k < numBins; k++) {
+        origMag[k] = mag[k];
+        origPhase[k] = phase[k];
+      }
+
+      const modMag = routing === 'mainMod' ? origMag : this.scMag;
+      const modPhase = routing === 'mainMod' ? origPhase : this.scPhase;
+      const carMag = routing === 'mainMod' ? this.scMag : origMag;
+      const carPhase = routing === 'mainMod' ? this.scPhase : origPhase;
+
+      const normScale = 1.0 / (this.fftSize * this.coherentGain * 0.5);
+      const magCap = this.fftSize * 1.5;
+      const maxBin = numBins - 2;
+      const outMag = this.vocOutMag;
+      const outPhase = this.vocOutPhase;
+
+      outMag[0] = 0;
+      outPhase[0] = 0;
+      outMag[numBins - 1] = 0;
+      outPhase[numBins - 1] = 0;
+
+      if (mode === 'classic') {
+        const bandRaw = this.vocBandRaw;
+        const bandEnv = this.vocBandEnv;
+        const bandCounts = this.vocBandBinCount;
+        const binToBand = this.vocBinToBand;
+        const binPos = this.vocBinPos;
+        const tilt = this.vocCarrierTilt;
+        const hfStart = this.vocHfStartBin;
+        const sibStart = this.vocSibStartBin;
+
+        // Extract modulator band envelopes & sibilance only on channel 0 to preserve envelope timing in stereo
+        if (chIndex === 0) {
+          for (let b = 0; b < bands; b++) {
+            bandRaw[b] = 0;
+          }
+
+          let totalEnergy = 0;
+          let hfEnergy = 0;
+
+          for (let k = 1; k <= maxBin; k++) {
+            const mNorm = modMag[k] * normScale;
+            const e = mNorm * mNorm;
+            totalEnergy += e;
+            if (k >= hfStart) hfEnergy += e;
+            bandRaw[binToBand[k]] += e;
+          }
+
+          // RMS energy per populated band
+          for (let b = 0; b < bands; b++) {
+            const cnt = bandCounts[b];
+            if (cnt > 0) {
+              bandRaw[b] = Math.sqrt(bandRaw[b] / cnt);
+            }
+          }
+
+          // Fill any sparse/empty low-frequency bands via nearest populated neighbor
+          let lastVal = 0;
+          for (let b = 0; b < bands; b++) {
+            if (bandCounts[b] > 0) {
+              lastVal = bandRaw[b];
+            } else {
+              bandRaw[b] = lastVal;
+            }
+          }
+          let nextVal = lastVal;
+          for (let b = bands - 1; b >= 0; b--) {
+            if (bandCounts[b] > 0) {
+              nextVal = bandRaw[b];
+            } else if (bandRaw[b] === 0) {
+              bandRaw[b] = nextVal;
+            }
+          }
+
+          // Fast fixed attack (0.25) and configurable release envelope follower
+          const atk = 0.25;
+          const oneMinusAtk = 1.0 - atk;
+          const rel = this.vocReleaseCoeff;
+          const oneMinusRel = 1.0 - rel;
+
+          for (let b = 0; b < bands; b++) {
+            const raw = bandRaw[b];
+            const prev = bandEnv[b];
+            bandEnv[b] = raw > prev
+              ? atk * prev + oneMinusAtk * raw
+              : rel * prev + oneMinusRel * raw;
+          }
+
+          // Sibilance detector (unvoiced consonant high-frequency ratio > 0.32)
+          const hfRatio = totalEnergy > 1e-12 ? hfEnergy / totalEnergy : 0;
+          this.vocSibGain =
+            sibilance > 0.001 && hfRatio > 0.32
+              ? clamp((hfRatio - 0.32) * 2.5, 0, 1) * sibilance
+              : 0;
+        }
+
+        const sibGain = this.vocSibGain;
+        const maxBand = bands - 1;
+        // 80 Hz .. 14 kHz spans log2(14000/80) ≈ 7.451 octaves ≈ 89.4 semitones
+        const bandShift = (formantShift / 89.4) * maxBand;
+
+        for (let k = 1; k <= maxBin; k++) {
+          const srcBand = clamp(binPos[k] - bandShift, 0, maxBand);
+          const loB = Math.floor(srcBand);
+          const hiB = loB + 1 < bands ? loB + 1 : maxBand;
+          const frac = srcBand - loB;
+          const envGain = bandEnv[loB] * (1.0 - frac) + bandEnv[hiB] * frac;
+
+          const cMag = carMag[k] * tilt[k] * envGain * 2.4;
+          const cPhase = carPhase[k];
+          let resM = cMag;
+          let resP = cPhase;
+
+          if (k >= sibStart && sibGain > 0.001) {
+            const sibMag = modMag[k] * sibGain * 0.9;
+            if (sibMag > 1e-9) {
+              const sibPhase = (this.nextRandom() * 2 - 1) * Math.PI;
+              const sumRe = cMag * Math.cos(cPhase) + sibMag * Math.cos(sibPhase);
+              const sumIm = cMag * Math.sin(cPhase) + sibMag * Math.sin(sibPhase);
+              resM = Math.hypot(sumRe, sumIm);
+              resP = resM > 1e-12 ? Math.atan2(sumIm, sumRe) : cPhase;
+            }
+          }
+
+          if (resM > magCap) {
+            resM = magCap * Math.tanh(resM / magCap);
+          }
+
+          outMag[k] = Number.isFinite(resM) ? resM : 0;
+          outPhase[k] = Number.isFinite(resP) ? resP : 0;
+        }
+      } else if (mode === 'raw') {
+        // Cross-Synthesis bin-by-bin multiplication
+        for (let k = 1; k <= maxBin; k++) {
+          let m = carMag[k] * (modMag[k] * normScale) * 4.0;
+          if (m > magCap) {
+            m = magCap * Math.tanh(m / magCap);
+          }
+          outMag[k] = Number.isFinite(m) ? m : 0;
+          outPhase[k] = Number.isFinite(carPhase[k]) ? carPhase[k] : 0;
+        }
+      } else {
+        // 'phaseSwap': Carrier magnitude x Modulator phase with gentle silence gate
+        for (let k = 1; k <= maxBin; k++) {
+          const modNorm = modMag[k] * normScale;
+          const gate = modNorm >= 1e-4 ? 1.0 : modNorm * 10000.0;
+          let m = carMag[k] * gate;
+          if (m > magCap) {
+            m = magCap * Math.tanh(m / magCap);
+          }
+          outMag[k] = Number.isFinite(m) ? m : 0;
+          outPhase[k] = Number.isFinite(modPhase[k]) ? modPhase[k] : 0;
+        }
+      }
+
+      // Complex Dry/Wet Blend with original main track spectrum
+      if (mix >= 0.999) {
+        mag[0] = 0;
+        phase[0] = 0;
+        mag[numBins - 1] = 0;
+        phase[numBins - 1] = 0;
+        for (let k = 1; k <= maxBin; k++) {
+          mag[k] = outMag[k];
+          phase[k] = outPhase[k];
+        }
+      } else {
+        const dryGain = 1.0 - mix;
+        for (let k = 0; k < numBins; k++) {
+          const dM = origMag[k];
+          const dP = origPhase[k];
+          const wM = outMag[k];
+          const wP = outPhase[k];
+          const reOut = dryGain * dM * Math.cos(dP) + mix * wM * Math.cos(wP);
+          const imOut = dryGain * dM * Math.sin(dP) + mix * wM * Math.sin(wP);
+          const resM = Math.hypot(reOut, imOut);
+          mag[k] = Number.isFinite(resM) ? resM : 0;
+          phase[k] = resM > 1e-12 && Number.isFinite(reOut) && Number.isFinite(imOut)
+            ? Math.atan2(imOut, reOut)
+            : 0;
+        }
+        if (!Number.isFinite(mag[0])) mag[0] = 0;
+        if (!Number.isFinite(phase[0])) phase[0] = 0;
+        if (!Number.isFinite(mag[numBins - 1])) mag[numBins - 1] = 0;
+        if (!Number.isFinite(phase[numBins - 1])) phase[numBins - 1] = 0;
+      }
+    }
+
     /**
      * Runs one complete STFT frame for a single channel:
      * Input Ring -> Analysis Window -> FFT -> Polar -> [Modular Chain] -> Cartesian -> IFFT -> Synthesis Window -> Overlap-Add
@@ -1472,6 +1763,27 @@ export function createDspBundle() {
         phase[k] = Math.atan2(i, r);
       }
 
+      // 3b. On-demand mono Sidechain B forward FFT (only on channel 0 when Vocoder is active)
+      if (chIndex === 0 && !this.params.vocoder.bypass) {
+        const scRing = this.scInputRing;
+        const scRe = this.scFftRe;
+        const scIm = this.scFftIm;
+        const scMag = this.scMag;
+        const scPhase = this.scPhase;
+
+        for (let n = 0; n < N; n++) {
+          scRe[n] = scRing[(frameStart + n) & mask] * winA[n];
+          scIm[n] = 0;
+        }
+        this.fft.forward(scRe, scIm);
+        for (let k = 0; k < numBins; k++) {
+          const sr = scRe[k];
+          const si = scIm[k];
+          scMag[k] = Math.hypot(sr, si);
+          scPhase[k] = Math.atan2(si, sr);
+        }
+      }
+
       // Capture Pre-FX spectrum for visualizer
       if (recordVis) {
         const preAccum = this.visPreAccum;
@@ -1480,7 +1792,7 @@ export function createDspBundle() {
         }
       }
 
-      // 4. Reorderable 10-Module Spectral Chain
+      // 4. Reorderable 11-Module Spectral Chain
       const order = this.chainOrder;
       for (let i = 0; i < order.length; i++) {
         const id = order[i];
@@ -1542,6 +1854,8 @@ export function createDspBundle() {
           this.applyPhaseMangler(phase, numBins);
         } else if (id === 'pan') {
           this.applySpectralPan(mag, numBins, chState, chIndex);
+        } else if (id === 'vocoder') {
+          this.applyVocoder(mag, phase, numBins, chIndex);
         }
       }
 
@@ -1583,13 +1897,22 @@ export function createDspBundle() {
 
     /**
      * Processes one Web Audio render quantum (typically 128 samples) with zero allocations.
+     * Supports optional 3rd argument sidechainChannels (bus 1) for Vocoder & Cross-Synthesis.
      * Forces stereo STFT when Spectral Pan is active even on mono inputs.
+     * @param {ArrayLike<Float32Array>} inputChannels
+     * @param {ArrayLike<Float32Array>} outputChannels
+     * @param {ArrayLike<Float32Array> | null} [sidechainChannels]
      */
-    processBlock(inputChannels, outputChannels) {
+    processBlock(inputChannels, outputChannels, sidechainChannels = null) {
       if (!outputChannels || outputChannels.length === 0) return false;
       const blockSize = outputChannels[0].length;
       const inCount = inputChannels ? inputChannels.length : 0;
       const outCount = outputChannels.length;
+
+      const scCount = sidechainChannels ? sidechainChannels.length : 0;
+      const scBufL = scCount > 0 ? sidechainChannels[0] : null;
+      const scBufR = scCount > 1 ? sidechainChannels[1] : null;
+      const scInputRing = this.scInputRing;
 
       const panActive = !this.params.pan.bypass;
       // Force dual-channel STFT when output is stereo and either input is stereo OR Spectral Pan is active
@@ -1603,6 +1926,7 @@ export function createDspBundle() {
 
       let localPeakIn = 0;
       let localPeakOut = 0;
+      let localPeakSc = 0;
 
       for (let ch = 0; ch < activeCh; ch++) {
         const chState = this.channels[ch];
@@ -1613,6 +1937,7 @@ export function createDspBundle() {
         const outputRing = chState.outputRing;
         const dryDelayRing = chState.dryDelayRing;
         const recordVis = ch === 0 || panActive;
+        const feedSidechain = ch === 0;
 
         let writePos = chState.writePos;
         let hopCounter = chState.hopCounter;
@@ -1621,6 +1946,16 @@ export function createDspBundle() {
           const x = inBuf ? inBuf[i] : 0;
           const absX = x < 0 ? -x : x;
           if (absX > localPeakIn) localPeakIn = absX;
+
+          if (feedSidechain) {
+            let sc = 0;
+            if (scBufL) {
+              sc = scBufR ? (scBufL[i] + scBufR[i]) * 0.5 : scBufL[i];
+              const absSc = sc < 0 ? -sc : sc;
+              if (absSc > localPeakSc) localPeakSc = absSc;
+            }
+            scInputRing[writePos] = sc;
+          }
 
           inputRing[writePos] = x;
           dryDelayRing[writePos] = x;
@@ -1660,6 +1995,7 @@ export function createDspBundle() {
 
       if (localPeakIn > this.peakIn) this.peakIn = localPeakIn;
       if (localPeakOut > this.peakOut) this.peakOut = localPeakOut;
+      if (localPeakSc > this.peakSc) this.peakSc = localPeakSc;
 
       this.visSampleCounter += blockSize;
       if (this.visSampleCounter >= this.visIntervalSamples) {
@@ -1688,8 +2024,10 @@ export function createDspBundle() {
       this.visPending = false;
       const peakIn = this.peakIn;
       const peakOut = this.peakOut;
+      const peakSc = this.peakSc;
       this.peakIn = 0;
       this.peakOut = 0;
+      this.peakSc = 0;
       return {
         pre: this.visPre,
         post: this.visPost,
@@ -1697,6 +2035,7 @@ export function createDspBundle() {
         sampleRate: this.sampleRate,
         peakIn,
         peakOut,
+        peakSc,
       };
     }
   }

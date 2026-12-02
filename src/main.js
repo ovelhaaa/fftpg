@@ -48,6 +48,13 @@ class SpectralLabApp {
     this.statusTimer = null;
     this.recTimerInterval = null;
 
+    // Vocoder Synth keyboard state
+    this.vocOctave = 3; // C3 = MIDI 48 (range C1..C5)
+    this.pcKeyboardEnabled = true;
+    this.activePcKeys = new Map(); // KeyboardEvent.code -> midiNote
+    this.activePointerNotes = new Map(); // pointerId -> midiNote
+    this.lastActiveVocNotes = [];
+
     this.dom = {
       audioToggleBtn: document.getElementById('btn-audio-toggle'),
       audioStateLabel: document.getElementById('audio-state-label'),
@@ -83,6 +90,37 @@ class SpectralLabApp {
       meterOutFill: document.getElementById('meter-out-fill'),
       meterInDb: document.getElementById('meter-in-db'),
       meterOutDb: document.getElementById('meter-out-db'),
+
+      // Sidechain / Carrier (Channel B)
+      scStateLabel: document.getElementById('sc-state-label'),
+      scTabs: Array.from(document.querySelectorAll('[data-sc-source]')),
+      scPanes: {
+        synth: document.getElementById('sc-panel-synth'),
+        file: document.getElementById('sc-panel-file'),
+        noise: document.getElementById('sc-panel-noise'),
+      },
+      vocWaveBtns: Array.from(document.querySelectorAll('[data-voc-wave]')),
+      vocChordBtns: Array.from(document.querySelectorAll('[data-voc-chord]')),
+      vocOffBtn: document.getElementById('btn-voc-off'),
+      vocHoldBtn: document.getElementById('btn-voc-hold'),
+      vocKeyboard: document.getElementById('voc-keyboard'),
+      vocKeys: Array.from(document.querySelectorAll('#voc-keyboard [data-key-offset]')),
+      vocOctDownBtn: document.getElementById('btn-voc-oct-down'),
+      vocOctUpBtn: document.getElementById('btn-voc-oct-up'),
+      vocOctaveLabel: document.getElementById('voc-octave-label'),
+      vocPcKeysBtn: document.getElementById('btn-voc-pc-keys'),
+      midiStatusLabel: document.getElementById('midi-status-label'),
+      midiConnectBtn: document.getElementById('btn-midi-connect'),
+      scFileInput: document.getElementById('input-sc-file'),
+      scFileInfo: document.getElementById('sc-file-info'),
+      scFilePlayBtn: document.getElementById('btn-sc-file-play'),
+      scFileLoopBtn: document.getElementById('btn-sc-file-loop'),
+      scFileTime: document.getElementById('sc-file-time'),
+      scFileProgressFill: document.getElementById('sc-file-progress-fill'),
+      scGainSlider: document.getElementById('ctrl-sc-gain'),
+      scGainVal: document.getElementById('val-sc-gain'),
+      meterScFill: document.getElementById('meter-sc-fill'),
+      meterScDb: document.getElementById('meter-sc-db'),
 
       // Global STFT controls
       fftSizeBtns: Array.from(document.querySelectorAll('[data-fft-size]')),
@@ -144,6 +182,16 @@ class SpectralLabApp {
         this.syncRecordingUi(false);
         this.showBanner(errMsg, true);
       },
+      onVocoderNotesChange: (activeMidiNotes) => {
+        this.lastActiveVocNotes = activeMidiNotes;
+        this.updateVocoderKeyboardHighlights(activeMidiNotes);
+      },
+      onMidiStatus: (status) => {
+        this.updateMidiStatusUi(status);
+      },
+      onSidechainFileEnded: () => {
+        if (this.dom.scFilePlayBtn) this.dom.scFilePlayBtn.textContent = 'Play';
+      },
     });
 
     this.canvas = new SpectrumCanvas(this.dom.canvas, {
@@ -196,7 +244,7 @@ class SpectralLabApp {
         this.state.modules[moduleId][key] = value;
         this.engine.setModuleParam(moduleId, key, value);
         this.canvas.syncCurves(this.state);
-        // Surgically sync discrete toggles / bypasses / warp amount without destroying DOM focus
+        // Surgically sync discrete toggles / bypasses / warp amount / vocoder routing & bands without destroying DOM focus
         if (
           key === 'bypass' ||
           key === 'freeze' ||
@@ -205,6 +253,8 @@ class SpectralLabApp {
           key === 'invert' ||
           key === 'zeroPhase' ||
           key === 'mode' ||
+          key === 'routing' ||
+          key === 'bands' ||
           (moduleId === 'warp' && key === 'amount')
         ) {
           this.rackUI.syncState(this.state, this.canvasEditMode === 'view' ? null : this.canvasEditMode);
@@ -396,6 +446,314 @@ class SpectralLabApp {
     this.dom.exportJsonBtn.addEventListener('click', () => this.exportJson());
     this.dom.importJsonBtn.addEventListener('click', () => this.dom.importJsonInput.click());
     this.dom.importJsonInput.addEventListener('change', (e) => this.handleImportJson(e));
+
+    this.bindSidechainControls();
+  }
+
+  bindSidechainControls() {
+    // Sidechain B source tabs
+    this.dom.scTabs.forEach((tab) => {
+      tab.addEventListener('click', () => {
+        const src = tab.dataset.scSource;
+        this.selectSidechainTab(src);
+        this.engine.setSidechainSourceType(src);
+      });
+    });
+
+    // Vocoder Synth waveform buttons
+    this.dom.vocWaveBtns.forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const wave = btn.dataset.vocWave;
+        this.dom.vocWaveBtns.forEach((b) => {
+          const active = b.dataset.vocWave === wave;
+          b.classList.toggle('is-selected', active);
+          b.setAttribute('aria-pressed', String(active));
+        });
+        this.engine.setVocoderWave(wave);
+      });
+    });
+
+    // Quick chords
+    const QUICK_CHORDS = {
+      cm9: [48, 51, 55, 58, 62],
+      abmaj7: [44, 48, 51, 55, 60],
+      fm9: [41, 48, 51, 55, 56],
+      g7: [43, 47, 50, 53, 55],
+    };
+
+    this.dom.vocChordBtns.forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const chordId = btn.dataset.vocChord;
+        const notes = QUICK_CHORDS[chordId];
+        if (!notes) return;
+        if (!this.engine.isRunning) {
+          await this.toggleAudio();
+          if (!this.engine.isRunning) return;
+        }
+        if (this.engine.sidechainSourceType !== 'synth') {
+          this.selectSidechainTab('synth');
+          this.engine.setSidechainSourceType('synth');
+        }
+        this.engine.playVocoderChord(notes);
+      });
+    });
+
+    this.dom.vocOffBtn.addEventListener('click', () => {
+      this.activePcKeys.clear();
+      this.activePointerNotes.clear();
+      this.engine.vocoderAllNotesOff();
+    });
+
+    this.dom.vocHoldBtn.addEventListener('click', () => {
+      const next = !this.engine.vocoderHold;
+      this.engine.setVocoderHold(next);
+      this.dom.vocHoldBtn.classList.toggle('is-accent-active', next);
+      this.dom.vocHoldBtn.setAttribute('aria-pressed', String(next));
+    });
+
+    // Clickable 1-octave mini-keyboard (pointer events without stuck notes)
+    const releasePointerNote = (pointerId) => {
+      if (!this.activePointerNotes.has(pointerId)) return;
+      const midi = this.activePointerNotes.get(pointerId);
+      this.activePointerNotes.delete(pointerId);
+      this.engine.vocoderNoteOff(midi);
+    };
+
+    this.dom.vocKeys.forEach((keyEl) => {
+      keyEl.addEventListener('pointerdown', async (e) => {
+        e.preventDefault();
+        const offset = Number(keyEl.dataset.keyOffset);
+        const midi = (this.vocOctave + 1) * 12 + offset;
+        if (!this.engine.isRunning) {
+          await this.toggleAudio();
+          if (!this.engine.isRunning) return;
+        }
+        if (this.engine.sidechainSourceType !== 'synth') {
+          this.selectSidechainTab('synth');
+          this.engine.setSidechainSourceType('synth');
+        }
+        try {
+          keyEl.setPointerCapture(e.pointerId);
+        } catch {
+          // ignore if capture unavailable
+        }
+        this.activePointerNotes.set(e.pointerId, midi);
+        this.engine.vocoderNoteOn(midi, 0.85);
+      });
+
+      keyEl.addEventListener('pointerup', (e) => releasePointerNote(e.pointerId));
+      keyEl.addEventListener('pointercancel', (e) => releasePointerNote(e.pointerId));
+      keyEl.addEventListener('lostpointercapture', (e) => releasePointerNote(e.pointerId));
+    });
+
+    // Octave controls (C1 .. C5, default C3)
+    const updateOctave = (delta) => {
+      const next = Math.max(1, Math.min(5, this.vocOctave + delta));
+      if (next === this.vocOctave) return;
+      this.vocOctave = next;
+      this.dom.vocOctaveLabel.textContent = `C${this.vocOctave}`;
+      this.updateVocoderKeyboardHighlights(this.lastActiveVocNotes);
+    };
+    this.dom.vocOctDownBtn.addEventListener('click', () => updateOctave(-1));
+    this.dom.vocOctUpBtn.addEventListener('click', () => updateOctave(1));
+
+    // PC Keyboard toggle
+    this.dom.vocPcKeysBtn.addEventListener('click', () => {
+      this.pcKeyboardEnabled = !this.pcKeyboardEnabled;
+      this.dom.vocPcKeysBtn.classList.toggle('is-accent-active', this.pcKeyboardEnabled);
+      this.dom.vocPcKeysBtn.setAttribute('aria-pressed', String(this.pcKeyboardEnabled));
+      if (!this.pcKeyboardEnabled && this.activePcKeys.size > 0) {
+        for (const midi of this.activePcKeys.values()) {
+          this.engine.vocoderNoteOff(midi);
+        }
+        this.activePcKeys.clear();
+      }
+    });
+
+    // PC QWERTY Keyboard mapping (A W S E D F T G Y H U J K)
+    const QWERTY_OFFSET_MAP = {
+      KeyA: 0,
+      KeyW: 1,
+      KeyS: 2,
+      KeyE: 3,
+      KeyD: 4,
+      KeyF: 5,
+      KeyT: 6,
+      KeyG: 7,
+      KeyY: 8,
+      KeyH: 9,
+      KeyU: 10,
+      KeyJ: 11,
+      KeyK: 12,
+    };
+
+    const isEditableTarget = (target) => {
+      if (!target) return false;
+      const tag = target.tagName;
+      return tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA' || target.isContentEditable;
+    };
+
+    window.addEventListener('keydown', (e) => {
+      if (!this.pcKeyboardEnabled || e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
+      if (this.engine.sidechainSourceType !== 'synth' || !this.engine.isRunning) return;
+      if (isEditableTarget(e.target)) return;
+
+      const offset = QWERTY_OFFSET_MAP[e.code];
+      if (offset === undefined) return;
+      if (this.activePcKeys.has(e.code)) return;
+
+      const midi = (this.vocOctave + 1) * 12 + offset;
+      this.activePcKeys.set(e.code, midi);
+      this.engine.vocoderNoteOn(midi, 0.85);
+    });
+
+    window.addEventListener('keyup', (e) => {
+      if (!this.activePcKeys.has(e.code)) return;
+      const midi = this.activePcKeys.get(e.code);
+      this.activePcKeys.delete(e.code);
+      this.engine.vocoderNoteOff(midi);
+    });
+
+    window.addEventListener('blur', () => {
+      if (this.activePcKeys.size > 0) {
+        for (const midi of this.activePcKeys.values()) {
+          this.engine.vocoderNoteOff(midi);
+        }
+        this.activePcKeys.clear();
+      }
+      if (this.activePointerNotes.size > 0) {
+        for (const midi of this.activePointerNotes.values()) {
+          this.engine.vocoderNoteOff(midi);
+        }
+        this.activePointerNotes.clear();
+      }
+    });
+
+    // Web MIDI Connect button
+    this.dom.midiConnectBtn.addEventListener('click', async () => {
+      const status = await this.engine.initMidi();
+      if (status && status.error) {
+        this.showBanner(status.error, !status.supported ? false : true);
+      } else if (status && status.connected) {
+        this.showBanner(`MIDI conectado: ${status.deviceName}`);
+      } else if (status && status.supported) {
+        this.showBanner('Web MIDI pronto — conecte um controlador USB/MIDI.');
+      }
+    });
+
+    // Sidechain File B player
+    this.dom.scFileInput.addEventListener('change', async (e) => {
+      const file = e.target.files && e.target.files[0];
+      if (!file) return;
+      this.dom.scFileInfo.textContent = `Decodificando ${file.name}...`;
+      try {
+        const info = await this.engine.loadSidechainFile(file);
+        if (info) {
+          this.dom.scFileInfo.textContent = `${info.name} (${formatClock(info.duration)} · ${info.channels}ch)`;
+          this.dom.scFilePlayBtn.disabled = false;
+          this.dom.scFilePlayBtn.textContent = 'Play';
+          this.dom.scFileTime.textContent = `00:00 / ${formatClock(info.duration)}`;
+          this.dom.scFileProgressFill.style.width = '0%';
+          this.showBanner(`Arquivo B carregado: ${info.name}`);
+        }
+      } catch (err) {
+        this.dom.scFileInfo.textContent = 'Falha ao decodificar arquivo B.';
+        this.showBanner(`Erro ao ler arquivo B: ${err.message || 'formato não suportado'}`, true);
+      }
+      e.target.value = '';
+    });
+
+    this.dom.scFilePlayBtn.addEventListener('click', async () => {
+      if (!this.engine.isRunning) {
+        await this.toggleAudio();
+        if (!this.engine.isRunning) return;
+      }
+      const playing = this.engine.toggleSidechainFilePlayback();
+      this.dom.scFilePlayBtn.textContent = playing ? 'Pause' : 'Play';
+    });
+
+    this.dom.scFileLoopBtn.addEventListener('click', () => {
+      const next = !this.engine.scFileLoop;
+      this.engine.setSidechainFileLoop(next);
+      this.dom.scFileLoopBtn.textContent = `Loop: ${next ? 'On' : 'Off'}`;
+      this.dom.scFileLoopBtn.classList.toggle('is-accent-active', next);
+      this.dom.scFileLoopBtn.setAttribute('aria-pressed', String(next));
+    });
+
+    // Sidechain B gain slider
+    this.dom.scGainSlider.addEventListener('input', () => {
+      const val = Number(this.dom.scGainSlider.value);
+      this.dom.scGainVal.textContent = `${Math.round(val * 100)}%`;
+      this.engine.setSidechainGain(val);
+    });
+
+    this.dom.scGainSlider.addEventListener('dblclick', () => {
+      this.dom.scGainSlider.value = '1';
+      this.dom.scGainVal.textContent = '100%';
+      this.engine.setSidechainGain(1.0);
+    });
+  }
+
+  selectSidechainTab(src) {
+    const labels = {
+      synth: 'Vocoder Synth',
+      file: 'Arquivo B',
+      noise: 'Ruído Rosa',
+    };
+    if (this.dom.scStateLabel) {
+      this.dom.scStateLabel.textContent = labels[src] || 'Vocoder Synth';
+    }
+    this.dom.scTabs.forEach((tab) => {
+      const selected = tab.dataset.scSource === src;
+      tab.classList.toggle('is-selected', selected);
+      tab.setAttribute('aria-selected', String(selected));
+    });
+    Object.keys(this.dom.scPanes).forEach((key) => {
+      this.dom.scPanes[key].hidden = key !== src;
+    });
+  }
+
+  updateVocoderKeyboardHighlights(activeMidiNotes) {
+    const baseMidi = (this.vocOctave + 1) * 12;
+    const exactSet = new Set(activeMidiNotes || []);
+    const outOfRangePitchClasses = new Set();
+    for (const n of exactSet) {
+      if (n < baseMidi || n > baseMidi + 12) {
+        outOfRangePitchClasses.add(((n % 12) + 12) % 12);
+      }
+    }
+
+    this.dom.vocKeys.forEach((keyEl) => {
+      const offset = Number(keyEl.dataset.keyOffset);
+      const midi = baseMidi + offset;
+      const pc = offset % 12;
+      const isActive = exactSet.has(midi) || (offset < 12 && outOfRangePitchClasses.has(pc));
+      keyEl.classList.toggle('is-active', isActive);
+    });
+  }
+
+  updateMidiStatusUi(status) {
+    if (!this.dom.midiStatusLabel) return;
+    if (!status || !status.supported) {
+      this.dom.midiStatusLabel.textContent = 'MIDI: Indisponível';
+      this.dom.midiStatusLabel.classList.remove('is-connected');
+      return;
+    }
+    if (status.connected) {
+      this.dom.midiStatusLabel.textContent = `MIDI: ${status.deviceName}`;
+      this.dom.midiStatusLabel.classList.add('is-connected');
+      if (this.dom.midiConnectBtn) {
+        this.dom.midiConnectBtn.textContent = 'MIDI Ativo';
+        this.dom.midiConnectBtn.classList.add('is-accent-active');
+      }
+    } else {
+      this.dom.midiStatusLabel.textContent = 'MIDI: Pronto (0 disp.)';
+      this.dom.midiStatusLabel.classList.remove('is-connected');
+      if (this.dom.midiConnectBtn) {
+        this.dom.midiConnectBtn.textContent = 'Conectar MIDI';
+        this.dom.midiConnectBtn.classList.remove('is-accent-active');
+      }
+    }
   }
 
   async toggleAudio() {
@@ -409,7 +767,8 @@ class SpectralLabApp {
       this.dom.audioToggleBtn.setAttribute('aria-pressed', 'false');
       this.dom.audioStateLabel.textContent = 'Em espera';
       this.dom.filePlayBtn.textContent = 'Play';
-      this.updateMeters(0, 0);
+      if (this.dom.scFilePlayBtn) this.dom.scFilePlayBtn.textContent = 'Play';
+      this.updateMeters(0, 0, 0);
       return;
     }
 
@@ -622,14 +981,18 @@ class SpectralLabApp {
 
   handleSpectrumMessage(msg) {
     this.canvas.pushSpectrumFrame(msg);
-    this.updateMeters(msg.peakIn || 0, msg.peakOut || 0);
+    this.updateMeters(msg.peakIn || 0, msg.peakOut || 0, msg.peakSc || 0);
   }
 
-  updateMeters(peakIn, peakOut) {
+  updateMeters(peakIn, peakOut, peakSc = 0) {
     this.dom.meterInFill.style.width = `${linearToPct(peakIn)}%`;
     this.dom.meterOutFill.style.width = `${linearToPct(peakOut)}%`;
     this.dom.meterInDb.textContent = linearToDbStr(peakIn);
     this.dom.meterOutDb.textContent = linearToDbStr(peakOut);
+    if (this.dom.meterScFill && this.dom.meterScDb) {
+      this.dom.meterScFill.style.width = `${linearToPct(peakSc)}%`;
+      this.dom.meterScDb.textContent = linearToDbStr(peakSc);
+    }
   }
 
   exportJson() {
@@ -679,11 +1042,19 @@ class SpectralLabApp {
 
   startFileProgressLoop() {
     window.setInterval(() => {
-      if (!this.engine.fileBuffer) return;
-      const { current, duration } = this.engine.getFilePlaybackPosition();
-      if (duration > 0) {
-        this.dom.fileTime.textContent = `${formatClock(current)} / ${formatClock(duration)}`;
-        this.dom.fileProgressFill.style.width = `${Math.min(100, (current / duration) * 100)}%`;
+      if (this.engine.fileBuffer) {
+        const { current, duration } = this.engine.getFilePlaybackPosition();
+        if (duration > 0) {
+          this.dom.fileTime.textContent = `${formatClock(current)} / ${formatClock(duration)}`;
+          this.dom.fileProgressFill.style.width = `${Math.min(100, (current / duration) * 100)}%`;
+        }
+      }
+      if (this.engine.scFileBuffer && this.dom.scFileTime && this.dom.scFileProgressFill) {
+        const { current, duration } = this.engine.getSidechainFilePlaybackPosition();
+        if (duration > 0) {
+          this.dom.scFileTime.textContent = `${formatClock(current)} / ${formatClock(duration)}`;
+          this.dom.scFileProgressFill.style.width = `${Math.min(100, (current / duration) * 100)}%`;
+        }
       }
     }, 150);
   }

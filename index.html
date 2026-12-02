@@ -40,6 +40,11 @@
           <option value="harmonic-noise-choir">Harmonic Noise Choir</option>
           <option value="stereo-bin-prism">Stereo Bin Prism</option>
           <option value="glitch-frame-crusher">Glitch Frame Crusher</option>
+          <option value="tubular-bell-stretch">Tubular Bell Stretch</option>
+          <option value="liquid-mirror-arp">Liquid Mirror Arp</option>
+          <option value="daft-colono-classic">Daft Colono Classic</option>
+          <option value="robot-giant-formants">Robot Giant Formants</option>
+          <option value="phase-swap-hybrid">Phase Swap Hybrid</option>
         </select>
 
         <button type="button" id="btn-export-json" class="nav-action-btn">Exportar JSON</button>
@@ -227,6 +232,243 @@
                 <div id="meter-out-fill" class="meter-fill meter-fill-out"></div>
               </div>
               <span id="meter-out-db" class="meter-db">-∞ dB</span>
+            </div>
+          </div>
+        </section>
+
+        <!-- Sidechain / Carrier (Channel B) Panel -->
+        <section class="panel panel-sidechain" id="panel-sidechain" aria-labelledby="heading-sidechain">
+          <div class="panel-header">
+            <h2 id="heading-sidechain" class="panel-title">Sidechain / Carrier (Canal B)</h2>
+            <span id="sc-state-label" class="panel-meta">Vocoder Synth</span>
+          </div>
+
+          <div class="seg-group seg-group-full" role="tablist" aria-label="Fonte de Sidechain B">
+            <button
+              type="button"
+              role="tab"
+              id="tab-sc-synth"
+              class="seg-btn is-selected"
+              aria-selected="true"
+              data-sc-source="synth"
+            >
+              Vocoder Synth
+            </button>
+            <button
+              type="button"
+              role="tab"
+              id="tab-sc-file"
+              class="seg-btn"
+              aria-selected="false"
+              data-sc-source="file"
+            >
+              Arquivo B
+            </button>
+            <button
+              type="button"
+              role="tab"
+              id="tab-sc-noise"
+              class="seg-btn"
+              aria-selected="false"
+              data-sc-source="noise"
+            >
+              Ruído
+            </button>
+          </div>
+
+          <!-- B1. Polyphonic Vocoder Synth -->
+          <div id="sc-panel-synth" class="source-pane">
+            <div class="seg-group seg-group-full" role="group" aria-label="Forma de onda do Vocoder Synth">
+              <button type="button" class="seg-btn is-selected" data-voc-wave="sawtooth" aria-pressed="true">
+                Saw
+              </button>
+              <button type="button" class="seg-btn" data-voc-wave="square" aria-pressed="false">
+                Square
+              </button>
+              <button type="button" class="seg-btn" data-voc-wave="supersaw" aria-pressed="false">
+                Supersaw
+              </button>
+            </div>
+
+            <div class="voc-chord-row" role="group" aria-label="Acordes rápidos do Vocoder">
+              <button type="button" class="btn-sm voc-chord-btn" data-voc-chord="cm9">Cm9</button>
+              <button type="button" class="btn-sm voc-chord-btn" data-voc-chord="abmaj7">Abmaj7</button>
+              <button type="button" class="btn-sm voc-chord-btn" data-voc-chord="fm9">Fm9</button>
+              <button type="button" class="btn-sm voc-chord-btn" data-voc-chord="g7">G7</button>
+              <button type="button" id="btn-voc-off" class="btn-sm voc-chord-off">Off</button>
+              <button
+                type="button"
+                id="btn-voc-hold"
+                class="btn-sm voc-hold-btn"
+                aria-pressed="false"
+              >
+                Hold
+              </button>
+            </div>
+
+            <!-- 1-Octave Mini Keyboard (C to C) -->
+            <div
+              id="voc-keyboard"
+              class="voc-keyboard"
+              role="group"
+              aria-label="Teclado polifônico de 1 oitava do Vocoder"
+            >
+              <div class="voc-white-keys">
+                <button type="button" class="voc-key voc-key-white" data-key-offset="0" aria-label="Nota C (Tecla A)">
+                  <span class="voc-key-hint">A</span>
+                </button>
+                <button type="button" class="voc-key voc-key-white" data-key-offset="2" aria-label="Nota D (Tecla S)">
+                  <span class="voc-key-hint">S</span>
+                </button>
+                <button type="button" class="voc-key voc-key-white" data-key-offset="4" aria-label="Nota E (Tecla D)">
+                  <span class="voc-key-hint">D</span>
+                </button>
+                <button type="button" class="voc-key voc-key-white" data-key-offset="5" aria-label="Nota F (Tecla F)">
+                  <span class="voc-key-hint">F</span>
+                </button>
+                <button type="button" class="voc-key voc-key-white" data-key-offset="7" aria-label="Nota G (Tecla G)">
+                  <span class="voc-key-hint">G</span>
+                </button>
+                <button type="button" class="voc-key voc-key-white" data-key-offset="9" aria-label="Nota A (Tecla H)">
+                  <span class="voc-key-hint">H</span>
+                </button>
+                <button type="button" class="voc-key voc-key-white" data-key-offset="11" aria-label="Nota B (Tecla J)">
+                  <span class="voc-key-hint">J</span>
+                </button>
+                <button type="button" class="voc-key voc-key-white" data-key-offset="12" aria-label="Nota C alta (Tecla K)">
+                  <span class="voc-key-hint">K</span>
+                </button>
+              </div>
+              <button
+                type="button"
+                class="voc-key voc-key-black voc-black-1"
+                data-key-offset="1"
+                aria-label="Nota C# (Tecla W)"
+              >
+                <span class="voc-key-hint">W</span>
+              </button>
+              <button
+                type="button"
+                class="voc-key voc-key-black voc-black-3"
+                data-key-offset="3"
+                aria-label="Nota D# (Tecla E)"
+              >
+                <span class="voc-key-hint">E</span>
+              </button>
+              <button
+                type="button"
+                class="voc-key voc-key-black voc-black-6"
+                data-key-offset="6"
+                aria-label="Nota F# (Tecla T)"
+              >
+                <span class="voc-key-hint">T</span>
+              </button>
+              <button
+                type="button"
+                class="voc-key voc-key-black voc-black-8"
+                data-key-offset="8"
+                aria-label="Nota G# (Tecla Y)"
+              >
+                <span class="voc-key-hint">Y</span>
+              </button>
+              <button
+                type="button"
+                class="voc-key voc-key-black voc-black-10"
+                data-key-offset="10"
+                aria-label="Nota A# (Tecla U)"
+              >
+                <span class="voc-key-hint">U</span>
+              </button>
+            </div>
+
+            <div class="voc-kbd-footer">
+              <div class="voc-octave-controls" role="group" aria-label="Oitava do teclado">
+                <button type="button" id="btn-voc-oct-down" class="btn-sm voc-oct-btn" aria-label="Diminuir oitava">
+                  Oct −
+                </button>
+                <span id="voc-octave-label" class="voc-octave-readout mono-readout">C3</span>
+                <button type="button" id="btn-voc-oct-up" class="btn-sm voc-oct-btn" aria-label="Aumentar oitava">
+                  Oct +
+                </button>
+              </div>
+              <button
+                type="button"
+                id="btn-voc-pc-keys"
+                class="btn-sm is-accent-active"
+                aria-pressed="true"
+                title="Tocar com as teclas A W S E D F T G Y H U J K"
+              >
+                Teclado PC
+              </button>
+            </div>
+
+            <div class="voc-midi-row">
+              <span id="midi-status-label" class="midi-status-text">MIDI: Desconectado</span>
+              <button type="button" id="btn-midi-connect" class="btn-sm voc-midi-btn">Conectar MIDI</button>
+            </div>
+          </div>
+
+          <!-- B2. Sidechain Audio File B -->
+          <div id="sc-panel-file" class="source-pane" hidden>
+            <p class="field-caption">Carregue um áudio B para síntese cruzada A × B</p>
+            <label for="input-sc-file" class="file-drop-btn">
+              Selecionar arquivo B (.wav, .mp3, .ogg)
+            </label>
+            <input
+              type="file"
+              id="input-sc-file"
+              accept=".wav,.mp3,.ogg,audio/*"
+              class="sr-only"
+            />
+            <div id="sc-file-info" class="file-meta">Nenhum arquivo B carregado</div>
+            <div class="file-transport">
+              <button type="button" id="btn-sc-file-play" class="btn-sm" disabled>Play</button>
+              <button
+                type="button"
+                id="btn-sc-file-loop"
+                class="btn-sm is-accent-active"
+                aria-pressed="true"
+              >
+                Loop: On
+              </button>
+              <span id="sc-file-time" class="mono-readout">00:00 / 00:00</span>
+            </div>
+            <div class="progress-track" aria-hidden="true">
+              <div id="sc-file-progress-fill" class="progress-fill progress-fill-sc"></div>
+            </div>
+          </div>
+
+          <!-- B3. Sidechain Pink Noise -->
+          <div id="sc-panel-noise" class="source-pane" hidden>
+            <p class="field-caption">
+              Ruído rosa contínuo no barramento Sidechain B — ideal para vocoder sussurrado ou texturas híbridas em Phase Swap.
+            </p>
+          </div>
+
+          <!-- Sidechain Level & SC Peak Meter -->
+          <div class="sc-footer-controls">
+            <div class="control-row">
+              <div class="control-label-row">
+                <label class="control-label" for="ctrl-sc-gain">Nível B</label>
+                <span id="val-sc-gain" class="control-value">100%</span>
+              </div>
+              <input
+                type="range"
+                id="ctrl-sc-gain"
+                class="lab-slider lab-slider-sc"
+                min="0"
+                max="2"
+                step="0.02"
+                value="1"
+              />
+            </div>
+
+            <div class="meter-row">
+              <span class="meter-label meter-label-sc">SC</span>
+              <div class="meter-bar">
+                <div id="meter-sc-fill" class="meter-fill meter-fill-sc"></div>
+              </div>
+              <span id="meter-sc-db" class="meter-db">-∞ dB</span>
             </div>
           </div>
         </section>

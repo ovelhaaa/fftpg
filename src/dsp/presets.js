@@ -15,6 +15,7 @@ export const MODULE_IDS = [
   'phase',
   'pan',
   'warp',
+  'vocoder',
 ];
 
 export const NOTE_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
@@ -34,6 +35,9 @@ const VALID_SCALE_IDS = QUANTIZER_SCALES.map((s) => s.id);
 const VALID_PAN_MODES = ['curve', 'alternate', 'drift'];
 const VALID_WARP_MODES = ['stretch', 'wave', 'mirror'];
 const VALID_WARP_PHASE_MODES = ['vocoder', 'raw'];
+const VALID_VOCODER_MODES = ['classic', 'raw', 'phaseSwap'];
+const VALID_VOCODER_ROUTINGS = ['mainMod', 'sidechainMod'];
+const VALID_VOCODER_BANDS = [8, 16, 24, 32, 48];
 
 export const MODULE_META = {
   filter: {
@@ -115,6 +119,14 @@ export const MODULE_META = {
     accent: '#84cc16',
     drawable: false,
     description: 'Deformação não-linear de frequências (Stretch, Wave e Mirror)',
+  },
+  vocoder: {
+    id: 'vocoder',
+    name: 'Vocoder / Cross-Synth',
+    shortName: 'Vocoder',
+    accent: '#facc15',
+    drawable: false,
+    description: 'Vocoder de formantes com sibilância e síntese cruzada A × B',
   },
 };
 
@@ -227,6 +239,16 @@ export function createDefaultState() {
         mix: 1.0,
         phaseMode: 'vocoder',
       },
+      vocoder: {
+        bypass: true,
+        mode: 'classic',
+        routing: 'mainMod',
+        bands: 24,
+        formantShift: 0.0,
+        release: 0.035,
+        sibilance: 0.40,
+        mix: 1.0,
+      },
     },
   };
 }
@@ -277,6 +299,17 @@ function makeFanPanCurve() {
   return Array.from({ length: NUM_BANDS }, (_, i) => {
     const t = i / (NUM_BANDS - 1);
     return Number((-0.9 + 1.8 * t).toFixed(3));
+  });
+}
+
+function makeVocoderPresenceCurve() {
+  return Array.from({ length: NUM_BANDS }, (_, i) => {
+    const t = i / (NUM_BANDS - 1);
+    // Gentle high-pass below ~80 Hz + +2.5 dB vocal presence lift around 2-4 kHz
+    if (t < 0.12) return Number((-18 * (1 - t / 0.12)).toFixed(2));
+    const d = (t - 0.68) / 0.16;
+    const lift = 2.6 * Math.exp(-0.5 * d * d);
+    return Number(Math.max(-60, Math.min(6, lift)).toFixed(2));
   });
 }
 
@@ -707,6 +740,110 @@ export const FACTORY_PRESETS = [
       },
     }),
   },
+  {
+    id: 'daft-colono-classic',
+    name: 'Daft Colono Classic',
+    description: 'Vocoder clássico de 24 bandas em baixa latência (~21 ms) + realce vocal (use Mic/Gerador A + Synth B)',
+    state: buildPresetState('Daft Colono Classic', {
+      global: {
+        fftSize: 1024,
+        overlap: 4,
+        windowType: 'hann',
+        dryWet: 1.0,
+      },
+      chainOrder: ['vocoder', 'filter', 'pan', 'quantizer', 'blur', 'delay', 'pitch', 'tracer', 'decimator', 'phase', 'warp'],
+      modules: {
+        vocoder: {
+          bypass: false,
+          mode: 'classic',
+          routing: 'mainMod',
+          bands: 24,
+          formantShift: 0.0,
+          release: 0.035,
+          sibilance: 0.45,
+          mix: 1.0,
+        },
+        filter: {
+          bypass: false,
+          curveDb: makeVocoderPresenceCurve(),
+        },
+      },
+    }),
+  },
+  {
+    id: 'robot-giant-formants',
+    name: 'Robot Giant Formants',
+    description: 'Vocoder 32 bandas com formantes graves (-5.5 st), Blur suave e Pan estéreo',
+    state: buildPresetState('Robot Giant Formants', {
+      global: {
+        fftSize: 1024,
+        overlap: 4,
+        windowType: 'hann',
+        dryWet: 1.0,
+      },
+      chainOrder: ['vocoder', 'blur', 'pan', 'filter', 'quantizer', 'delay', 'pitch', 'tracer', 'decimator', 'phase', 'warp'],
+      modules: {
+        vocoder: {
+          bypass: false,
+          mode: 'classic',
+          routing: 'mainMod',
+          bands: 32,
+          formantShift: -5.5,
+          release: 0.07,
+          sibilance: 0.30,
+          mix: 1.0,
+        },
+        blur: {
+          bypass: false,
+          attack: 0.04,
+          release: 0.28,
+          freeze: false,
+          phaseMode: 'propagate',
+        },
+        pan: {
+          bypass: false,
+          mode: 'drift',
+          width: 0.55,
+          rate: 0.18,
+          curvePan: makeFanPanCurve(),
+        },
+        filter: {
+          bypass: false,
+          curveDb: makeVocoderPresenceCurve(),
+        },
+      },
+    }),
+  },
+  {
+    id: 'phase-swap-hybrid',
+    name: 'Phase Swap Hybrid',
+    description: 'Troca de fase espectral híbrida (Sidechain B modulando fase sobre magnitude da trilha A)',
+    state: buildPresetState('Phase Swap Hybrid', {
+      global: {
+        fftSize: 2048,
+        overlap: 4,
+        windowType: 'hann',
+        dryWet: 1.0,
+      },
+      chainOrder: ['vocoder', 'filter', 'quantizer', 'blur', 'delay', 'pitch', 'tracer', 'decimator', 'phase', 'pan', 'warp'],
+      modules: {
+        vocoder: {
+          bypass: false,
+          mode: 'phaseSwap',
+          routing: 'sidechainMod',
+          bands: 24,
+          formantShift: 0.0,
+          release: 0.035,
+          sibilance: 0.40,
+          mix: 0.85,
+        },
+        filter: {
+          bypass: false,
+          curveDb: createFlatFilterCurve(0),
+        },
+      },
+    }),
+  },
 ];
 
 export function cloneState(state) {
@@ -934,6 +1071,33 @@ export function parseAndValidatePresetJson(jsonText) {
     }
     if (VALID_WARP_PHASE_MODES.includes(pwarp.phaseMode)) {
       base.modules.warp.phaseMode = pwarp.phaseMode;
+    }
+  }
+
+  // Vocoder (optional in pre-vocoder JSON -> remains bypass: true with safe defaults)
+  const pvoc = parsed.modules.vocoder;
+  if (pvoc && typeof pvoc === 'object') {
+    base.modules.vocoder.bypass = Boolean(pvoc.bypass);
+    if (VALID_VOCODER_MODES.includes(pvoc.mode)) {
+      base.modules.vocoder.mode = pvoc.mode;
+    }
+    if (VALID_VOCODER_ROUTINGS.includes(pvoc.routing)) {
+      base.modules.vocoder.routing = pvoc.routing;
+    }
+    if (VALID_VOCODER_BANDS.includes(Math.round(Number(pvoc.bands)))) {
+      base.modules.vocoder.bands = Math.round(Number(pvoc.bands));
+    }
+    if (Number.isFinite(Number(pvoc.formantShift))) {
+      base.modules.vocoder.formantShift = Math.max(-12, Math.min(12, Number(pvoc.formantShift)));
+    }
+    if (Number.isFinite(Number(pvoc.release))) {
+      base.modules.vocoder.release = Math.max(0.005, Math.min(0.5, Number(pvoc.release)));
+    }
+    if (Number.isFinite(Number(pvoc.sibilance))) {
+      base.modules.vocoder.sibilance = Math.max(0, Math.min(1, Number(pvoc.sibilance)));
+    }
+    if (Number.isFinite(Number(pvoc.mix))) {
+      base.modules.vocoder.mix = Math.max(0, Math.min(1, Number(pvoc.mix)));
     }
   }
 

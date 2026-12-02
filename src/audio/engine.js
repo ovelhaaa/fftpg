@@ -14,14 +14,45 @@ export class SpectralAudioEngine {
     this.ctx = null;
     this.workletNode = null;
     this.inputGainNode = null;
+    this.sidechainGainNode = null;
     this.masterGainNode = null;
     this.isRunning = false;
 
-    // Source state
+    // Source state (Main Channel A)
     this.sourceType = 'internal'; // 'internal' | 'file' | 'mic'
     this.internalMode = 'synth'; // 'synth' | 'perc' | 'pink'
     this.inputGain = 1.0;
     this.micGain = 1.0;
+
+    // Sidechain B state (Carrier / Modulator B)
+    this.sidechainSourceType = 'synth'; // 'synth' | 'file' | 'noise'
+    this.sidechainGain = 1.0;
+
+    // Polyphonic Vocoder Synth state (up to 8 voices)
+    this.vocSynthBus = null;
+    this.vocSynthShelf = null;
+    this.vocoderWave = 'sawtooth'; // 'sawtooth' | 'square' | 'supersaw'
+    this.vocoderHold = false;
+    this.midiSustainDown = false;
+    this.activeVoices = new Map(); // midiNote -> { oscs, gainNode, startedAt, releaseTimer }
+    this.heldKeys = new Set();
+    this.latchedKeys = new Set();
+    this.chordReleaseTimer = null;
+
+    // Web MIDI state
+    this.midiAccess = null;
+
+    // Sidechain File B player state
+    this.scFileBuffer = null;
+    this.scFileName = '';
+    this.scFileSourceNode = null;
+    this.scFileLoop = true;
+    this.scFilePlaying = false;
+    this.scFileStartTime = 0;
+    this.scFileOffset = 0;
+
+    // Sidechain Pink Noise node
+    this.scNoiseNode = null;
 
     // Internal generator nodes/timers
     this.genGain = null;
@@ -95,8 +126,21 @@ export class SpectralAudioEngine {
       this.inputGainNode = this.ctx.createGain();
       this.inputGainNode.gain.value = this.inputGain;
 
+      this.sidechainGainNode = this.ctx.createGain();
+      this.sidechainGainNode.gain.value = this.sidechainGain;
+
+      // Polyphonic Vocoder Synth bus -> +4 dB high-shelf at 2500 Hz -> sidechainGainNode
+      this.vocSynthBus = this.ctx.createGain();
+      this.vocSynthBus.gain.value = 0.72;
+      this.vocSynthShelf = this.ctx.createBiquadFilter();
+      this.vocSynthShelf.type = 'highshelf';
+      this.vocSynthShelf.frequency.value = 2500;
+      this.vocSynthShelf.gain.value = 4.0;
+      this.vocSynthBus.connect(this.vocSynthShelf);
+      this.vocSynthShelf.connect(this.sidechainGainNode);
+
       this.workletNode = new AudioWorkletNode(this.ctx, 'spectral-lab-processor', {
-        numberOfInputs: 1,
+        numberOfInputs: 2,
         numberOfOutputs: 1,
         outputChannelCount: [2],
         channelCount: 2,
@@ -122,7 +166,8 @@ export class SpectralAudioEngine {
       this.masterGainNode = this.ctx.createGain();
       this.masterGainNode.gain.value = this.masterNominalGain;
 
-      this.inputGainNode.connect(this.workletNode);
+      this.inputGainNode.connect(this.workletNode, 0, 0);
+      this.sidechainGainNode.connect(this.workletNode, 0, 1);
       this.workletNode.connect(this.masterGainNode);
       this.masterGainNode.connect(this.ctx.destination);
 
@@ -148,6 +193,7 @@ export class SpectralAudioEngine {
 
     this.isRunning = true;
     await this.activateCurrentSource();
+    this.activateSidechainSource();
   }
 
   async stop() {
@@ -160,6 +206,9 @@ export class SpectralAudioEngine {
     this.stopInternalGenerator();
     this.stopFileSource(true);
     this.stopMic();
+    this.vocoderAllNotesOff();
+    this.stopSidechainFileSource(true);
+    this.stopSidechainNoise();
 
     if (this.ctx && this.masterGainNode) {
       const now = this.ctx.currentTime;
@@ -1023,5 +1072,589 @@ export class SpectralAudioEngine {
   getRecordingElapsedSec() {
     if (!this.isRecording) return 0;
     return Math.max(0, (performance.now() - this.recordStartTime) / 1000);
+  }
+
+  // --- 5. Sidechain / Carrier (Channel B) ---
+
+  setSidechainGain(gain) {
+    this.sidechainGain = Math.max(0, Math.min(2.0, Number(gain) || 0));
+    if (this.sidechainGainNode && this.ctx) {
+      this.sidechainGainNode.gain.setTargetAtTime(this.sidechainGain, this.ctx.currentTime, 0.015);
+    }
+  }
+
+  setSidechainSourceType(type) {
+    if (!['synth', 'file', 'noise'].includes(type)) return;
+    if (this.sidechainSourceType === type) return;
+    this.sidechainSourceType = type;
+    if (!this.isRunning) {
+      if (type !== 'synth') {
+        this.vocoderAllNotesOff();
+      }
+      return;
+    }
+    this.activateSidechainSource();
+  }
+
+  activateSidechainSource() {
+    if (!this.ctx || !this.sidechainGainNode) return;
+    if (this.sidechainSourceType !== 'synth') {
+      this.vocoderAllNotesOff();
+    }
+    if (this.sidechainSourceType !== 'file') {
+      this.stopSidechainFileSource(false);
+    }
+    if (this.sidechainSourceType !== 'noise') {
+      this.stopSidechainNoise();
+    }
+
+    if (this.sidechainSourceType === 'noise') {
+      this.startSidechainNoise();
+    } else if (this.sidechainSourceType === 'file') {
+      if (this.scFileBuffer && this.scFilePlaying) {
+        this.startSidechainFileFromOffset();
+      }
+    }
+  }
+
+  // --- 5a. Sidechain Pink Noise ---
+
+  startSidechainNoise() {
+    if (!this.ctx || !this.sidechainGainNode) return;
+    this.stopSidechainNoise();
+    this.ensureBuffers();
+    if (!this.pinkBuffer) return;
+
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.pinkBuffer;
+    src.loop = true;
+    src.connect(this.sidechainGainNode);
+    src.start();
+    this.scNoiseNode = src;
+  }
+
+  stopSidechainNoise() {
+    if (this.scNoiseNode) {
+      const node = this.scNoiseNode;
+      this.scNoiseNode = null;
+      try {
+        node.stop();
+      } catch {
+        // already stopped
+      }
+      try {
+        node.disconnect();
+      } catch {
+        // already disconnected
+      }
+    }
+  }
+
+  // --- 5b. Sidechain Audio File B ---
+
+  async loadSidechainFile(file) {
+    if (!file) return null;
+    const arrayBuffer = await file.arrayBuffer();
+
+    let decodeCtx = this.ctx;
+    let tempCtx = null;
+    if (!decodeCtx) {
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      tempCtx = new AudioCtx();
+      decodeCtx = tempCtx;
+    }
+
+    try {
+      const audioBuffer = await decodeCtx.decodeAudioData(arrayBuffer.slice(0));
+      this.stopSidechainFileSource(true);
+      this.scFileBuffer = audioBuffer;
+      this.scFileName = file.name;
+      this.scFileOffset = 0;
+      this.scFilePlaying = false;
+
+      return {
+        name: file.name,
+        duration: audioBuffer.duration,
+        sampleRate: audioBuffer.sampleRate,
+        channels: audioBuffer.numberOfChannels,
+      };
+    } finally {
+      if (tempCtx) {
+        try {
+          await tempCtx.close();
+        } catch {
+          // ignore
+        }
+      }
+    }
+  }
+
+  setSidechainFileLoop(loop) {
+    this.scFileLoop = Boolean(loop);
+    if (this.scFileSourceNode) {
+      this.scFileSourceNode.loop = this.scFileLoop;
+    }
+  }
+
+  toggleSidechainFilePlayback() {
+    if (!this.scFileBuffer || !this.ctx || !this.isRunning) return false;
+
+    if (this.scFilePlaying) {
+      const elapsed = this.ctx.currentTime - this.scFileStartTime;
+      const dur = this.scFileBuffer.duration;
+      this.scFileOffset = this.scFileLoop
+        ? (this.scFileOffset + elapsed) % dur
+        : Math.min(dur, this.scFileOffset + elapsed);
+      this.stopSidechainFileSource(false);
+      this.scFilePlaying = false;
+    } else {
+      if (this.scFileOffset >= this.scFileBuffer.duration - 0.02) {
+        this.scFileOffset = 0;
+      }
+      this.scFilePlaying = true;
+      if (this.sidechainSourceType === 'file') {
+        this.startSidechainFileFromOffset();
+      }
+    }
+    return this.scFilePlaying;
+  }
+
+  startSidechainFileFromOffset() {
+    if (!this.ctx || !this.scFileBuffer || !this.sidechainGainNode) return;
+    this.stopSidechainFileSource(false);
+
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.scFileBuffer;
+    src.loop = this.scFileLoop;
+    src.connect(this.sidechainGainNode);
+
+    const offset = Math.max(0, Math.min(this.scFileBuffer.duration, this.scFileOffset));
+    this.scFileStartTime = this.ctx.currentTime;
+    src.start(0, offset);
+
+    src.onended = () => {
+      if (this.scFileSourceNode === src && !this.scFileLoop) {
+        this.scFilePlaying = false;
+        this.scFileOffset = 0;
+        this.scFileSourceNode = null;
+        if (this.callbacks.onSidechainFileEnded) {
+          this.callbacks.onSidechainFileEnded();
+        }
+      }
+    };
+
+    this.scFileSourceNode = src;
+  }
+
+  stopSidechainFileSource(resetOffset = false) {
+    if (this.scFileSourceNode) {
+      const node = this.scFileSourceNode;
+      this.scFileSourceNode = null;
+      node.onended = null;
+      try {
+        node.stop();
+      } catch {
+        // ignore
+      }
+      try {
+        node.disconnect();
+      } catch {
+        // ignore
+      }
+    }
+    if (resetOffset) {
+      this.scFileOffset = 0;
+      this.scFilePlaying = false;
+    }
+  }
+
+  getSidechainFilePlaybackPosition() {
+    if (!this.scFileBuffer) return { current: 0, duration: 0 };
+    const dur = this.scFileBuffer.duration;
+    if (!this.scFilePlaying || !this.ctx || !this.scFileSourceNode) {
+      return { current: this.scFileOffset, duration: dur };
+    }
+    const elapsed = this.ctx.currentTime - this.scFileStartTime;
+    const pos = this.scFileLoop
+      ? (this.scFileOffset + elapsed) % dur
+      : Math.min(dur, this.scFileOffset + elapsed);
+    return { current: pos, duration: dur };
+  }
+
+  // --- 5c. Polyphonic Vocoder Synth (8-voice, Hold, Sustain, Voice Stealing) ---
+
+  emitVocoderNotesChange() {
+    if (this.callbacks.onVocoderNotesChange) {
+      this.callbacks.onVocoderNotesChange(Array.from(this.activeVoices.keys()));
+    }
+  }
+
+  releaseVoiceNode(voice, releaseSec = 0.09) {
+    if (!voice || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    const gainParam = voice.gainNode.gain;
+    try {
+      gainParam.cancelScheduledValues(now);
+      const currentVal = Math.max(0.0001, gainParam.value);
+      gainParam.setValueAtTime(currentVal, now);
+      gainParam.exponentialRampToValueAtTime(0.0001, now + Math.max(0.012, releaseSec));
+    } catch {
+      // ignore scheduling issues
+    }
+    const stopTime = now + Math.max(0.015, releaseSec) + 0.015;
+    voice.oscs.forEach((osc, idx) => {
+      if (idx === 0) {
+        osc.onended = () => {
+          voice.oscs.forEach((o) => {
+            try {
+              o.disconnect();
+            } catch {
+              // ignore
+            }
+          });
+          try {
+            voice.gainNode.disconnect();
+          } catch {
+            // ignore
+          }
+        };
+      }
+      try {
+        osc.stop(stopTime);
+      } catch {
+        // already stopped
+      }
+    });
+  }
+
+  spawnVocoderVoice(midiNote, velocity = 0.8) {
+    if (!this.ctx || !this.vocSynthBus) return null;
+    const now = this.ctx.currentTime;
+    const freq = 440 * Math.pow(2, (midiNote - 69) / 12);
+    const vel = Math.max(0.05, Math.min(1.0, Number(velocity) || 0.8));
+
+    const gainNode = this.ctx.createGain();
+    let oscs = [];
+    let targetGain = 0.24 * vel;
+
+    if (this.vocoderWave === 'supersaw') {
+      const detunes = [-9, 0, 9];
+      targetGain = 0.14 * vel;
+      oscs = detunes.map((cents) => {
+        const osc = this.ctx.createOscillator();
+        osc.type = 'sawtooth';
+        osc.frequency.setValueAtTime(freq, now);
+        osc.detune.setValueAtTime(cents, now);
+        osc.connect(gainNode);
+        osc.start(now);
+        return osc;
+      });
+    } else {
+      const osc = this.ctx.createOscillator();
+      osc.type = this.vocoderWave === 'square' ? 'square' : 'sawtooth';
+      targetGain = (this.vocoderWave === 'square' ? 0.2 : 0.24) * vel;
+      osc.frequency.setValueAtTime(freq, now);
+      osc.connect(gainNode);
+      osc.start(now);
+      oscs = [osc];
+    }
+
+    gainNode.gain.setValueAtTime(0.0001, now);
+    gainNode.gain.linearRampToValueAtTime(targetGain, now + 0.008);
+    gainNode.connect(this.vocSynthBus);
+
+    return {
+      midiNote,
+      velocity: vel,
+      oscs,
+      gainNode,
+      startedAt: performance.now(),
+    };
+  }
+
+  clearChordReleaseTimer() {
+    if (this.chordReleaseTimer !== null) {
+      window.clearTimeout(this.chordReleaseTimer);
+      this.chordReleaseTimer = null;
+    }
+  }
+
+  vocoderNoteOn(midiNote, velocity = 0.8) {
+    const note = Math.max(0, Math.min(127, Math.round(Number(midiNote) || 0)));
+    if (!this.ctx || !this.vocSynthBus || !this.isRunning) return;
+    if (this.sidechainSourceType !== 'synth') return;
+
+    this.clearChordReleaseTimer();
+
+    // If Hold is on and user presses a fresh note after releasing all keys, clear previous latched chord
+    if (this.vocoderHold && this.heldKeys.size === 0 && this.latchedKeys.size > 0) {
+      for (const latchedNote of Array.from(this.latchedKeys)) {
+        if (latchedNote !== note) {
+          const prevVoice = this.activeVoices.get(latchedNote);
+          if (prevVoice) {
+            this.releaseVoiceNode(prevVoice, 0.05);
+            this.activeVoices.delete(latchedNote);
+          }
+        }
+      }
+      this.latchedKeys.clear();
+    }
+
+    this.heldKeys.add(note);
+    this.latchedKeys.delete(note);
+
+    // Retrigger existing voice cleanly
+    const existing = this.activeVoices.get(note);
+    if (existing) {
+      this.releaseVoiceNode(existing, 0.015);
+      this.activeVoices.delete(note);
+    }
+
+    // Voice stealing (max 8 polyphonic voices): drop oldest voice
+    while (this.activeVoices.size >= 8) {
+      let oldestNote = null;
+      let oldestTime = Infinity;
+      for (const [n, v] of this.activeVoices.entries()) {
+        if (v.startedAt < oldestTime) {
+          oldestTime = v.startedAt;
+          oldestNote = n;
+        }
+      }
+      if (oldestNote === null) break;
+      const stolen = this.activeVoices.get(oldestNote);
+      if (stolen) this.releaseVoiceNode(stolen, 0.02);
+      this.activeVoices.delete(oldestNote);
+      this.latchedKeys.delete(oldestNote);
+    }
+
+    const voice = this.spawnVocoderVoice(note, velocity);
+    if (voice) {
+      this.activeVoices.set(note, voice);
+      this.emitVocoderNotesChange();
+    }
+  }
+
+  vocoderNoteOff(midiNote) {
+    const note = Math.max(0, Math.min(127, Math.round(Number(midiNote) || 0)));
+    this.heldKeys.delete(note);
+
+    if (!this.activeVoices.has(note)) return;
+
+    if (this.vocoderHold || this.midiSustainDown) {
+      this.latchedKeys.add(note);
+      return;
+    }
+
+    const voice = this.activeVoices.get(note);
+    this.activeVoices.delete(note);
+    this.latchedKeys.delete(note);
+    if (voice) {
+      this.releaseVoiceNode(voice, 0.09);
+    }
+    this.emitVocoderNotesChange();
+  }
+
+  vocoderAllNotesOff() {
+    this.clearChordReleaseTimer();
+    this.heldKeys.clear();
+    this.latchedKeys.clear();
+    for (const voice of this.activeVoices.values()) {
+      this.releaseVoiceNode(voice, 0.04);
+    }
+    this.activeVoices.clear();
+    this.emitVocoderNotesChange();
+  }
+
+  setVocoderWave(wave) {
+    if (!['sawtooth', 'square', 'supersaw'].includes(wave)) return;
+    if (this.vocoderWave === wave) return;
+    this.vocoderWave = wave;
+
+    // Live re-voice any currently sustaining voices so waveform change is immediately audible
+    if (this.ctx && this.vocSynthBus && this.activeVoices.size > 0) {
+      const currentEntries = Array.from(this.activeVoices.entries());
+      for (const [note, oldVoice] of currentEntries) {
+        this.releaseVoiceNode(oldVoice, 0.02);
+        const newVoice = this.spawnVocoderVoice(note, oldVoice.velocity);
+        if (newVoice) {
+          this.activeVoices.set(note, newVoice);
+        }
+      }
+      this.emitVocoderNotesChange();
+    }
+  }
+
+  setVocoderHold(enabled) {
+    this.vocoderHold = Boolean(enabled);
+    if (this.vocoderHold) {
+      this.clearChordReleaseTimer();
+      // Latch any currently sounding voices that aren't physically held
+      for (const note of this.activeVoices.keys()) {
+        if (!this.heldKeys.has(note)) {
+          this.latchedKeys.add(note);
+        }
+      }
+      return;
+    }
+
+    // Releasing Hold when sustain pedal is up frees all latched non-held notes
+    if (!this.midiSustainDown && this.latchedKeys.size > 0) {
+      let changed = false;
+      for (const note of Array.from(this.latchedKeys)) {
+        if (!this.heldKeys.has(note)) {
+          const voice = this.activeVoices.get(note);
+          if (voice) {
+            this.releaseVoiceNode(voice, 0.09);
+            this.activeVoices.delete(note);
+            changed = true;
+          }
+          this.latchedKeys.delete(note);
+        }
+      }
+      if (changed) this.emitVocoderNotesChange();
+    }
+  }
+
+  playVocoderChord(midiNotesArray) {
+    if (!Array.isArray(midiNotesArray) || midiNotesArray.length === 0) return;
+    if (!this.ctx || !this.vocSynthBus || !this.isRunning) return;
+    if (this.sidechainSourceType !== 'synth') return;
+
+    this.clearChordReleaseTimer();
+    this.heldKeys.clear();
+    this.latchedKeys.clear();
+    for (const voice of this.activeVoices.values()) {
+      this.releaseVoiceNode(voice, 0.04);
+    }
+    this.activeVoices.clear();
+
+    const uniqueNotes = Array.from(
+      new Set(midiNotesArray.map((n) => Math.max(0, Math.min(127, Math.round(Number(n) || 0)))))
+    ).slice(0, 8);
+
+    for (const note of uniqueNotes) {
+      const voice = this.spawnVocoderVoice(note, 0.78);
+      if (voice) {
+        this.activeVoices.set(note, voice);
+        this.latchedKeys.add(note);
+      }
+    }
+    this.emitVocoderNotesChange();
+
+    // If Hold is off (and sustain pedal up), gently release chord after 2.4s so quick auditions still ring richly
+    if (!this.vocoderHold && !this.midiSustainDown) {
+      this.chordReleaseTimer = window.setTimeout(() => {
+        this.chordReleaseTimer = null;
+        if (this.vocoderHold || this.midiSustainDown) return;
+        let changed = false;
+        for (const note of uniqueNotes) {
+          if (!this.heldKeys.has(note) && this.activeVoices.has(note)) {
+            const v = this.activeVoices.get(note);
+            this.activeVoices.delete(note);
+            this.latchedKeys.delete(note);
+            if (v) this.releaseVoiceNode(v, 0.16);
+            changed = true;
+          }
+        }
+        if (changed) this.emitVocoderNotesChange();
+      }, 2400);
+    }
+  }
+
+  // --- 5d. Web MIDI API Support ---
+
+  async initMidi() {
+    if (typeof navigator === 'undefined' || typeof navigator.requestMIDIAccess !== 'function') {
+      const status = {
+        supported: false,
+        connected: false,
+        deviceName: '',
+        inputCount: 0,
+        error: 'Web MIDI indisponível neste navegador.',
+      };
+      if (this.callbacks.onMidiStatus) this.callbacks.onMidiStatus(status);
+      return status;
+    }
+
+    try {
+      if (!this.midiAccess) {
+        this.midiAccess = await navigator.requestMIDIAccess({ sysex: false });
+        this.midiAccess.onstatechange = () => this.bindMidiInputs();
+      }
+      return this.bindMidiInputs();
+    } catch (err) {
+      const status = {
+        supported: true,
+        connected: false,
+        deviceName: '',
+        inputCount: 0,
+        error: `Acesso MIDI negado ou indisponível: ${(err && err.message) || 'erro'}`,
+      };
+      if (this.callbacks.onMidiStatus) this.callbacks.onMidiStatus(status);
+      return status;
+    }
+  }
+
+  bindMidiInputs() {
+    if (!this.midiAccess) {
+      return { supported: false, connected: false, deviceName: '', inputCount: 0 };
+    }
+    const inputs = Array.from(this.midiAccess.inputs.values());
+    const activeNames = [];
+
+    for (const input of inputs) {
+      input.onmidimessage = (event) => this.handleMidiMessage(event);
+      if (input.state === 'connected') {
+        activeNames.push(input.name || 'Controlador MIDI');
+      }
+    }
+
+    const status = {
+      supported: true,
+      connected: activeNames.length > 0,
+      deviceName: activeNames[0] || '',
+      inputCount: activeNames.length,
+      error: '',
+    };
+    if (this.callbacks.onMidiStatus) this.callbacks.onMidiStatus(status);
+    return status;
+  }
+
+  handleMidiMessage(event) {
+    const data = event && event.data;
+    if (!data || data.length < 2) return;
+    const status = data[0];
+    const cmd = status & 0xf0;
+    const data1 = data[1];
+    const data2 = data.length > 2 ? data[2] : 0;
+
+    if (cmd === 0x90 && data2 > 0) {
+      // Note On
+      if (this.isRunning && this.sidechainSourceType === 'synth') {
+        this.vocoderNoteOn(data1, data2 / 127);
+      }
+    } else if (cmd === 0x80 || (cmd === 0x90 && data2 === 0)) {
+      // Note Off
+      this.vocoderNoteOff(data1);
+    } else if (cmd === 0xb0 && data1 === 64) {
+      // Sustain Pedal (CC 64)
+      const down = data2 >= 64;
+      this.midiSustainDown = down;
+      if (!down && !this.vocoderHold && this.latchedKeys.size > 0) {
+        let changed = false;
+        for (const note of Array.from(this.latchedKeys)) {
+          if (!this.heldKeys.has(note)) {
+            const voice = this.activeVoices.get(note);
+            if (voice) {
+              this.releaseVoiceNode(voice, 0.09);
+              this.activeVoices.delete(note);
+              changed = true;
+            }
+            this.latchedKeys.delete(note);
+          }
+        }
+        if (changed) this.emitVocoderNotesChange();
+      }
+    }
   }
 }

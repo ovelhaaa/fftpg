@@ -62,8 +62,9 @@ class SpectralLabWorkletProcessor extends AudioWorkletProcessor {
 
   process(inputs, outputs) {
     const input = inputs[0] || [];
+    const sidechain = inputs[1] || [];
     const output = outputs[0] || [];
-    const hasVis = this.engine.processBlock(input, output);
+    const hasVis = this.engine.processBlock(input, output, sidechain);
 
     if (hasVis) {
       const frame = this.engine.consumeVisualFrame();
@@ -75,6 +76,7 @@ class SpectralLabWorkletProcessor extends AudioWorkletProcessor {
         sampleRate: frame.sampleRate,
         peakIn: frame.peakIn,
         peakOut: frame.peakOut,
+        peakSc: frame.peakSc,
       });
     }
 

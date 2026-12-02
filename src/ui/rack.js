@@ -61,6 +61,41 @@ function formatWarpAmount(amount, mode) {
   return `${Math.pow(2, a).toFixed(2)}x`;
 }
 
+// Exponential slider mapping for Vocoder Release (5 ms .. 500 ms)
+const VOC_REL_MIN_SEC = 0.005;
+const VOC_REL_MAX_SEC = 0.5;
+const VOC_REL_RATIO = VOC_REL_MAX_SEC / VOC_REL_MIN_SEC;
+
+function normToVocReleaseSec(norm) {
+  const n = Math.max(0, Math.min(1, Number(norm) || 0));
+  return Number((VOC_REL_MIN_SEC * Math.pow(VOC_REL_RATIO, n)).toFixed(4));
+}
+
+function vocReleaseSecToNorm(sec) {
+  const clamped = Math.max(VOC_REL_MIN_SEC, Math.min(VOC_REL_MAX_SEC, Number(sec) || 0.035));
+  return Math.log(clamped / VOC_REL_MIN_SEC) / Math.log(VOC_REL_RATIO);
+}
+
+function formatVocRelease(sec) {
+  return `${Math.round((Number(sec) || 0.035) * 1000)} ms`;
+}
+
+function formatFormantShift(st) {
+  const v = Number(st) || 0;
+  if (Math.abs(v) < 0.05) return '0.0 st';
+  return `${v > 0 ? '+' : ''}${v.toFixed(1)} st`;
+}
+
+function formatVocRoutingBtn(routing) {
+  return routing === 'sidechainMod' ? 'B (Mod) → A (Car)' : 'A (Mod) → B (Car)';
+}
+
+function formatVocRoutingHint(routing) {
+  return routing === 'sidechainMod'
+    ? 'Sidechain B esculpe Entrada A'
+    : 'Entrada A esculpe Sidechain B';
+}
+
 export class ModularRackUI {
   constructor(rackContainer, flowContainer, callbacks = {}) {
     this.rackContainer = rackContainer;
@@ -226,6 +261,44 @@ export class ModularRackUI {
           phaseBtn.setAttribute('aria-pressed', String(isVocoder));
           phaseBtn.textContent = isVocoder ? 'Phase: Vocoder' : 'Phase: Raw';
         }
+      } else if (id === 'vocoder') {
+        const classicBtn = card.querySelector('[data-role="voc-mode-classic"]');
+        const rawBtn = card.querySelector('[data-role="voc-mode-raw"]');
+        const swapBtn = card.querySelector('[data-role="voc-mode-phaseSwap"]');
+        if (classicBtn) {
+          classicBtn.classList.toggle('is-selected', mod.mode === 'classic');
+          classicBtn.setAttribute('aria-pressed', String(mod.mode === 'classic'));
+        }
+        if (rawBtn) {
+          rawBtn.classList.toggle('is-selected', mod.mode === 'raw');
+          rawBtn.setAttribute('aria-pressed', String(mod.mode === 'raw'));
+        }
+        if (swapBtn) {
+          swapBtn.classList.toggle('is-selected', mod.mode === 'phaseSwap');
+          swapBtn.setAttribute('aria-pressed', String(mod.mode === 'phaseSwap'));
+        }
+
+        const routingBtn = card.querySelector('[data-role="voc-routing-btn"]');
+        if (routingBtn) {
+          const isScMod = mod.routing === 'sidechainMod';
+          routingBtn.classList.toggle('is-accent-active', isScMod);
+          routingBtn.setAttribute('aria-pressed', String(isScMod));
+          routingBtn.textContent = formatVocRoutingBtn(mod.routing);
+        }
+        const routingHint = card.querySelector('[data-role="voc-routing-hint"]');
+        if (routingHint) {
+          routingHint.textContent = formatVocRoutingHint(mod.routing);
+        }
+
+        const bandsRow = card.querySelector('[data-role="voc-bands-row"]');
+        if (bandsRow) {
+          bandsRow.classList.toggle('is-dimmed', mod.mode !== 'classic');
+        }
+        card.querySelectorAll('[data-voc-bands]').forEach((btn) => {
+          const selected = Number(btn.dataset.vocBands) === Number(mod.bands);
+          btn.classList.toggle('is-selected', selected);
+          btn.setAttribute('aria-pressed', String(selected));
+        });
       }
     });
   }
@@ -1161,6 +1234,139 @@ export class ModularRackUI {
 
       actionRow.append(phaseBtn, zeroBtn);
       body.appendChild(actionRow);
+      return;
+    }
+
+    if (id === 'vocoder') {
+      const modeSeg = document.createElement('div');
+      modeSeg.className = 'seg-group seg-group-full';
+      modeSeg.setAttribute('role', 'group');
+      modeSeg.setAttribute('aria-label', 'Modo do Vocoder');
+
+      const modes = [
+        { val: 'classic', label: 'Classic', role: 'voc-mode-classic' },
+        { val: 'raw', label: 'Raw', role: 'voc-mode-raw' },
+        { val: 'phaseSwap', label: 'Phase Swap', role: 'voc-mode-phaseSwap' },
+      ];
+      modes.forEach((m) => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.dataset.role = m.role;
+        btn.className = `seg-btn${mod.mode === m.val ? ' is-selected' : ''}`;
+        btn.setAttribute('aria-pressed', String(mod.mode === m.val));
+        btn.textContent = m.label;
+        btn.addEventListener('click', () => emit('mode', m.val));
+        modeSeg.appendChild(btn);
+      });
+      body.appendChild(modeSeg);
+
+      const routingRow = document.createElement('div');
+      routingRow.className = 'voc-routing-row';
+
+      const isScMod = mod.routing === 'sidechainMod';
+      const routingBtn = document.createElement('button');
+      routingBtn.type = 'button';
+      routingBtn.dataset.role = 'voc-routing-btn';
+      routingBtn.className = `btn-sm${isScMod ? ' is-accent-active' : ''}`;
+      routingBtn.setAttribute('aria-pressed', String(isScMod));
+      routingBtn.textContent = formatVocRoutingBtn(mod.routing);
+      routingBtn.addEventListener('click', () => {
+        const nextRouting =
+          this.state.modules.vocoder.routing === 'sidechainMod' ? 'mainMod' : 'sidechainMod';
+        emit('routing', nextRouting);
+      });
+
+      const routingHint = document.createElement('span');
+      routingHint.className = 'voc-routing-hint';
+      routingHint.dataset.role = 'voc-routing-hint';
+      routingHint.textContent = formatVocRoutingHint(mod.routing);
+
+      routingRow.append(routingBtn, routingHint);
+      body.appendChild(routingRow);
+
+      const bandsRow = document.createElement('div');
+      bandsRow.className = `voc-bands-row${mod.mode !== 'classic' ? ' is-dimmed' : ''}`;
+      bandsRow.dataset.role = 'voc-bands-row';
+
+      const bandsLabel = document.createElement('span');
+      bandsLabel.className = 'control-label';
+      bandsLabel.textContent = 'Bands (Classic)';
+
+      const bandsSeg = document.createElement('div');
+      bandsSeg.className = 'seg-group seg-group-full';
+      bandsSeg.setAttribute('role', 'group');
+      bandsSeg.setAttribute('aria-label', 'Número de bandas do Vocoder');
+
+      [8, 16, 24, 32, 48].forEach((b) => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.dataset.vocBands = String(b);
+        const selected = Number(mod.bands) === b;
+        btn.className = `seg-btn${selected ? ' is-selected' : ''}`;
+        btn.setAttribute('aria-pressed', String(selected));
+        btn.textContent = String(b);
+        btn.addEventListener('click', () => emit('bands', b));
+        bandsSeg.appendChild(btn);
+      });
+
+      bandsRow.append(bandsLabel, bandsSeg);
+      body.appendChild(bandsRow);
+
+      body.appendChild(
+        this.createSliderControl({
+          id: 'ctrl-voc-formant',
+          label: 'Formant Shift',
+          min: -12,
+          max: 12,
+          step: 0.5,
+          value: mod.formantShift,
+          defaultValue: 0,
+          format: formatFormantShift,
+          onInput: (v) => emit('formantShift', v),
+        })
+      );
+
+      body.appendChild(
+        this.createSliderControl({
+          id: 'ctrl-voc-release',
+          label: 'Release',
+          min: 0,
+          max: 1,
+          step: 0.005,
+          value: vocReleaseSecToNorm(mod.release),
+          defaultValue: vocReleaseSecToNorm(0.035),
+          format: (n) => formatVocRelease(normToVocReleaseSec(n)),
+          onInput: (n) => emit('release', normToVocReleaseSec(n)),
+        })
+      );
+
+      body.appendChild(
+        this.createSliderControl({
+          id: 'ctrl-voc-sibilance',
+          label: 'Sibilance',
+          min: 0,
+          max: 1,
+          step: 0.01,
+          value: mod.sibilance,
+          defaultValue: 0.4,
+          format: (v) => `${Math.round(v * 100)}%`,
+          onInput: (v) => emit('sibilance', v),
+        })
+      );
+
+      body.appendChild(
+        this.createSliderControl({
+          id: 'ctrl-voc-mix',
+          label: 'Mix',
+          min: 0,
+          max: 1,
+          step: 0.01,
+          value: mod.mix,
+          defaultValue: 1.0,
+          format: (v) => `${Math.round(v * 100)}%`,
+          onInput: (v) => emit('mix', v),
+        })
+      );
     }
   }
 }
