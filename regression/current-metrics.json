@@ -1,18 +1,138 @@
 {
   "schemaVersion": "m1.1-regression-manifest-v2",
   "label": "current",
-  "generatedAt": "2026-12-02T19:00:41.254Z",
-  "dspCommit": null,
-  "dspCoreSha256": "b8744b7476dd8628",
-  "harnessSha256": "5491fb600af16bd8",
+  "generatedAt": "2026-12-02T23:08:30.415Z",
+  "dspCommit": "327d240ab5f60c89a7bcf788fde84facfe6128dc",
+  "dspCoreSha256": "044e3f2b8c9f47e2",
+  "dspProvenanceMode": "modular",
+  "dspFileCount": 29,
+  "dspManifest": [
+    {
+      "path": "src/dsp/core/fft.js",
+      "sha256": "ff2399e85d2dd8a3"
+    },
+    {
+      "path": "src/dsp/core/math.js",
+      "sha256": "cf1fe95bcde91d31"
+    },
+    {
+      "path": "src/dsp/core/prng.js",
+      "sha256": "41a0848bb3b79682"
+    },
+    {
+      "path": "src/dsp/core/spectral-envelope.js",
+      "sha256": "25436b830022663e"
+    },
+    {
+      "path": "src/dsp/core/spectral-frame.js",
+      "sha256": "dd4999a41459d8a2"
+    },
+    {
+      "path": "src/dsp/core/spectral-interpolation.js",
+      "sha256": "f9369e0a9afaf055"
+    },
+    {
+      "path": "src/dsp/core/spectral-normalization.js",
+      "sha256": "b4c97bf26691aa39"
+    },
+    {
+      "path": "src/dsp/core/stft.js",
+      "sha256": "2be1bf0410f31832"
+    },
+    {
+      "path": "src/dsp/core/windows.js",
+      "sha256": "0faa48086ac9756c"
+    },
+    {
+      "path": "src/dsp/dsp-core.js",
+      "sha256": "5c38d9771aaafcb9"
+    },
+    {
+      "path": "src/dsp/modules/blur.js",
+      "sha256": "3bdad03306cb0deb"
+    },
+    {
+      "path": "src/dsp/modules/contrast.js",
+      "sha256": "61ab90c10d22af6a"
+    },
+    {
+      "path": "src/dsp/modules/decimator.js",
+      "sha256": "ecac99497fa31118"
+    },
+    {
+      "path": "src/dsp/modules/delay.js",
+      "sha256": "b95f4b80389f3db8"
+    },
+    {
+      "path": "src/dsp/modules/filter.js",
+      "sha256": "1d01ab6583561744"
+    },
+    {
+      "path": "src/dsp/modules/math.js",
+      "sha256": "ca88c00a1ed68850"
+    },
+    {
+      "path": "src/dsp/modules/morph.js",
+      "sha256": "7ec2ae8f2e01430e"
+    },
+    {
+      "path": "src/dsp/modules/pan.js",
+      "sha256": "ad8bfa007ebbd5eb"
+    },
+    {
+      "path": "src/dsp/modules/phase.js",
+      "sha256": "0f55180362acccb3"
+    },
+    {
+      "path": "src/dsp/modules/pitch.js",
+      "sha256": "f70063547765c394"
+    },
+    {
+      "path": "src/dsp/modules/quantizer.js",
+      "sha256": "b46a7492d3cd5268"
+    },
+    {
+      "path": "src/dsp/modules/tracer.js",
+      "sha256": "bb6c67dd0130a112"
+    },
+    {
+      "path": "src/dsp/modules/vocoder.js",
+      "sha256": "e79a49ef3966edd0"
+    },
+    {
+      "path": "src/dsp/modules/warp.js",
+      "sha256": "b5b703d22906cf73"
+    },
+    {
+      "path": "src/dsp/registry/module-registry.js",
+      "sha256": "1e7a11018f0caab5"
+    },
+    {
+      "path": "src/dsp/registry/parameter-schema.js",
+      "sha256": "01ebcccb273355d4"
+    },
+    {
+      "path": "src/dsp/runtime/diagnostics.js",
+      "sha256": "efd892cd9cc46da6"
+    },
+    {
+      "path": "src/dsp/runtime/spectral-processor.js",
+      "sha256": "124488c2c85fd14c"
+    },
+    {
+      "path": "src/dsp/runtime/state-lifecycle.js",
+      "sha256": "c14f286bf9968b9f"
+    }
+  ],
+  "harnessSha256": "f4af1c7bcf97a32a",
   "fixtureVersion": "fftpg-fixtures-v1",
   "prngSeed": 1597463007,
   "sampleRate": 48000,
   "durationSec": 2,
   "blockSize": 128,
-  "nodeVersion": "v22.23.5",
-  "isDirtyWorkingTree": null,
-  "gitCommit": null,
+  "nodeVersion": "v24.11.1",
+  "isDirtyWorkingTree": true,
+  "gitCommit": "327d240ab5f60c89a7bcf788fde84facfe6128dc",
   "totalCases": 24,
   "cases": [
     {
@@ -952,6 +1072,688 @@
       "comparisonPrecision": "transition-only",
       "classification": "Caso de Transição M1.1 (Audição Direta)",
       "expectedChangeNote": "Troca de Shimmering Drone → Stereo Bin Prism com mesmo STFT (2048/4x/hann) usando micro-fade anti-clique (6ms/8ms) e latência zero extra."
+    }
+  ],
+  "m3CreativeCases": [
+    {
+      "id": "m3-math-add",
+      "name": "M3 Math: Add (Magnitude)",
+      "category": "m3-creative",
+      "priority": false,
+      "status": "ok",
+      "signalId": "musicalArpStrings",
+      "signalDescription": "Progressão harmônica estéreo (Strings + Arpejo, 4 acordes) (8.0s)",
+      "sidechainId": "organFormantChoir",
+      "config": {
+        "sampleRate": 48000,
+        "fftSize": 2048,
+        "overlap": 4,
+        "windowType": "hann",
+        "dryWet": 1,
+        "latencySamples": 2047
+      },
+      "baselineWavPath": "regression-audio/original/organFormantChoir-8s.wav",
+      "currentWavPath": "regression-audio/m3/m3-math-add.wav",
+      "originalWavPath": "regression-audio/original/musicalArpStrings-8s.wav",
+      "baselineMetrics": null,
+      "currentMetrics": {
+        "peak": 0.758216,
+        "peakL": 0.69765,
+        "peakR": 0.758216,
+        "rms": 0.169345,
+        "rmsL": 0.168785,
+        "rmsR": 0.169904,
+        "rmsDb": -15.42,
+        "crestFactorDb": 13.02,
+        "spectralEnergy": 0.003061,
+        "stereoDiffRms": 0.222094,
+        "nanOrInfCount": 0
+      },
+      "delta": null,
+      "float32Diff": null,
+      "comparisonPrecision": "m3-creative-audition",
+      "classification": "M3 — Creative Spectral Operations (Audição Direta)",
+      "expectedChangeNote": "Soma espectral de magnitudes A + gB·B (compare com Complex Add)."
+    },
+    {
+      "id": "m3-math-complex-add",
+      "name": "M3 Math: Complex Add (ZA + ZB)",
+      "category": "m3-creative",
+      "priority": false,
+      "status": "ok",
+      "signalId": "musicalArpStrings",
+      "signalDescription": "Progressão harmônica estéreo (Strings + Arpejo, 4 acordes) (8.0s)",
+      "sidechainId": "organFormantChoir",
+      "config": {
+        "sampleRate": 48000,
+        "fftSize": 2048,
+        "overlap": 4,
+        "windowType": "hann",
+        "dryWet": 1,
+        "latencySamples": 2047
+      },
+      "baselineWavPath": "regression-audio/original/organFormantChoir-8s.wav",
+      "currentWavPath": "regression-audio/m3/m3-math-complex-add.wav",
+      "originalWavPath": "regression-audio/original/musicalArpStrings-8s.wav",
+      "baselineMetrics": null,
+      "currentMetrics": {
+        "peak": 0.633157,
+        "peakL": 0.633157,
+        "peakR": 0.615327,
+        "rms": 0.140956,
+        "rmsL": 0.141096,
+        "rmsR": 0.140817,
+        "rmsDb": -17.02,
+        "crestFactorDb": 13.05,
+        "spectralEnergy": 0.002742,
+        "stereoDiffRms": 0.144297,
+        "nanOrInfCount": 0
+      },
+      "delta": null,
+      "float32Diff": null,
+      "comparisonPrecision": "m3-creative-audition",
+      "classification": "M3 — Creative Spectral Operations (Audição Direta)",
+      "expectedChangeNote": "Soma complexa ZA + gB·ZB (equivalente espectral à mistura linear com interação de fase)."
+    },
+    {
+      "id": "m3-math-multiply",
+      "name": "M3 Math: Multiply / Cross Mask",
+      "category": "m3-creative",
+      "priority": false,
+      "status": "ok",
+      "signalId": "musicalArpStrings",
+      "signalDescription": "Progressão harmônica estéreo (Strings + Arpejo, 4 acordes) (8.0s)",
+      "sidechainId": "organFormantChoir",
+      "config": {
+        "sampleRate": 48000,
+        "fftSize": 2048,
+        "overlap": 4,
+        "windowType": "hann",
+        "dryWet": 1,
+        "latencySamples": 2047
+      },
+      "baselineWavPath": "regression-audio/original/organFormantChoir-8s.wav",
+      "currentWavPath": "regression-audio/m3/m3-math-multiply.wav",
+      "originalWavPath": "regression-audio/original/musicalArpStrings-8s.wav",
+      "baselineMetrics": null,
+      "currentMetrics": {
+        "peak": 0.46724,
+        "peakL": 0.457228,
+        "peakR": 0.46724,
+        "rms": 0.103032,
+        "rmsL": 0.101821,
+        "rmsR": 0.104228,
+        "rmsDb": -19.74,
+        "crestFactorDb": 13.13,
+        "spectralEnergy": 0.001124,
+        "stereoDiffRms": 0.135683,
+        "nanOrInfCount": 0
+      },
+      "delta": null,
+      "float32Diff": null,
+      "comparisonPrecision": "m3-creative-audition",
+      "classification": "M3 — Creative Spectral Operations (Audição Direta)",
+      "expectedChangeNote": "B como máscara espectral normalizada [0, 1] sobre A (compare com Geometric Mean e Inverse Mask)."
+    },
+    {
+      "id": "m3-math-geometric-mean",
+      "name": "M3 Math: Geometric Mean (Harmonic Intersection)",
+      "category": "m3-creative",
+      "priority": false,
+      "status": "ok",
+      "signalId": "musicalArpStrings",
+      "signalDescription": "Progressão harmônica estéreo (Strings + Arpejo, 4 acordes) (8.0s)",
+      "sidechainId": "organFormantChoir",
+      "config": {
+        "sampleRate": 48000,
+        "fftSize": 2048,
+        "overlap": 4,
+        "windowType": "hann",
+        "dryWet": 1,
+        "latencySamples": 2047
+      },
+      "baselineWavPath": "regression-audio/original/organFormantChoir-8s.wav",
+      "currentWavPath": "regression-audio/m3/m3-math-geometric-mean.wav",
+      "originalWavPath": "regression-audio/original/musicalArpStrings-8s.wav",
+      "baselineMetrics": null,
+      "currentMetrics": {
+        "peak": 0.427965,
+        "peakL": 0.427965,
+        "peakR": 0.418461,
+        "rms": 0.101257,
+        "rmsL": 0.100777,
+        "rmsR": 0.101734,
+        "rmsDb": -19.89,
+        "crestFactorDb": 12.52,
+        "spectralEnergy": 0.001111,
+        "stereoDiffRms": 0.13148,
+        "nanOrInfCount": 0
+      },
+      "delta": null,
+      "float32Diff": null,
+      "comparisonPrecision": "m3-creative-audition",
+      "classification": "M3 — Creative Spectral Operations (Audição Direta)",
+      "expectedChangeNote": "Interseção harmônica suave √(A·B) com sweep lento de Amount."
+    },
+    {
+      "id": "m3-math-subtract",
+      "name": "M3 Math: Subtract (Ghost Subtraction)",
+      "category": "m3-creative",
+      "priority": false,
+      "status": "ok",
+      "signalId": "musicalArpStrings",
+      "signalDescription": "Progressão harmônica estéreo (Strings + Arpejo, 4 acordes) (8.0s)",
+      "sidechainId": "organFormantChoir",
+      "config": {
+        "sampleRate": 48000,
+        "fftSize": 2048,
+        "overlap": 4,
+        "windowType": "hann",
+        "dryWet": 1,
+        "latencySamples": 2047
+      },
+      "baselineWavPath": "regression-audio/original/organFormantChoir-8s.wav",
+      "currentWavPath": "regression-audio/m3/m3-math-subtract.wav",
+      "originalWavPath": "regression-audio/original/musicalArpStrings-8s.wav",
+      "baselineMetrics": null,
+      "currentMetrics": {
+        "peak": 0.322349,
+        "peakL": 0.322349,
+        "peakR": 0.313785,
+        "rms": 0.073565,
+        "rmsL": 0.073752,
+        "rmsR": 0.073377,
+        "rmsDb": -22.67,
+        "crestFactorDb": 12.83,
+        "spectralEnergy": 0.000534,
+        "stereoDiffRms": 0.101502,
+        "nanOrInfCount": 0
+      },
+      "delta": null,
+      "float32Diff": null,
+      "comparisonPrecision": "m3-creative-audition",
+      "classification": "M3 — Creative Spectral Operations (Audição Direta)",
+      "expectedChangeNote": "Remove energia de A nas regiões dominadas por B (compare com Difference)."
+    },
+    {
+      "id": "m3-math-difference",
+      "name": "M3 Math: Difference (|A − B|)",
+      "category": "m3-creative",
+      "priority": false,
+      "status": "ok",
+      "signalId": "musicalArpStrings",
+      "signalDescription": "Progressão harmônica estéreo (Strings + Arpejo, 4 acordes) (8.0s)",
+      "sidechainId": "organFormantChoir",
+      "config": {
+        "sampleRate": 48000,
+        "fftSize": 2048,
+        "overlap": 4,
+        "windowType": "hann",
+        "dryWet": 1,
+        "latencySamples": 2047
+      },
+      "baselineWavPath": "regression-audio/original/organFormantChoir-8s.wav",
+      "currentWavPath": "regression-audio/m3/m3-math-difference.wav",
+      "originalWavPath": "regression-audio/original/musicalArpStrings-8s.wav",
+      "baselineMetrics": null,
+      "currentMetrics": {
+        "peak": 0.426396,
+        "peakL": 0.378474,
+        "peakR": 0.426396,
+        "rms": 0.088066,
+        "rmsL": 0.088404,
+        "rmsR": 0.087727,
+        "rmsDb": -21.1,
+        "crestFactorDb": 13.7,
+        "spectralEnergy": 0.000787,
+        "stereoDiffRms": 0.119397,
+        "nanOrInfCount": 0
+      },
+      "delta": null,
+      "float32Diff": null,
+      "comparisonPrecision": "m3-creative-audition",
+      "classification": "M3 — Creative Spectral Operations (Audição Direta)",
+      "expectedChangeNote": "Destaca diferenças absolutas entre A e B."
+    },
+    {
+      "id": "m3-math-inverse-mask",
+      "name": "M3 Math: Inverse Mask (Negative Choir)",
+      "category": "m3-creative",
+      "priority": false,
+      "status": "ok",
+      "signalId": "musicalArpStrings",
+      "signalDescription": "Progressão harmônica estéreo (Strings + Arpejo, 4 acordes) (8.0s)",
+      "sidechainId": "organFormantChoir",
+      "config": {
+        "sampleRate": 48000,
+        "fftSize": 2048,
+        "overlap": 4,
+        "windowType": "hann",
+        "dryWet": 1,
+        "latencySamples": 2047
+      },
+      "baselineWavPath": "regression-audio/original/organFormantChoir-8s.wav",
+      "currentWavPath": "regression-audio/m3/m3-math-inverse-mask.wav",
+      "originalWavPath": "regression-audio/original/musicalArpStrings-8s.wav",
+      "baselineMetrics": null,
+      "currentMetrics": {
+        "peak": 0.369924,
+        "peakL": 0.36615,
+        "peakR": 0.369924,
+        "rms": 0.079029,
+        "rmsL": 0.079437,
+        "rmsR": 0.078618,
+        "rmsDb": -22.04,
+        "crestFactorDb": 13.41,
+        "spectralEnergy": 0.000629,
+        "stereoDiffRms": 0.107756,
+        "nanOrInfCount": 0
+      },
+      "delta": null,
+      "float32Diff": null,
+      "comparisonPrecision": "m3-creative-audition",
+      "classification": "M3 — Creative Spectral Operations (Audição Direta)",
+      "expectedChangeNote": "Máscara inversa A × (1 − Bnorm) abrindo espaços complementares."
+    },
+    {
+      "id": "m3-math-complex-multiply",
+      "name": "M3 Math: Complex Multiply (Spectral Ring)",
+      "category": "m3-creative",
+      "priority": false,
+      "status": "ok",
+      "signalId": "musicalArpStrings",
+      "signalDescription": "Progressão harmônica estéreo (Strings + Arpejo, 4 acordes) (8.0s)",
+      "sidechainId": "organFormantChoir",
+      "config": {
+        "sampleRate": 48000,
+        "fftSize": 2048,
+        "overlap": 4,
+        "windowType": "hann",
+        "dryWet": 1,
+        "latencySamples": 2047
+      },
+      "baselineWavPath": "regression-audio/original/organFormantChoir-8s.wav",
+      "currentWavPath": "regression-audio/m3/m3-math-complex-multiply.wav",
+      "originalWavPath": "regression-audio/original/musicalArpStrings-8s.wav",
+      "baselineMetrics": null,
+      "currentMetrics": {
+        "peak": 0.210221,
+        "peakL": 0.210221,
+        "peakR": 0.201721,
+        "rms": 0.04508,
+        "rmsL": 0.044197,
+        "rmsR": 0.045947,
+        "rmsDb": -26.92,
+        "crestFactorDb": 13.37,
+        "spectralEnergy": 0.000216,
+        "stereoDiffRms": 0.059165,
+        "nanOrInfCount": 0
+      },
+      "delta": null,
+      "float32Diff": null,
+      "comparisonPrecision": "m3-creative-audition",
+      "classification": "M3 — Creative Spectral Operations (Audição Direta)",
+      "expectedChangeNote": "Multiplicação complexa ZA × ZBnorm com características metálicas/aneladas."
+    },
+    {
+      "id": "m3-morph-linear-sweep",
+      "name": "M3 Morph: Linear Magnitude (Sweep 0→1→0)",
+      "category": "m3-creative",
+      "priority": false,
+      "status": "ok",
+      "signalId": "musicalArpStrings",
+      "signalDescription": "Progressão harmônica estéreo (Strings + Arpejo, 4 acordes) (8.0s)",
+      "sidechainId": "organFormantChoir",
+      "config": {
+        "sampleRate": 48000,
+        "fftSize": 2048,
+        "overlap": 4,
+        "windowType": "hann",
+        "dryWet": 1,
+        "latencySamples": 2047
+      },
+      "baselineWavPath": "regression-audio/original/organFormantChoir-8s.wav",
+      "currentWavPath": "regression-audio/m3/m3-morph-linear-sweep.wav",
+      "originalWavPath": "regression-audio/original/musicalArpStrings-8s.wav",
+      "baselineMetrics": null,
+      "currentMetrics": {
+        "peak": 0.417095,
+        "peakL": 0.417095,
+        "peakR": 0.407214,
+        "rms": 0.09988,
+        "rmsL": 0.099471,
+        "rmsR": 0.100286,
+        "rmsDb": -20.01,
+        "crestFactorDb": 12.42,
+        "spectralEnergy": 0.0016,
+        "stereoDiffRms": 0.075688,
+        "nanOrInfCount": 0
+      },
+      "delta": null,
+      "float32Diff": null,
+      "comparisonPrecision": "m3-creative-audition",
+      "classification": "M3 — Creative Spectral Operations (Audição Direta)",
+      "expectedChangeNote": "Interpolação linear de magnitude com varredura contínua 0→1→0 (compare com Log e Power)."
+    },
+    {
+      "id": "m3-morph-log-sweep",
+      "name": "M3 Morph: Logarithmic Magnitude (Sweep 0→1→0)",
+      "category": "m3-creative",
+      "priority": false,
+      "status": "ok",
+      "signalId": "musicalArpStrings",
+      "signalDescription": "Progressão harmônica estéreo (Strings + Arpejo, 4 acordes) (8.0s)",
+      "sidechainId": "organFormantChoir",
+      "config": {
+        "sampleRate": 48000,
+        "fftSize": 2048,
+        "overlap": 4,
+        "windowType": "hann",
+        "dryWet": 1,
+        "latencySamples": 2047
+      },
+      "baselineWavPath": "regression-audio/original/organFormantChoir-8s.wav",
+      "currentWavPath": "regression-audio/m3/m3-morph-log-sweep.wav",
+      "originalWavPath": "regression-audio/original/musicalArpStrings-8s.wav",
+      "baselineMetrics": null,
+      "currentMetrics": {
+        "peak": 0.466138,
+        "peakL": 0.466138,
+        "peakR": 0.429874,
+        "rms": 0.099157,
+        "rmsL": 0.098593,
+        "rmsR": 0.099718,
+        "rmsDb": -20.07,
+        "crestFactorDb": 13.44,
+        "spectralEnergy": 0.001609,
+        "stereoDiffRms": 0.070403,
+        "nanOrInfCount": 0
+      },
+      "delta": null,
+      "float32Diff": null,
+      "comparisonPrecision": "m3-creative-audition",
+      "classification": "M3 — Creative Spectral Operations (Audição Direta)",
+      "expectedChangeNote": "Interpolação geométrica (log) com varredura 0→1→0 — realça regiões comuns."
+    },
+    {
+      "id": "m3-morph-power-sweep",
+      "name": "M3 Morph: Power Morph (Sweep 0→1→0)",
+      "category": "m3-creative",
+      "priority": false,
+      "status": "ok",
+      "signalId": "musicalArpStrings",
+      "signalDescription": "Progressão harmônica estéreo (Strings + Arpejo, 4 acordes) (8.0s)",
+      "sidechainId": "organFormantChoir",
+      "config": {
+        "sampleRate": 48000,
+        "fftSize": 2048,
+        "overlap": 4,
+        "windowType": "hann",
+        "dryWet": 1,
+        "latencySamples": 2047
+      },
+      "baselineWavPath": "regression-audio/original/organFormantChoir-8s.wav",
+      "currentWavPath": "regression-audio/m3/m3-morph-power-sweep.wav",
+      "originalWavPath": "regression-audio/original/musicalArpStrings-8s.wav",
+      "baselineMetrics": null,
+      "currentMetrics": {
+        "peak": 0.448223,
+        "peakL": 0.448223,
+        "peakR": 0.429945,
+        "rms": 0.10665,
+        "rmsL": 0.106351,
+        "rmsR": 0.106949,
+        "rmsDb": -19.44,
+        "crestFactorDb": 12.47,
+        "spectralEnergy": 0.001798,
+        "stereoDiffRms": 0.084306,
+        "nanOrInfCount": 0
+      },
+      "delta": null,
+      "float32Diff": null,
+      "comparisonPrecision": "m3-creative-audition",
+      "classification": "M3 — Creative Spectral Operations (Audição Direta)",
+      "expectedChangeNote": "Interpolação no domínio de potência √((1-m)A² + mB²) com varredura 0→1→0."
+    },
+    {
+      "id": "m3-morph-envelope-sweep",
+      "name": "M3 Morph: Envelope Morph (Glass to Choir, Sweep)",
+      "category": "m3-creative",
+      "priority": false,
+      "status": "ok",
+      "signalId": "musicalArpStrings",
+      "signalDescription": "Progressão harmônica estéreo (Strings + Arpejo, 4 acordes) (8.0s)",
+      "sidechainId": "organFormantChoir",
+      "config": {
+        "sampleRate": 48000,
+        "fftSize": 2048,
+        "overlap": 4,
+        "windowType": "hann",
+        "dryWet": 1,
+        "latencySamples": 2047
+      },
+      "baselineWavPath": "regression-audio/original/organFormantChoir-8s.wav",
+      "currentWavPath": "regression-audio/m3/m3-morph-envelope-sweep.wav",
+      "originalWavPath": "regression-audio/original/musicalArpStrings-8s.wav",
+      "baselineMetrics": null,
+      "currentMetrics": {
+        "peak": 0.422561,
+        "peakL": 0.408462,
+        "peakR": 0.422561,
+        "rms": 0.105469,
+        "rmsL": 0.105585,
+        "rmsR": 0.105353,
+        "rmsDb": -19.54,
+        "crestFactorDb": 12.06,
+        "spectralEnergy": 0.00124,
+        "stereoDiffRms": 0.134233,
+        "nanOrInfCount": 0
+      },
+      "delta": null,
+      "float32Diff": null,
+      "comparisonPrecision": "m3-creative-audition",
+      "classification": "M3 — Creative Spectral Operations (Audição Direta)",
+      "expectedChangeNote": "Transfere envelope/formantes de B sobre a estrutura harmônica fina de A."
+    },
+    {
+      "id": "m3-morph-detail-sweep",
+      "name": "M3 Morph: Detail Morph (Sweep 0→1→0)",
+      "category": "m3-creative",
+      "priority": false,
+      "status": "ok",
+      "signalId": "musicalArpStrings",
+      "signalDescription": "Progressão harmônica estéreo (Strings + Arpejo, 4 acordes) (8.0s)",
+      "sidechainId": "organFormantChoir",
+      "config": {
+        "sampleRate": 48000,
+        "fftSize": 2048,
+        "overlap": 4,
+        "windowType": "hann",
+        "dryWet": 1,
+        "latencySamples": 2047
+      },
+      "baselineWavPath": "regression-audio/original/organFormantChoir-8s.wav",
+      "currentWavPath": "regression-audio/m3/m3-morph-detail-sweep.wav",
+      "originalWavPath": "regression-audio/original/musicalArpStrings-8s.wav",
+      "baselineMetrics": null,
+      "currentMetrics": {
+        "peak": 0.502894,
+        "peakL": 0.502894,
+        "peakR": 0.47271,
+        "rms": 0.102734,
+        "rmsL": 0.101922,
+        "rmsR": 0.10354,
+        "rmsDb": -19.77,
+        "crestFactorDb": 13.8,
+        "spectralEnergy": 0.001649,
+        "stereoDiffRms": 0.083717,
+        "nanOrInfCount": 0
+      },
+      "delta": null,
+      "float32Diff": null,
+      "comparisonPrecision": "m3-creative-audition",
+      "classification": "M3 — Creative Spectral Operations (Audição Direta)",
+      "expectedChangeNote": "Preserva o envelope de A enquanto interpola detalhes residuais de B."
+    },
+    {
+      "id": "m3-contrast-enhance",
+      "name": "M3 Contrast: Enhance Peaks (Harmonic Microscope)",
+      "category": "m3-creative",
+      "priority": false,
+      "status": "ok",
+      "signalId": "percTextureCombo",
+      "signalDescription": "Percussão sintética + base harmônica sustentada (8.0s)",
+      "sidechainId": null,
+      "config": {
+        "sampleRate": 48000,
+        "fftSize": 2048,
+        "overlap": 4,
+        "windowType": "hann",
+        "dryWet": 1,
+        "latencySamples": 2047
+      },
+      "baselineWavPath": null,
+      "currentWavPath": "regression-audio/m3/m3-contrast-enhance.wav",
+      "originalWavPath": "regression-audio/original/percTextureCombo-8s.wav",
+      "baselineMetrics": null,
+      "currentMetrics": {
+        "peak": 0.920057,
+        "peakL": 0.847075,
+        "peakR": 0.920057,
+        "rms": 0.115967,
+        "rmsL": 0.116286,
+        "rmsR": 0.115647,
+        "rmsDb": -18.71,
+        "crestFactorDb": 17.99,
+        "spectralEnergy": 0.002525,
+        "stereoDiffRms": 0.01126,
+        "nanOrInfCount": 0
+      },
+      "delta": null,
+      "float32Diff": null,
+      "comparisonPrecision": "m3-creative-audition",
+      "classification": "M3 — Creative Spectral Operations (Audição Direta)",
+      "expectedChangeNote": "Expande contraste entre picos harmônicos e vales em torno do envelope local (compare com Flatten)."
+    },
+    {
+      "id": "m3-contrast-flatten",
+      "name": "M3 Contrast: Flatten (Spectral Fog)",
+      "category": "m3-creative",
+      "priority": false,
+      "status": "ok",
+      "signalId": "percTextureCombo",
+      "signalDescription": "Percussão sintética + base harmônica sustentada (8.0s)",
+      "sidechainId": null,
+      "config": {
+        "sampleRate": 48000,
+        "fftSize": 2048,
+        "overlap": 4,
+        "windowType": "hann",
+        "dryWet": 1,
+        "latencySamples": 2047
+      },
+      "baselineWavPath": null,
+      "currentWavPath": "regression-audio/m3/m3-contrast-flatten.wav",
+      "originalWavPath": "regression-audio/original/percTextureCombo-8s.wav",
+      "baselineMetrics": null,
+      "currentMetrics": {
+        "peak": 0.699769,
+        "peakL": 0.699769,
+        "peakR": 0.699769,
+        "rms": 0.100452,
+        "rmsL": 0.100545,
+        "rmsR": 0.10036,
+        "rmsDb": -19.96,
+        "crestFactorDb": 16.86,
+        "spectralEnergy": 0.001896,
+        "stereoDiffRms": 0.008756,
+        "nanOrInfCount": 0
+      },
+      "delta": null,
+      "float32Diff": null,
+      "comparisonPrecision": "m3-creative-audition",
+      "classification": "M3 — Creative Spectral Operations (Audição Direta)",
+      "expectedChangeNote": "Comprime contraste espectral aproximando bins do envelope local."
+    },
+    {
+      "id": "m3-contrast-excavate",
+      "name": "M3 Contrast: Excavate (Vales Profundos)",
+      "category": "m3-creative",
+      "priority": false,
+      "status": "ok",
+      "signalId": "percTextureCombo",
+      "signalDescription": "Percussão sintética + base harmônica sustentada (8.0s)",
+      "sidechainId": null,
+      "config": {
+        "sampleRate": 48000,
+        "fftSize": 2048,
+        "overlap": 4,
+        "windowType": "hann",
+        "dryWet": 1,
+        "latencySamples": 2047
+      },
+      "baselineWavPath": null,
+      "currentWavPath": "regression-audio/m3/m3-contrast-excavate.wav",
+      "originalWavPath": "regression-audio/original/percTextureCombo-8s.wav",
+      "baselineMetrics": null,
+      "currentMetrics": {
+        "peak": 0.672963,
+        "peakL": 0.651743,
+        "peakR": 0.672963,
+        "rms": 0.101959,
+        "rmsL": 0.101997,
+        "rmsR": 0.101921,
+        "rmsDb": -19.83,
+        "crestFactorDb": 16.39,
+        "spectralEnergy": 0.001954,
+        "stereoDiffRms": 0.008047,
+        "nanOrInfCount": 0
+      },
+      "delta": null,
+      "float32Diff": null,
+      "comparisonPrecision": "m3-creative-audition",
+      "classification": "M3 — Creative Spectral Operations (Audição Direta)",
+      "expectedChangeNote": "Atenua regiões abaixo da referência espectral (compare com Reveal Details)."
+    },
+    {
+      "id": "m3-contrast-reveal",
+      "name": "M3 Contrast: Reveal Details (Buried Details)",
+      "category": "m3-creative",
+      "priority": false,
+      "status": "ok",
+      "signalId": "percTextureCombo",
+      "signalDescription": "Percussão sintética + base harmônica sustentada (8.0s)",
+      "sidechainId": null,
+      "config": {
+        "sampleRate": 48000,
+        "fftSize": 2048,
+        "overlap": 4,
+        "windowType": "hann",
+        "dryWet": 1,
+        "latencySamples": 2047
+      },
+      "baselineWavPath": null,
+      "currentWavPath": "regression-audio/m3/m3-contrast-reveal.wav",
+      "originalWavPath": "regression-audio/original/percTextureCombo-8s.wav",
+      "baselineMetrics": null,
+      "currentMetrics": {
+        "peak": 0.693758,
+        "peakL": 0.693142,
+        "peakR": 0.693758,
+        "rms": 0.103037,
+        "rmsL": 0.10309,
+        "rmsR": 0.102983,
+        "rmsDb": -19.74,
+        "crestFactorDb": 16.56,
+        "spectralEnergy": 0.001995,
+        "stereoDiffRms": 0.008575,
+        "nanOrInfCount": 0
+      },
+      "delta": null,
+      "float32Diff": null,
+      "comparisonPrecision": "m3-creative-audition",
+      "classification": "M3 — Creative Spectral Operations (Audição Direta)",
+      "expectedChangeNote": "Eleva componentes espectrais discretos com gate contra ruído em silêncio."
     }
   ]
 }
