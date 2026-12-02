@@ -23,7 +23,7 @@ import { pathToFileURL, fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
 import { createDspBundle } from '../src/dsp/dsp-core.js';
 import { createSpectralLabWorkletProcessorClass } from '../src/dsp/worklet-loader.js';
-import { FACTORY_PRESETS, createDefaultState, cloneState } from '../src/dsp/presets.js';
+import { FACTORY_PRESETS, LEGACY_M2_PRESET_IDS, createDefaultState, cloneState } from '../src/dsp/presets.js';
 import { DEFAULT_PRNG_SEED, generateReferenceSignal } from '../src/dsp/fixtures.js';
 
 export const SAMPLE_RATE = 48000;
@@ -478,7 +478,8 @@ function buildRenderCases(): RenderCase[] {
     },
   };
 
-  for (const preset of FACTORY_PRESETS) {
+  const legacyPresets = FACTORY_PRESETS.filter((p) => LEGACY_M2_PRESET_IDS.includes(p.id));
+  for (const preset of legacyPresets) {
     const map = presetSignalMap[preset.id] || {
       signalId: 'harmonicChords',
       note: 'Verificação geral de regressão',
@@ -850,6 +851,321 @@ function renderTransitionAuditionCases(Radix2FFT: any, transOutDir: string, orig
   return results;
 }
 
+const M3_AUDITION_DURATION_SEC = 8.0;
+
+function renderM3CreativeAuditionCases(
+  bundle: { Radix2FFT: any; SpectralProcessor: any },
+  m3OutDir: string,
+  origOutDir: string
+) {
+  fs.mkdirSync(m3OutDir, { recursive: true });
+  const results: any[] = [];
+
+  const specs: Array<{
+    id: string;
+    name: string;
+    signalId: string;
+    sidechainId?: string;
+    note: string;
+    configure: (engine: any) => void;
+    onProgress?: (engine: any, tNorm: number) => void;
+  }> = [
+    // Spectral Math comparisons (Sec 54)
+    {
+      id: 'm3-math-add',
+      name: 'M3 Math: Add (Magnitude)',
+      signalId: 'musicalArpStrings',
+      sidechainId: 'organFormantChoir',
+      note: 'Soma espectral de magnitudes A + gB·B (compare com Complex Add).',
+      configure: (e) => {
+        const st = buildIsolatedModuleState('math', { operation: 'add', amount: 0.85, normalization: 'energyMatch' });
+        e.applyFullState(st);
+      },
+    },
+    {
+      id: 'm3-math-complex-add',
+      name: 'M3 Math: Complex Add (ZA + ZB)',
+      signalId: 'musicalArpStrings',
+      sidechainId: 'organFormantChoir',
+      note: 'Soma complexa ZA + gB·ZB (equivalente espectral à mistura linear com interação de fase).',
+      configure: (e) => {
+        const st = buildIsolatedModuleState('math', { operation: 'complexAdd', amount: 0.85, normalization: 'energyMatch', phaseMode: 'complex' });
+        e.applyFullState(st);
+      },
+    },
+    {
+      id: 'm3-math-multiply',
+      name: 'M3 Math: Multiply / Cross Mask',
+      signalId: 'musicalArpStrings',
+      sidechainId: 'organFormantChoir',
+      note: 'B como máscara espectral normalizada [0, 1] sobre A (compare com Geometric Mean e Inverse Mask).',
+      configure: (e) => {
+        const st = buildIsolatedModuleState('math', { operation: 'multiply', amount: 1.0, normalization: 'mask01', outputComp: true });
+        e.applyFullState(st);
+      },
+    },
+    {
+      id: 'm3-math-geometric-mean',
+      name: 'M3 Math: Geometric Mean (Harmonic Intersection)',
+      signalId: 'musicalArpStrings',
+      sidechainId: 'organFormantChoir',
+      note: 'Interseção harmônica suave √(A·B) com sweep lento de Amount.',
+      configure: (e) => {
+        const st = buildIsolatedModuleState('math', { operation: 'geometricMean', amount: 0.0, normalization: 'energyMatch', outputComp: true });
+        e.applyFullState(st);
+      },
+      onProgress: (e, t) => e.setModuleParam('math', 'amount', Math.sin(Math.PI * t)),
+    },
+    {
+      id: 'm3-math-subtract',
+      name: 'M3 Math: Subtract (Ghost Subtraction)',
+      signalId: 'musicalArpStrings',
+      sidechainId: 'organFormantChoir',
+      note: 'Remove energia de A nas regiões dominadas por B (compare com Difference).',
+      configure: (e) => {
+        const st = buildIsolatedModuleState('math', { operation: 'subtract', amount: 0.95, normalization: 'energyMatch' });
+        e.applyFullState(st);
+      },
+    },
+    {
+      id: 'm3-math-difference',
+      name: 'M3 Math: Difference (|A − B|)',
+      signalId: 'musicalArpStrings',
+      sidechainId: 'organFormantChoir',
+      note: 'Destaca diferenças absolutas entre A e B.',
+      configure: (e) => {
+        const st = buildIsolatedModuleState('math', { operation: 'difference', amount: 0.95, normalization: 'energyMatch' });
+        e.applyFullState(st);
+      },
+    },
+    {
+      id: 'm3-math-inverse-mask',
+      name: 'M3 Math: Inverse Mask (Negative Choir)',
+      signalId: 'musicalArpStrings',
+      sidechainId: 'organFormantChoir',
+      note: 'Máscara inversa A × (1 − Bnorm) abrindo espaços complementares.',
+      configure: (e) => {
+        const st = buildIsolatedModuleState('math', { operation: 'inverseMask', amount: 0.95, normalization: 'mask01' });
+        e.applyFullState(st);
+      },
+    },
+    {
+      id: 'm3-math-complex-multiply',
+      name: 'M3 Math: Complex Multiply (Spectral Ring)',
+      signalId: 'musicalArpStrings',
+      sidechainId: 'organFormantChoir',
+      note: 'Multiplicação complexa ZA × ZBnorm com características metálicas/aneladas.',
+      configure: (e) => {
+        const st = buildIsolatedModuleState('math', { operation: 'complexMultiply', amount: 0.9, normalization: 'mask01', phaseMode: 'complex', outputComp: true });
+        e.applyFullState(st);
+      },
+    },
+
+    // Spectral Morph comparisons (Sec 54, with 0 -> 1 -> 0 Morph sweep!)
+    {
+      id: 'm3-morph-linear-sweep',
+      name: 'M3 Morph: Linear Magnitude (Sweep 0→1→0)',
+      signalId: 'musicalArpStrings',
+      sidechainId: 'organFormantChoir',
+      note: 'Interpolação linear de magnitude com varredura contínua 0→1→0 (compare com Log e Power).',
+      configure: (e) => {
+        const st = buildIsolatedModuleState('morph', { mode: 'linear', morph: 0.0, normalization: 'energyMatch', phaseMode: 'energyWeighted' });
+        e.applyFullState(st);
+      },
+      onProgress: (e, t) => e.setModuleParam('morph', 'morph', Math.sin(Math.PI * t)),
+    },
+    {
+      id: 'm3-morph-log-sweep',
+      name: 'M3 Morph: Logarithmic Magnitude (Sweep 0→1→0)',
+      signalId: 'musicalArpStrings',
+      sidechainId: 'organFormantChoir',
+      note: 'Interpolação geométrica (log) com varredura 0→1→0 — realça regiões comuns.',
+      configure: (e) => {
+        const st = buildIsolatedModuleState('morph', { mode: 'log', morph: 0.0, normalization: 'energyMatch', phaseMode: 'energyWeighted', outputComp: true });
+        e.applyFullState(st);
+      },
+      onProgress: (e, t) => e.setModuleParam('morph', 'morph', Math.sin(Math.PI * t)),
+    },
+    {
+      id: 'm3-morph-power-sweep',
+      name: 'M3 Morph: Power Morph (Sweep 0→1→0)',
+      signalId: 'musicalArpStrings',
+      sidechainId: 'organFormantChoir',
+      note: 'Interpolação no domínio de potência √((1-m)A² + mB²) com varredura 0→1→0.',
+      configure: (e) => {
+        const st = buildIsolatedModuleState('morph', { mode: 'power', morph: 0.0, normalization: 'energyMatch', phaseMode: 'energyWeighted' });
+        e.applyFullState(st);
+      },
+      onProgress: (e, t) => e.setModuleParam('morph', 'morph', Math.sin(Math.PI * t)),
+    },
+    {
+      id: 'm3-morph-envelope-sweep',
+      name: 'M3 Morph: Envelope Morph (Glass to Choir, Sweep)',
+      signalId: 'musicalArpStrings',
+      sidechainId: 'organFormantChoir',
+      note: 'Transfere envelope/formantes de B sobre a estrutura harmônica fina de A.',
+      configure: (e) => {
+        const st = buildIsolatedModuleState('morph', { mode: 'envelope', morph: 0.0, normalization: 'energyMatch', phaseMode: 'phaseA', envResolution: 24, envSmooth: 2, outputComp: true });
+        e.applyFullState(st);
+      },
+      onProgress: (e, t) => e.setModuleParam('morph', 'morph', Math.sin(Math.PI * t)),
+    },
+    {
+      id: 'm3-morph-detail-sweep',
+      name: 'M3 Morph: Detail Morph (Sweep 0→1→0)',
+      signalId: 'musicalArpStrings',
+      sidechainId: 'organFormantChoir',
+      note: 'Preserva o envelope de A enquanto interpola detalhes residuais de B.',
+      configure: (e) => {
+        const st = buildIsolatedModuleState('morph', { mode: 'detail', morph: 0.0, normalization: 'energyMatch', phaseMode: 'energyWeighted', envResolution: 16, envSmooth: 2, outputComp: true });
+        e.applyFullState(st);
+      },
+      onProgress: (e, t) => e.setModuleParam('morph', 'morph', Math.sin(Math.PI * t)),
+    },
+
+    // Spectral Contrast comparisons (Sec 54)
+    {
+      id: 'm3-contrast-enhance',
+      name: 'M3 Contrast: Enhance Peaks (Harmonic Microscope)',
+      signalId: 'percTextureCombo',
+      note: 'Expande contraste entre picos harmônicos e vales em torno do envelope local (compare com Flatten).',
+      configure: (e) => {
+        const st = buildIsolatedModuleState('contrast', { mode: 'enhancePeaks', amount: 0.85, contrast: 2.2, width: 0.45, stereoMode: 'linked', outputComp: true });
+        e.applyFullState(st);
+      },
+    },
+    {
+      id: 'm3-contrast-flatten',
+      name: 'M3 Contrast: Flatten (Spectral Fog)',
+      signalId: 'percTextureCombo',
+      note: 'Comprime contraste espectral aproximando bins do envelope local.',
+      configure: (e) => {
+        const st = buildIsolatedModuleState('contrast', { mode: 'flatten', amount: 0.9, contrast: 2.6, width: 0.65, stereoMode: 'linked', outputComp: true });
+        e.applyFullState(st);
+      },
+    },
+    {
+      id: 'm3-contrast-excavate',
+      name: 'M3 Contrast: Excavate (Vales Profundos)',
+      signalId: 'percTextureCombo',
+      note: 'Atenua regiões abaixo da referência espectral (compare com Reveal Details).',
+      configure: (e) => {
+        const st = buildIsolatedModuleState('contrast', { mode: 'excavate', amount: 0.9, contrast: 2.3, width: 0.45, threshold: 1.1, stereoMode: 'linked', outputComp: true });
+        e.applyFullState(st);
+      },
+    },
+    {
+      id: 'm3-contrast-reveal',
+      name: 'M3 Contrast: Reveal Details (Buried Details)',
+      signalId: 'percTextureCombo',
+      note: 'Eleva componentes espectrais discretos com gate contra ruído em silêncio.',
+      configure: (e) => {
+        const st = buildIsolatedModuleState('contrast', { mode: 'revealDetails', amount: 0.85, contrast: 2.0, width: 0.55, maxGain: 2.8, stereoMode: 'linked', outputComp: true });
+        e.applyFullState(st);
+      },
+    },
+  ];
+
+  const writtenOrig = new Set<string>();
+
+  for (const spec of specs) {
+    const sig = generateReferenceSignal(spec.signalId, SAMPLE_RATE, M3_AUDITION_DURATION_SEC, DEFAULT_PRNG_SEED);
+    const scSig = spec.sidechainId
+      ? generateReferenceSignal(spec.sidechainId, SAMPLE_RATE, M3_AUDITION_DURATION_SEC, DEFAULT_PRNG_SEED + 77)
+      : null;
+
+    const totalSamples = sig.left.length;
+    const outL = new Float32Array(totalSamples);
+    const outR = new Float32Array(totalSamples);
+
+    const engine = new bundle.SpectralProcessor(SAMPLE_RATE, { fftSize: 2048, overlap: 4, windowType: 'hann', dryWet: 1.0 });
+    spec.configure(engine);
+
+    const inL = new Float32Array(BLOCK_SIZE);
+    const inR = new Float32Array(BLOCK_SIZE);
+    const scL = new Float32Array(BLOCK_SIZE);
+    const scR = new Float32Array(BLOCK_SIZE);
+    const oL = new Float32Array(BLOCK_SIZE);
+    const oR = new Float32Array(BLOCK_SIZE);
+
+    for (let offset = 0; offset < totalSamples; offset += BLOCK_SIZE) {
+      if (spec.onProgress) {
+        spec.onProgress(engine, offset / totalSamples);
+      }
+      const len = Math.min(BLOCK_SIZE, totalSamples - offset);
+      inL.fill(0);
+      inR.fill(0);
+      inL.set(sig.left.subarray(offset, offset + len), 0);
+      inR.set(sig.right.subarray(offset, offset + len), 0);
+      let scArg: Float32Array[] | null = null;
+      if (scSig) {
+        scL.fill(0);
+        scR.fill(0);
+        scL.set(scSig.left.subarray(offset, offset + len), 0);
+        scR.set(scSig.right.subarray(offset, offset + len), 0);
+        scArg = [scL.subarray(0, len), scR.subarray(0, len)];
+      }
+      oL.fill(0);
+      oR.fill(0);
+      engine.processBlock([inL.subarray(0, len), inR.subarray(0, len)], [oL.subarray(0, len), oR.subarray(0, len)], scArg);
+      outL.set(oL.subarray(0, len), offset);
+      outR.set(oR.subarray(0, len), offset);
+    }
+
+    const wavRelPath = `regression-audio/m3/${spec.id}.wav`;
+    fs.writeFileSync(path.join(m3OutDir, `${spec.id}.wav`), encodeStereoWav16(outL, outR, SAMPLE_RATE));
+
+    const origKey = `${spec.signalId}-8s`;
+    const origRelPath = `regression-audio/original/${origKey}.wav`;
+    if (!writtenOrig.has(origKey)) {
+      fs.writeFileSync(path.join(origOutDir, `${origKey}.wav`), encodeStereoWav16(sig.left, sig.right, SAMPLE_RATE));
+      writtenOrig.add(origKey);
+    }
+
+    let scRelPath: string | null = null;
+    if (scSig && spec.sidechainId) {
+      const scKey = `${spec.sidechainId}-8s`;
+      scRelPath = `regression-audio/original/${scKey}.wav`;
+      if (!writtenOrig.has(scKey)) {
+        fs.writeFileSync(path.join(origOutDir, `${scKey}.wav`), encodeStereoWav16(scSig.left, scSig.right, SAMPLE_RATE));
+        writtenOrig.add(scKey);
+      }
+    }
+
+    results.push({
+      id: spec.id,
+      name: spec.name,
+      category: 'm3-creative',
+      priority: false,
+      status: 'ok',
+      signalId: spec.signalId,
+      signalDescription: `${sig.description} (8.0s)`,
+      sidechainId: spec.sidechainId || null,
+      config: {
+        sampleRate: SAMPLE_RATE,
+        fftSize: 2048,
+        overlap: 4,
+        windowType: 'hann',
+        dryWet: 1.0,
+        latencySamples: 2047,
+      },
+      // Slot 2 plays isolated Sidechain B when available for direct A/B/Effect audition
+      baselineWavPath: scRelPath,
+      currentWavPath: wavRelPath,
+      originalWavPath: origRelPath,
+      baselineMetrics: null,
+      currentMetrics: computeAudioMetrics(outL, outR, bundle.Radix2FFT),
+      delta: null,
+      float32Diff: null,
+      comparisonPrecision: 'm3-creative-audition',
+      classification: 'M3 — Creative Spectral Operations (Audição Direta)',
+      expectedChangeNote: spec.note,
+    });
+  }
+
+  return results;
+}
+
 function classifyDifference(
   caseId: string,
   rmsDeltaDb: number,
@@ -1077,10 +1393,16 @@ async function runRenderLabel(
   }
 
   let transitionCases: any[] = [];
+  let m3CreativeCases: any[] = [];
   if (label === 'current') {
     transitionCases = renderTransitionAuditionCases(
       bundle.Radix2FFT,
       path.resolve('public/regression-audio/transitions'),
+      origOutDir
+    );
+    m3CreativeCases = renderM3CreativeAuditionCases(
+      bundle,
+      path.resolve('public/regression-audio/m3'),
       origOutDir
     );
   }
@@ -1094,6 +1416,7 @@ async function runRenderLabel(
     totalCases: entries.length,
     cases: entries,
     transitionCases,
+    m3CreativeCases,
   };
 
   const manifestPath = path.join(regDir, `${label}-metrics.json`);
@@ -1415,6 +1738,7 @@ export function compareManifests(options: {
     ok: !hasErrors,
     cases: comparisons,
     transitionCases: Array.isArray(current.transitionCases) ? current.transitionCases : [],
+    m3CreativeCases: Array.isArray(current.m3CreativeCases) ? current.m3CreativeCases : [],
   };
 
   if (options.outputPath) {

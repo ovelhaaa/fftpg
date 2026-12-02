@@ -204,6 +204,9 @@
             <button type="button" class="aud-seg-btn" data-cat="transition" aria-pressed="false">
               Transições (3)
             </button>
+            <button type="button" class="aud-seg-btn" data-cat="m3-creative" aria-pressed="false">
+              M3 Criativos
+            </button>
           </div>
 
           <label class="sr-only" for="select-delta-filter">Filtrar por diferença</label>
@@ -310,6 +313,13 @@
                   Diferença interessante, mas não necessariamente melhor
                 </option>
                 <option value="perceptual_regression">Regressão perceptual</option>
+                <optgroup label="Qualificação Musical (M3)">
+                  <option value="m3_musically_interesting">Musicalmente interessante</option>
+                  <option value="m3_needs_refinement">Interessante, mas necessita refinamento</option>
+                  <option value="m3_niche_useful">Útil apenas em aplicações específicas</option>
+                  <option value="m3_redundant">Redundante com outro modo</option>
+                  <option value="m3_unstable">Instável ou desagradável</option>
+                </optgroup>
               </select>
             </div>
 

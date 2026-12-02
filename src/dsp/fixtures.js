@@ -251,6 +251,98 @@ export function generateReferenceSignal(signalId, sampleRate = 48000, durationSe
       return { id: signalId, left, right, isStereo: false, description: 'Modulador variante no tempo Sidechain B' };
     }
 
+    case 'musicalArpStrings': {
+      // Evolving 4-chord progression (Cm9 -> Abmaj7 -> Fm9 -> G7) with stereo strings pad + plucked arpeggio
+      const chords = [
+        [130.81, 155.56, 196.0, 233.08, 293.66],
+        [103.83, 130.81, 155.56, 196.0, 261.63],
+        [87.31, 103.83, 130.81, 155.56, 196.0],
+        [98.0, 123.47, 146.83, 174.61, 246.94],
+      ];
+      const chordDur = 2.0;
+      const arpStep = 0.16667;
+      for (let i = 0; i < numSamples; i++) {
+        const t = i / sampleRate;
+        const chordIdx = Math.floor(t / chordDur) % chords.length;
+        const notes = chords[chordIdx];
+        let padL = 0;
+        let padR = 0;
+        for (let n = 0; n < notes.length; n++) {
+          const f = notes[n];
+          const vib = 1 + 0.0025 * Math.sin(twoPi * (4.2 + n * 0.3) * t);
+          const fL = f * vib * (1 - 0.0015);
+          const fR = f * vib * (1 + 0.0015);
+          padL += 0.055 * (Math.sin(twoPi * fL * t) + 0.45 * Math.sin(twoPi * 2 * fL * t) + 0.2 * Math.sin(twoPi * 3 * fL * t));
+          padR += 0.055 * (Math.sin(twoPi * fR * t + 0.3) + 0.45 * Math.sin(twoPi * 2 * fR * t) + 0.2 * Math.sin(twoPi * 3 * fR * t));
+        }
+        const arpIdx = Math.floor(t / arpStep);
+        const arpLocal = t - arpIdx * arpStep;
+        const arpEnv = Math.exp(-arpLocal * 11.0) * Math.min(1, arpLocal / 0.004);
+        const arpFreq = notes[arpIdx % notes.length] * 2.0;
+        const arpTone = arpEnv * 0.22 * (Math.sin(twoPi * arpFreq * t) + 0.4 * Math.sin(twoPi * 2 * arpFreq * t));
+        const pan = 0.5 + 0.35 * Math.sin(arpIdx * 1.1);
+        left[i] = Math.max(-0.85, Math.min(0.85, padL + arpTone * (1 - pan)));
+        right[i] = Math.max(-0.85, Math.min(0.85, padR + arpTone * pan));
+      }
+      return { id: signalId, left, right, isStereo: true, description: 'Progressão harmônica estéreo (Strings + Arpejo, 4 acordes)' };
+    }
+
+    case 'organFormantChoir': {
+      // Sustained organ/choir texture with slow vocal formant movement (ideal Sidechain B source)
+      const freqs = [130.81, 196.0, 261.63, 329.63, 392.0];
+      for (let i = 0; i < numSamples; i++) {
+        const t = i / sampleRate;
+        const fCenter1 = 520 + 260 * Math.sin(twoPi * 0.22 * t);
+        const fCenter2 = 1650 + 550 * Math.cos(twoPi * 0.17 * t);
+        let s = 0;
+        for (let k = 1; k <= 14; k++) {
+          const baseF = freqs[k % freqs.length] * (1 + Math.floor(k / 5));
+          const d1 = (baseF - fCenter1) / 260;
+          const d2 = (baseF - fCenter2) / 480;
+          const formantGain = 0.25 + 0.9 * Math.exp(-0.5 * d1 * d1) + 0.7 * Math.exp(-0.5 * d2 * d2);
+          s += (formantGain / (k * 0.65 + 1)) * Math.sin(twoPi * baseF * t + k * 0.37);
+        }
+        const breath = 0.78 + 0.22 * Math.sin(twoPi * 0.35 * t);
+        const val = Math.max(-0.8, Math.min(0.8, s * 0.28 * breath));
+        left[i] = val;
+        right[i] = val;
+      }
+      return { id: signalId, left, right, isStereo: false, description: 'Órgão / coro sintético com formantes móveis (Sidechain B)' };
+    }
+
+    case 'percTextureCombo': {
+      // Rhythmic synthetic percussion transients layered over a subtle sustained chord
+      const stepSec = 0.25;
+      for (let i = 0; i < numSamples; i++) {
+        const t = i / sampleRate;
+        const step = Math.floor(t / stepSec);
+        const localT = t - step * stepSec;
+        let pL = 0;
+        let pR = 0;
+        if (step % 4 === 0) {
+          const env = Math.exp(-localT * 18);
+          const f = 52 + 120 * Math.exp(-localT * 38);
+          const kick = env * 0.55 * Math.sin(twoPi * f * localT);
+          pL += kick;
+          pR += kick;
+        } else if (step % 4 === 2) {
+          const env = Math.exp(-localT * 26);
+          const snare = env * 0.36 * (rng() * 2 - 1) + env * 0.2 * Math.sin(twoPi * 185 * localT);
+          pL += snare * 0.95;
+          pR += snare * 1.05;
+        } else {
+          const env = Math.exp(-localT * 52);
+          const hat = env * 0.24 * (rng() * 2 - 1);
+          pL += hat * (step % 2 === 1 ? 1.1 : 0.7);
+          pR += hat * (step % 2 === 1 ? 0.7 : 1.1);
+        }
+        const bed = 0.08 * (Math.sin(twoPi * 220 * t) + 0.6 * Math.sin(twoPi * 329.63 * t) + 0.4 * Math.sin(twoPi * 493.88 * t));
+        left[i] = Math.max(-0.85, Math.min(0.85, pL + bed));
+        right[i] = Math.max(-0.85, Math.min(0.85, pR + bed));
+      }
+      return { id: signalId, left, right, isStereo: true, description: 'Percussão sintética + base harmônica sustentada' };
+    }
+
     default:
       throw new Error(`Unknown reference signal ID: ${signalId}`);
   }

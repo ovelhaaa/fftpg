@@ -34,6 +34,11 @@ export const HUMAN_VERDICT_META = {
     cls: 'aud-tag-priority',
   },
   perceptual_regression: { label: 'Regressão perceptual', short: 'Regressão', cls: 'aud-tag-review' },
+  m3_musically_interesting: { label: 'Musicalmente interessante', short: 'Musical ★', cls: 'aud-tag-unchanged' },
+  m3_needs_refinement: { label: 'Interessante, mas necessita refinamento', short: 'Refinar', cls: 'aud-tag-priority' },
+  m3_niche_useful: { label: 'Útil apenas em aplicações específicas', short: 'Específico', cls: 'aud-tag-smooth' },
+  m3_redundant: { label: 'Redundante com outro modo', short: 'Redundante', cls: 'aud-tag-pending' },
+  m3_unstable: { label: 'Instável ou desagradável', short: 'Instável', cls: 'aud-tag-review' },
 };
 
 function toRelativeAssetUrl(relPath) {
@@ -248,7 +253,10 @@ class AuditionApp {
       const transitionCases = Array.isArray(this.comparison.transitionCases)
         ? this.comparison.transitionCases
         : [];
-      this.cases = [...comparedCases, ...transitionCases];
+      const m3CreativeCases = Array.isArray(this.comparison.m3CreativeCases)
+        ? this.comparison.m3CreativeCases
+        : [];
+      this.cases = [...comparedCases, ...transitionCases, ...m3CreativeCases];
 
       if (this.cases.length === 0) {
         throw new Error('Nenhum caso encontrado em comparison.json');
