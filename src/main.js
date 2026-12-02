@@ -143,6 +143,8 @@ class SpectralLabApp {
 
       // Canvas & toolbar
       canvas: document.getElementById('spectrum-canvas'),
+      legendScB: document.getElementById('legend-sc-b'),
+      toggleScOverlayBtn: document.getElementById('btn-toggle-sc-overlay'),
       canvasViewBtns: Array.from(document.querySelectorAll('[data-canvas-view]')),
       canvasModeBtns: Array.from(document.querySelectorAll('[data-canvas-mode]')),
       canvasFilterTools: document.getElementById('canvas-filter-tools'),
@@ -740,6 +742,15 @@ class SpectralLabApp {
       this.dom.scGainVal.textContent = '100%';
       this.engine.setSidechainGain(1.0);
     });
+
+    if (this.dom.toggleScOverlayBtn) {
+      this.dom.toggleScOverlayBtn.addEventListener('click', () => {
+        const next = !this.canvas.showSidechainB;
+        this.canvas.setShowSidechainB(next);
+        this.dom.toggleScOverlayBtn.classList.toggle('is-accent-active', next);
+        this.dom.toggleScOverlayBtn.setAttribute('aria-pressed', String(next));
+      });
+    }
   }
 
   selectSidechainTab(src) {
@@ -1063,22 +1074,42 @@ class SpectralLabApp {
     this.dom.specHop.textContent = `${stft.hopSize} smp · ${stft.framesPerSecond.toFixed(1)} fps`;
 
     if (this.dom.specMemActive) {
+      const totalMods = this.state.chainOrder.length;
       this.dom.specMemActive.textContent = `${formatResourceBytes(memory.activeAlgorithmBytes)} / ${formatResourceBytes(memory.runtimeAllocatedBytes)}`;
-      this.dom.specMemActive.title = `Ativa (algoritmo): ${formatResourceBytes(memory.activeAlgorithmBytes)} · Especializada est.: ${formatResourceBytes(memory.estimatedSpecializedBytes)} · Runtime total (11 módulos): ${formatResourceBytes(memory.runtimeAllocatedBytes)}`;
+      this.dom.specMemActive.title = `Ativa (algoritmo): ${formatResourceBytes(memory.activeAlgorithmBytes)} · Especializada est.: ${formatResourceBytes(memory.estimatedSpecializedBytes)} · Runtime total (${totalMods} módulos): ${formatResourceBytes(memory.runtimeAllocatedBytes)}`;
     }
     if (this.dom.specChainDeps) {
+      const totalMods = this.state.chainOrder.length;
       const tags = [];
-      if (dependencies.usesSidechain) tags.push('SC');
+      if (dependencies.usesSidechain) tags.push('SC(1 FFT)');
       if (dependencies.usesPhaseVocoder) tags.push('PV');
       if (dependencies.usesStochastic) tags.push('RNG');
-      this.dom.specChainDeps.textContent = `${dependencies.activeCount}/11 · ${tags.length > 0 ? tags.join('·') : 'Linear'}`;
-      this.dom.specChainDeps.title = `Módulos ativos (${dependencies.activeCount}/11): ${dependencies.activeModules.join(', ') || 'nenhum'}`;
+      this.dom.specChainDeps.textContent = `${dependencies.activeCount}/${totalMods} · ${tags.length > 0 ? tags.join('·') : 'Linear'}`;
+      this.dom.specChainDeps.title = `Módulos ativos (${dependencies.activeCount}/${totalMods}): ${dependencies.activeModules.join(', ') || 'nenhum'}`;
     }
   }
 
   handleSpectrumMessage(msg) {
     this.canvas.pushSpectrumFrame(msg);
     this.updateMeters(msg.peakIn || 0, msg.peakOut || 0, msg.peakSc || 0);
+    if (this.dom.legendScB) {
+      if (!this.canvas.showSidechainB) {
+        this.dom.legendScB.textContent = 'B: oculto';
+        this.dom.legendScB.classList.remove('is-live');
+      } else if (msg.scValid) {
+        this.dom.legendScB.textContent = 'Sidechain B';
+        this.dom.legendScB.classList.add('is-live');
+      } else if (!msg.scRequired) {
+        this.dom.legendScB.textContent = 'B: sem consumidor';
+        this.dom.legendScB.classList.remove('is-live');
+      } else {
+        this.dom.legendScB.textContent = 'B: aguardando';
+        this.dom.legendScB.classList.remove('is-live');
+      }
+    }
+    if (this.rackUI && typeof this.rackUI.setSidechainConnected === 'function') {
+      this.rackUI.setSidechainConnected(Boolean(msg.scConnected));
+    }
   }
 
   updateMeters(peakIn, peakOut, peakSc = 0) {

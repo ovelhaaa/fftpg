@@ -569,6 +569,8 @@
                 <span class="legend-item legend-pre">Pré-FX</span>
                 <span class="legend-sep" aria-hidden="true">·</span>
                 <span class="legend-item legend-post">Pós-FX</span>
+                <span class="legend-sep" aria-hidden="true">·</span>
+                <span id="legend-sc-b" class="legend-item legend-sc" title="Sobreposição do espectro Sidechain B (reutiliza a FFT compartilhada)">B: inativo</span>
               </div>
             </div>
 
@@ -593,6 +595,16 @@
                   Waterfall
                 </button>
               </div>
+
+              <button
+                type="button"
+                id="btn-toggle-sc-overlay"
+                class="btn-sm is-accent-active"
+                aria-pressed="true"
+                title="Exibir ou ocultar o espectro do Sidechain B sobreposto"
+              >
+                Ver B
+              </button>
 
               <span class="canvas-toolbar-sep" aria-hidden="true"></span>
 

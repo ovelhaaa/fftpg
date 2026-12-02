@@ -105,6 +105,17 @@ export class ModularRackUI {
     this.draggedId = null;
     this.activeEditModule = null; // 'filter' | 'delay' | 'pan' | null
     this.state = null;
+    this.sidechainConnected = true;
+  }
+
+  setSidechainConnected(connected) {
+    const next = Boolean(connected);
+    if (this.sidechainConnected === next) return;
+    this.sidechainConnected = next;
+    if (!this.rackContainer) return;
+    this.rackContainer.querySelectorAll('[data-role="m3-sc-badge"]').forEach((el) => {
+      el.hidden = next;
+    });
   }
 
   render(state, activeEditModule) {
@@ -299,6 +310,71 @@ export class ModularRackUI {
           btn.classList.toggle('is-selected', selected);
           btn.setAttribute('aria-pressed', String(selected));
         });
+      } else if (id === 'math') {
+        const isComplex =
+          mod.operation === 'complexAdd' ||
+          mod.operation === 'complexSubtract' ||
+          mod.operation === 'complexMultiply' ||
+          mod.operation === 'complexConjMultiply';
+        const opSel = card.querySelector('#ctrl-math-operation');
+        if (opSel && opSel.value !== mod.operation) opSel.value = mod.operation;
+        const normSel = card.querySelector('#ctrl-math-norm');
+        if (normSel && normSel.value !== mod.normalization) normSel.value = mod.normalization;
+        const phaseRow = card.querySelector('[data-role="math-phase-row"]');
+        if (phaseRow) phaseRow.classList.toggle('is-dimmed', isComplex);
+        const phaseSel = card.querySelector('#ctrl-math-phase');
+        if (phaseSel) phaseSel.value = isComplex ? 'complex' : mod.phaseMode;
+        const compBtn = card.querySelector('[data-role="math-outcomp-btn"]');
+        if (compBtn) {
+          compBtn.classList.toggle('is-accent-active', Boolean(mod.outputComp));
+          compBtn.setAttribute('aria-pressed', String(Boolean(mod.outputComp)));
+          compBtn.textContent = `Comp. Energia: ${mod.outputComp ? 'On' : 'Off'}`;
+        }
+      } else if (id === 'morph') {
+        const isEnv = mod.mode === 'envelope' || mod.mode === 'detail';
+        const isComplex = mod.mode === 'complex';
+        const modeSel = card.querySelector('#ctrl-morph-mode');
+        if (modeSel && modeSel.value !== mod.mode) modeSel.value = mod.mode;
+        const envRow = card.querySelector('[data-role="morph-env-row"]');
+        if (envRow) envRow.classList.toggle('is-dimmed', !isEnv);
+        card.querySelectorAll('[data-morph-env-res]').forEach((btn) => {
+          const selected = Number(btn.dataset.morphEnvRes) === Number(mod.envResolution);
+          btn.classList.toggle('is-selected', selected);
+          btn.setAttribute('aria-pressed', String(selected));
+        });
+        const phaseRow = card.querySelector('[data-role="morph-phase-row"]');
+        if (phaseRow) phaseRow.classList.toggle('is-dimmed', isComplex);
+        const phaseSel = card.querySelector('#ctrl-morph-phase');
+        if (phaseSel) phaseSel.value = isComplex ? 'complex' : mod.phaseMode;
+        const normSel = card.querySelector('#ctrl-morph-norm');
+        if (normSel && normSel.value !== mod.normalization) normSel.value = mod.normalization;
+        const compBtn = card.querySelector('[data-role="morph-outcomp-btn"]');
+        if (compBtn) {
+          compBtn.classList.toggle('is-accent-active', Boolean(mod.outputComp));
+          compBtn.setAttribute('aria-pressed', String(Boolean(mod.outputComp)));
+          compBtn.textContent = `Comp. Energia: ${mod.outputComp ? 'On' : 'Off'}`;
+        }
+      } else if (id === 'contrast') {
+        const modeSel = card.querySelector('#ctrl-contrast-mode');
+        if (modeSel && modeSel.value !== mod.mode) modeSel.value = mod.mode;
+        const expNote = card.querySelector('[data-role="contrast-exp-note"]');
+        if (expNote) expNote.hidden = mod.mode !== 'spectralNegative';
+        const linkedBtn = card.querySelector('[data-role="contrast-stereo-linked"]');
+        const indepBtn = card.querySelector('[data-role="contrast-stereo-independent"]');
+        if (linkedBtn) {
+          linkedBtn.classList.toggle('is-selected', mod.stereoMode !== 'independent');
+          linkedBtn.setAttribute('aria-pressed', String(mod.stereoMode !== 'independent'));
+        }
+        if (indepBtn) {
+          indepBtn.classList.toggle('is-selected', mod.stereoMode === 'independent');
+          indepBtn.setAttribute('aria-pressed', String(mod.stereoMode === 'independent'));
+        }
+        const compBtn = card.querySelector('[data-role="contrast-outcomp-btn"]');
+        if (compBtn) {
+          compBtn.classList.toggle('is-accent-active', Boolean(mod.outputComp));
+          compBtn.setAttribute('aria-pressed', String(Boolean(mod.outputComp)));
+          compBtn.textContent = `Comp. Energia: ${mod.outputComp ? 'On' : 'Off'}`;
+        }
       }
     });
   }
@@ -1367,6 +1443,653 @@ export class ModularRackUI {
           onInput: (v) => emit('mix', v),
         })
       );
+      return;
+    }
+
+    if (id === 'math') {
+      const scBadge = document.createElement('div');
+      scBadge.className = 'm3-sc-badge';
+      scBadge.dataset.role = 'm3-sc-badge';
+      scBadge.textContent = 'Sidechain B desconectado — passthrough seguro de A';
+      scBadge.hidden = this.sidechainConnected;
+      body.appendChild(scBadge);
+
+      const isComplex =
+        mod.operation === 'complexAdd' ||
+        mod.operation === 'complexSubtract' ||
+        mod.operation === 'complexMultiply' ||
+        mod.operation === 'complexConjMultiply';
+
+      const opRow = document.createElement('div');
+      opRow.className = 'm3-select-row';
+      const opLabel = document.createElement('label');
+      opLabel.className = 'control-label';
+      opLabel.htmlFor = 'ctrl-math-operation';
+      opLabel.textContent = 'Operação Espectral';
+      const opSelect = document.createElement('select');
+      opSelect.id = 'ctrl-math-operation';
+      opSelect.title = 'Operação matemática entre espectro A e Sidechain B';
+      const opGroups = [
+        {
+          label: 'Domínio de Magnitude',
+          items: [
+            ['add', 'Add (A + B)'],
+            ['subtract', 'Subtract (max(0, A − B))'],
+            ['difference', 'Difference (|A − B|)'],
+            ['multiply', 'Multiply / Cross Mask (A × Bnorm)'],
+            ['divide', 'Divide / Inverse (A / Bnorm)'],
+            ['min', 'Minimum / Intersection'],
+            ['max', 'Maximum / Union'],
+            ['geometricMean', 'Geometric Mean (√(A·B))'],
+            ['xor', 'Spectral XOR (Exclusão Suave)'],
+            ['inverseMask', 'Inverse Mask (A × (1 − Bnorm))'],
+          ],
+        },
+        {
+          label: 'Domínio Complexo',
+          items: [
+            ['complexAdd', 'Complex Add (ZA + ZB)'],
+            ['complexSubtract', 'Complex Subtract (ZA − ZB)'],
+            ['complexMultiply', 'Complex Multiply (ZA × ZBnorm)'],
+            ['complexConjMultiply', 'Complex Conj Multiply (ZA × ZB*)'],
+          ],
+        },
+      ];
+      opGroups.forEach((grp) => {
+        const og = document.createElement('optgroup');
+        og.label = grp.label;
+        grp.items.forEach(([val, text]) => {
+          const opt = document.createElement('option');
+          opt.value = val;
+          opt.textContent = text;
+          opt.selected = mod.operation === val;
+          og.appendChild(opt);
+        });
+        opSelect.appendChild(og);
+      });
+      opSelect.addEventListener('change', () => emit('operation', opSelect.value));
+      opRow.append(opLabel, opSelect);
+      body.appendChild(opRow);
+
+      body.appendChild(
+        this.createSliderControl({
+          id: 'ctrl-math-amount',
+          label: 'Amount',
+          min: 0,
+          max: 1,
+          step: 0.01,
+          value: mod.amount,
+          defaultValue: 1.0,
+          format: (v) => `${Math.round(v * 100)}%`,
+          onInput: (v) => emit('amount', v),
+        })
+      );
+
+      body.appendChild(
+        this.createSliderControl({
+          id: 'ctrl-math-bgain',
+          label: 'B Gain',
+          min: 0,
+          max: 4,
+          step: 0.02,
+          value: mod.bGain,
+          defaultValue: 1.0,
+          format: (v) => `${v.toFixed(2)}x`,
+          onInput: (v) => emit('bGain', v),
+        })
+      );
+
+      const normRow = document.createElement('div');
+      normRow.className = 'm3-select-row';
+      const normLabel = document.createElement('label');
+      normLabel.className = 'control-label';
+      normLabel.htmlFor = 'ctrl-math-norm';
+      normLabel.textContent = 'Normalização de B';
+      const normSelect = document.createElement('select');
+      normSelect.id = 'ctrl-math-norm';
+      [
+        ['mask01', 'Mask 0–1 (Máscaras)'],
+        ['energyMatch', 'Energy Match (RMS A/B)'],
+        ['peakMatch', 'Peak Match (Pico A/B)'],
+        ['envelopeNorm', 'Envelope Normalize'],
+        ['raw', 'Raw (Sem escala)'],
+      ].forEach(([val, text]) => {
+        const opt = document.createElement('option');
+        opt.value = val;
+        opt.textContent = text;
+        opt.selected = mod.normalization === val;
+        normSelect.appendChild(opt);
+      });
+      normSelect.addEventListener('change', () => emit('normalization', normSelect.value));
+      normRow.append(normLabel, normSelect);
+      body.appendChild(normRow);
+
+      const phaseRow = document.createElement('div');
+      phaseRow.className = `m3-select-row${isComplex ? ' is-dimmed' : ''}`;
+      phaseRow.dataset.role = 'math-phase-row';
+      const phaseLabel = document.createElement('label');
+      phaseLabel.className = 'control-label';
+      phaseLabel.htmlFor = 'ctrl-math-phase';
+      phaseLabel.textContent = 'Política de Fase';
+      const phaseSelect = document.createElement('select');
+      phaseSelect.id = 'ctrl-math-phase';
+      [
+        ['phaseA', 'Phase A (Preservar A)'],
+        ['phaseB', 'Phase B (Fase de B)'],
+        ['phaseBlend', 'Phase Blend (Angular)'],
+        ['complex', 'Complex Result'],
+      ].forEach(([val, text]) => {
+        const opt = document.createElement('option');
+        opt.value = val;
+        opt.textContent = text;
+        opt.selected = (isComplex ? 'complex' : mod.phaseMode) === val;
+        phaseSelect.appendChild(opt);
+      });
+      phaseSelect.addEventListener('change', () => emit('phaseMode', phaseSelect.value));
+      phaseRow.append(phaseLabel, phaseSelect);
+      body.appendChild(phaseRow);
+
+      const adv = document.createElement('details');
+      adv.className = 'm3-advanced';
+      const advSum = document.createElement('summary');
+      advSum.textContent = 'Avançado (Floor · Ganho · Faixa Hz)';
+      const advBody = document.createElement('div');
+      advBody.className = 'm3-advanced-body';
+
+      advBody.appendChild(
+        this.createSliderControl({
+          id: 'ctrl-math-floor',
+          label: 'Floor (Regularização)',
+          min: 0.001,
+          max: 0.5,
+          step: 0.005,
+          value: mod.floor,
+          defaultValue: 0.05,
+          format: (v) => v.toFixed(3),
+          onInput: (v) => emit('floor', v),
+        })
+      );
+      advBody.appendChild(
+        this.createSliderControl({
+          id: 'ctrl-math-maxgain',
+          label: 'Max Gain',
+          min: 1,
+          max: 16,
+          step: 0.25,
+          value: mod.maxGain,
+          defaultValue: 4.0,
+          format: (v) => `${v.toFixed(1)}x`,
+          onInput: (v) => emit('maxGain', v),
+        })
+      );
+      advBody.appendChild(
+        this.createSliderControl({
+          id: 'ctrl-math-response',
+          label: 'Response',
+          min: 0,
+          max: 0.5,
+          step: 0.005,
+          value: mod.response,
+          defaultValue: 0.02,
+          format: formatTimeMs,
+          onInput: (v) => emit('response', v),
+        })
+      );
+      advBody.appendChild(
+        this.createSliderControl({
+          id: 'ctrl-math-fmin',
+          label: 'Freq Mín',
+          min: 20,
+          max: 10000,
+          step: 10,
+          value: mod.freqMin,
+          defaultValue: 20,
+          format: formatPivotHz,
+          onInput: (v) => emit('freqMin', v),
+        })
+      );
+      advBody.appendChild(
+        this.createSliderControl({
+          id: 'ctrl-math-fmax',
+          label: 'Freq Máx',
+          min: 100,
+          max: 20000,
+          step: 20,
+          value: mod.freqMax,
+          defaultValue: 20000,
+          format: formatPivotHz,
+          onInput: (v) => emit('freqMax', v),
+        })
+      );
+      const compBtn = document.createElement('button');
+      compBtn.type = 'button';
+      compBtn.dataset.role = 'math-outcomp-btn';
+      compBtn.className = `btn-sm${mod.outputComp ? ' is-accent-active' : ''}`;
+      compBtn.setAttribute('aria-pressed', String(Boolean(mod.outputComp)));
+      compBtn.textContent = `Comp. Energia: ${mod.outputComp ? 'On' : 'Off'}`;
+      compBtn.title = 'Compensação opcional de energia na saída (limitada, nunca amplifica silêncio)';
+      compBtn.addEventListener('click', () => emit('outputComp', !this.state.modules.math.outputComp));
+      advBody.appendChild(compBtn);
+
+      adv.append(advSum, advBody);
+      body.appendChild(adv);
+      return;
+    }
+
+    if (id === 'morph') {
+      const scBadge = document.createElement('div');
+      scBadge.className = 'm3-sc-badge';
+      scBadge.dataset.role = 'm3-sc-badge';
+      scBadge.textContent = 'Sidechain B desconectado — passthrough seguro de A';
+      scBadge.hidden = this.sidechainConnected;
+      body.appendChild(scBadge);
+
+      const isEnv = mod.mode === 'envelope' || mod.mode === 'detail';
+      const isComplex = mod.mode === 'complex';
+
+      const modeRow = document.createElement('div');
+      modeRow.className = 'm3-select-row';
+      const modeLabel = document.createElement('label');
+      modeLabel.className = 'control-label';
+      modeLabel.htmlFor = 'ctrl-morph-mode';
+      modeLabel.textContent = 'Modo de Morph';
+      const modeSelect = document.createElement('select');
+      modeSelect.id = 'ctrl-morph-mode';
+      [
+        ['envelope', 'Envelope Morph (Timbre B → A)'],
+        ['detail', 'Detail Morph (Detalhes B → A)'],
+        ['log', 'Logarithmic Magnitude'],
+        ['power', 'Power Morph (Energia)'],
+        ['linear', 'Linear Magnitude'],
+        ['complex', 'Complex Morph (Referência)'],
+      ].forEach(([val, text]) => {
+        const opt = document.createElement('option');
+        opt.value = val;
+        opt.textContent = text;
+        opt.selected = mod.mode === val;
+        modeSelect.appendChild(opt);
+      });
+      modeSelect.addEventListener('change', () => emit('mode', modeSelect.value));
+      modeRow.append(modeLabel, modeSelect);
+      body.appendChild(modeRow);
+
+      body.appendChild(
+        this.createSliderControl({
+          id: 'ctrl-morph-pos',
+          label: 'Morph (A → B)',
+          min: 0,
+          max: 1,
+          step: 0.01,
+          value: mod.morph,
+          defaultValue: 0.5,
+          format: (v) => `${Math.round(v * 100)}%`,
+          onInput: (v) => emit('morph', v),
+        })
+      );
+
+      const envRow = document.createElement('div');
+      envRow.className = `voc-bands-row${!isEnv ? ' is-dimmed' : ''}`;
+      envRow.dataset.role = 'morph-env-row';
+      const envLabel = document.createElement('span');
+      envLabel.className = 'control-label';
+      envLabel.textContent = 'Resolução do Envelope';
+      const envSeg = document.createElement('div');
+      envSeg.className = 'seg-group seg-group-full';
+      [8, 16, 24, 32, 48].forEach((b) => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.dataset.morphEnvRes = String(b);
+        const selected = Number(mod.envResolution) === b;
+        btn.className = `seg-btn${selected ? ' is-selected' : ''}`;
+        btn.setAttribute('aria-pressed', String(selected));
+        btn.textContent = String(b);
+        btn.addEventListener('click', () => emit('envResolution', b));
+        envSeg.appendChild(btn);
+      });
+      envRow.append(envLabel, envSeg);
+      body.appendChild(envRow);
+
+      const phaseRow = document.createElement('div');
+      phaseRow.className = `m3-select-row${isComplex ? ' is-dimmed' : ''}`;
+      phaseRow.dataset.role = 'morph-phase-row';
+      const phaseLabel = document.createElement('label');
+      phaseLabel.className = 'control-label';
+      phaseLabel.htmlFor = 'ctrl-morph-phase';
+      phaseLabel.textContent = 'Política de Fase';
+      const phaseSelect = document.createElement('select');
+      phaseSelect.id = 'ctrl-morph-phase';
+      [
+        ['phaseA', 'Keep A'],
+        ['phaseB', 'Keep B'],
+        ['circularBlend', 'Circular Blend'],
+        ['energyWeighted', 'Energy-Weighted (Exp.)'],
+        ['complex', 'Complex Result'],
+      ].forEach(([val, text]) => {
+        const opt = document.createElement('option');
+        opt.value = val;
+        opt.textContent = text;
+        opt.selected = (isComplex ? 'complex' : mod.phaseMode) === val;
+        phaseSelect.appendChild(opt);
+      });
+      phaseSelect.addEventListener('change', () => emit('phaseMode', phaseSelect.value));
+      phaseRow.append(phaseLabel, phaseSelect);
+      body.appendChild(phaseRow);
+
+      body.appendChild(
+        this.createSliderControl({
+          id: 'ctrl-morph-bgain',
+          label: 'B Gain',
+          min: 0,
+          max: 4,
+          step: 0.02,
+          value: mod.bGain,
+          defaultValue: 1.0,
+          format: (v) => `${v.toFixed(2)}x`,
+          onInput: (v) => emit('bGain', v),
+        })
+      );
+
+      const adv = document.createElement('details');
+      adv.className = 'm3-advanced';
+      const advSum = document.createElement('summary');
+      advSum.textContent = 'Avançado (Norm · Envelope · Faixa Hz)';
+      const advBody = document.createElement('div');
+      advBody.className = 'm3-advanced-body';
+
+      const normRow = document.createElement('div');
+      normRow.className = 'm3-select-row';
+      const normLabel = document.createElement('label');
+      normLabel.className = 'control-label';
+      normLabel.htmlFor = 'ctrl-morph-norm';
+      normLabel.textContent = 'Normalização A/B';
+      const normSelect = document.createElement('select');
+      normSelect.id = 'ctrl-morph-norm';
+      [
+        ['energyMatch', 'Energy Match'],
+        ['peakMatch', 'Peak Match'],
+        ['raw', 'Raw'],
+      ].forEach(([val, text]) => {
+        const opt = document.createElement('option');
+        opt.value = val;
+        opt.textContent = text;
+        opt.selected = mod.normalization === val;
+        normSelect.appendChild(opt);
+      });
+      normSelect.addEventListener('change', () => emit('normalization', normSelect.value));
+      normRow.append(normLabel, normSelect);
+      advBody.appendChild(normRow);
+
+      advBody.appendChild(
+        this.createSliderControl({
+          id: 'ctrl-morph-envsmooth',
+          label: 'Env Smooth (Passes)',
+          min: 0,
+          max: 6,
+          step: 1,
+          value: mod.envSmooth,
+          defaultValue: 2,
+          format: (v) => `${Math.round(v)}`,
+          onInput: (v) => emit('envSmooth', Math.round(v)),
+        })
+      );
+      advBody.appendChild(
+        this.createSliderControl({
+          id: 'ctrl-morph-response',
+          label: 'Response',
+          min: 0,
+          max: 0.5,
+          step: 0.005,
+          value: mod.response,
+          defaultValue: 0.025,
+          format: formatTimeMs,
+          onInput: (v) => emit('response', v),
+        })
+      );
+      advBody.appendChild(
+        this.createSliderControl({
+          id: 'ctrl-morph-maxgain',
+          label: 'Max Gain',
+          min: 1,
+          max: 16,
+          step: 0.25,
+          value: mod.maxGain,
+          defaultValue: 4.0,
+          format: (v) => `${v.toFixed(1)}x`,
+          onInput: (v) => emit('maxGain', v),
+        })
+      );
+      advBody.appendChild(
+        this.createSliderControl({
+          id: 'ctrl-morph-fmin',
+          label: 'Freq Mín',
+          min: 20,
+          max: 10000,
+          step: 10,
+          value: mod.freqMin,
+          defaultValue: 20,
+          format: formatPivotHz,
+          onInput: (v) => emit('freqMin', v),
+        })
+      );
+      advBody.appendChild(
+        this.createSliderControl({
+          id: 'ctrl-morph-fmax',
+          label: 'Freq Máx',
+          min: 100,
+          max: 20000,
+          step: 20,
+          value: mod.freqMax,
+          defaultValue: 20000,
+          format: formatPivotHz,
+          onInput: (v) => emit('freqMax', v),
+        })
+      );
+      const compBtn = document.createElement('button');
+      compBtn.type = 'button';
+      compBtn.dataset.role = 'morph-outcomp-btn';
+      compBtn.className = `btn-sm${mod.outputComp ? ' is-accent-active' : ''}`;
+      compBtn.setAttribute('aria-pressed', String(Boolean(mod.outputComp)));
+      compBtn.textContent = `Comp. Energia: ${mod.outputComp ? 'On' : 'Off'}`;
+      compBtn.addEventListener('click', () => emit('outputComp', !this.state.modules.morph.outputComp));
+      advBody.appendChild(compBtn);
+
+      adv.append(advSum, advBody);
+      body.appendChild(adv);
+      return;
+    }
+
+    if (id === 'contrast') {
+      const modeRow = document.createElement('div');
+      modeRow.className = 'm3-select-row';
+      const modeLabel = document.createElement('label');
+      modeLabel.className = 'control-label';
+      modeLabel.htmlFor = 'ctrl-contrast-mode';
+      modeLabel.textContent = 'Modo de Contraste';
+      const modeSelect = document.createElement('select');
+      modeSelect.id = 'ctrl-contrast-mode';
+      [
+        ['enhancePeaks', 'Enhance Peaks (Expandir)'],
+        ['flatten', 'Flatten (Comprimir)'],
+        ['excavate', 'Excavate (Escavar Vales)'],
+        ['revealDetails', 'Reveal Details (Revelar)'],
+        ['peakIsolation', 'Peak Isolation (Suave)'],
+        ['spectralNegative', 'Spectral Negative (Exp.)'],
+      ].forEach(([val, text]) => {
+        const opt = document.createElement('option');
+        opt.value = val;
+        opt.textContent = text;
+        opt.selected = mod.mode === val;
+        modeSelect.appendChild(opt);
+      });
+      modeSelect.addEventListener('change', () => emit('mode', modeSelect.value));
+      modeRow.append(modeLabel, modeSelect);
+      body.appendChild(modeRow);
+
+      const expNote = document.createElement('div');
+      expNote.className = 'm3-experimental-note';
+      expNote.dataset.role = 'contrast-exp-note';
+      expNote.textContent = 'Modo experimental: inversão regularizada em torno do envelope local.';
+      expNote.hidden = mod.mode !== 'spectralNegative';
+      body.appendChild(expNote);
+
+      body.appendChild(
+        this.createSliderControl({
+          id: 'ctrl-contrast-amount',
+          label: 'Amount',
+          min: 0,
+          max: 1,
+          step: 0.01,
+          value: mod.amount,
+          defaultValue: 0.75,
+          format: (v) => `${Math.round(v * 100)}%`,
+          onInput: (v) => emit('amount', v),
+        })
+      );
+
+      body.appendChild(
+        this.createSliderControl({
+          id: 'ctrl-contrast-gamma',
+          label: 'Contrast (γ)',
+          min: 0.1,
+          max: 4.0,
+          step: 0.05,
+          value: mod.contrast,
+          defaultValue: 1.8,
+          format: (v) => v.toFixed(2),
+          onInput: (v) => emit('contrast', v),
+        })
+      );
+
+      body.appendChild(
+        this.createSliderControl({
+          id: 'ctrl-contrast-width',
+          label: 'Width (Referência)',
+          min: 0.1,
+          max: 2.0,
+          step: 0.05,
+          value: mod.width,
+          defaultValue: 0.5,
+          format: (v) => `${v.toFixed(2)} oct`,
+          onInput: (v) => emit('width', v),
+        })
+      );
+
+      const stereoSeg = document.createElement('div');
+      stereoSeg.className = 'seg-group seg-group-full';
+      stereoSeg.setAttribute('role', 'group');
+      stereoSeg.setAttribute('aria-label', 'Link Estéreo do Contrast');
+      [
+        { val: 'linked', label: 'Stereo: Linked', role: 'contrast-stereo-linked' },
+        { val: 'independent', label: 'Independent', role: 'contrast-stereo-independent' },
+      ].forEach((m) => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.dataset.role = m.role;
+        const selected = (mod.stereoMode || 'linked') === m.val;
+        btn.className = `seg-btn${selected ? ' is-selected' : ''}`;
+        btn.setAttribute('aria-pressed', String(selected));
+        btn.textContent = m.label;
+        btn.addEventListener('click', () => emit('stereoMode', m.val));
+        stereoSeg.appendChild(btn);
+      });
+      body.appendChild(stereoSeg);
+
+      const adv = document.createElement('details');
+      adv.className = 'm3-advanced';
+      const advSum = document.createElement('summary');
+      advSum.textContent = 'Avançado (Threshold · Floor · Faixa Hz)';
+      const advBody = document.createElement('div');
+      advBody.className = 'm3-advanced-body';
+
+      advBody.appendChild(
+        this.createSliderControl({
+          id: 'ctrl-contrast-thresh',
+          label: 'Threshold (Relativo)',
+          min: 0.25,
+          max: 3.0,
+          step: 0.05,
+          value: mod.threshold,
+          defaultValue: 1.0,
+          format: (v) => `${v.toFixed(2)}x`,
+          onInput: (v) => emit('threshold', v),
+        })
+      );
+      advBody.appendChild(
+        this.createSliderControl({
+          id: 'ctrl-contrast-floor',
+          label: 'Floor',
+          min: 0.001,
+          max: 0.5,
+          step: 0.005,
+          value: mod.floor,
+          defaultValue: 0.02,
+          format: (v) => v.toFixed(3),
+          onInput: (v) => emit('floor', v),
+        })
+      );
+      advBody.appendChild(
+        this.createSliderControl({
+          id: 'ctrl-contrast-maxgain',
+          label: 'Max Gain',
+          min: 1,
+          max: 12,
+          step: 0.25,
+          value: mod.maxGain,
+          defaultValue: 4.0,
+          format: (v) => `${v.toFixed(1)}x`,
+          onInput: (v) => emit('maxGain', v),
+        })
+      );
+      advBody.appendChild(
+        this.createSliderControl({
+          id: 'ctrl-contrast-response',
+          label: 'Response',
+          min: 0,
+          max: 0.5,
+          step: 0.005,
+          value: mod.response,
+          defaultValue: 0.02,
+          format: formatTimeMs,
+          onInput: (v) => emit('response', v),
+        })
+      );
+      advBody.appendChild(
+        this.createSliderControl({
+          id: 'ctrl-contrast-fmin',
+          label: 'Freq Mín',
+          min: 20,
+          max: 10000,
+          step: 10,
+          value: mod.freqMin,
+          defaultValue: 20,
+          format: formatPivotHz,
+          onInput: (v) => emit('freqMin', v),
+        })
+      );
+      advBody.appendChild(
+        this.createSliderControl({
+          id: 'ctrl-contrast-fmax',
+          label: 'Freq Máx',
+          min: 100,
+          max: 20000,
+          step: 20,
+          value: mod.freqMax,
+          defaultValue: 20000,
+          format: formatPivotHz,
+          onInput: (v) => emit('freqMax', v),
+        })
+      );
+      const compBtn = document.createElement('button');
+      compBtn.type = 'button';
+      compBtn.dataset.role = 'contrast-outcomp-btn';
+      compBtn.className = `btn-sm${mod.outputComp ? ' is-accent-active' : ''}`;
+      compBtn.setAttribute('aria-pressed', String(Boolean(mod.outputComp)));
+      compBtn.textContent = `Comp. Energia: ${mod.outputComp ? 'On' : 'Off'}`;
+      compBtn.addEventListener('click', () => emit('outputComp', !this.state.modules.contrast.outputComp));
+      advBody.appendChild(compBtn);
+
+      adv.append(advSum, advBody);
+      body.appendChild(adv);
     }
   }
 }

@@ -86,6 +86,10 @@ export class SpectrumCanvas {
     this.visPoints = 256;
     this.preDb = new Float32Array(this.visPoints).fill(SPEC_DB_MIN);
     this.postDb = new Float32Array(this.visPoints).fill(SPEC_DB_MIN);
+    this.scDb = new Float32Array(this.visPoints).fill(SPEC_DB_MIN);
+    this.showSidechainB = true;
+    this.scValid = false;
+    this.scRequired = false;
     this.isAudioActive = false;
 
     // Dedicated offscreen Waterfall spectrogram canvas + 256-color LUT
@@ -201,7 +205,14 @@ export class SpectrumCanvas {
     if (!active) {
       this.preDb.fill(SPEC_DB_MIN);
       this.postDb.fill(SPEC_DB_MIN);
+      this.scDb.fill(SPEC_DB_MIN);
+      this.scValid = false;
     }
+    this.dirty = true;
+  }
+
+  setShowSidechainB(enabled) {
+    this.showSidechainB = Boolean(enabled);
     this.dirty = true;
   }
 
@@ -284,8 +295,11 @@ export class SpectrumCanvas {
    * Maps incoming FFT linear magnitude bins into 256 logarithmic display points.
    */
   pushSpectrumFrame(msg) {
-    const { pre, post, fftSize, sampleRate } = msg;
+    const { pre, post, sc, scValid, scRequired, fftSize, sampleRate } = msg;
     if (!pre || !post || !fftSize || !sampleRate) return;
+
+    this.scValid = Boolean(sc && scValid);
+    this.scRequired = Boolean(scRequired);
 
     const numBins = pre.length;
     const binHz = sampleRate / fftSize;
@@ -302,6 +316,7 @@ export class SpectrumCanvas {
 
       let prePeak = 0;
       let postPeak = 0;
+      let scPeak = 0;
       if (k0 === k1) {
         const exactBin = f0 / binHz;
         const lo = Math.max(0, Math.min(numBins - 1, Math.floor(exactBin)));
@@ -309,10 +324,12 @@ export class SpectrumCanvas {
         const frac = exactBin - lo;
         prePeak = pre[lo] * (1 - frac) + pre[hi] * frac;
         postPeak = post[lo] * (1 - frac) + post[hi] * frac;
+        if (this.scValid) scPeak = sc[lo] * (1 - frac) + sc[hi] * frac;
       } else {
         for (let k = k0; k <= k1; k++) {
           if (pre[k] > prePeak) prePeak = pre[k];
           if (post[k] > postPeak) postPeak = post[k];
+          if (this.scValid && sc[k] > scPeak) scPeak = sc[k];
         }
       }
 
@@ -329,6 +346,17 @@ export class SpectrumCanvas {
       this.postDb[i] = clampedPost > prevPost
         ? prevPost * 0.42 + clampedPost * 0.58
         : prevPost * 0.76 + clampedPost * 0.24;
+
+      if (this.scValid) {
+        const rawScDb = scPeak > 1e-6 ? 20 * Math.log10(scPeak) : SPEC_DB_MIN;
+        const clampedSc = Math.max(SPEC_DB_MIN, Math.min(SPEC_DB_MAX, rawScDb));
+        const prevSc = this.scDb[i];
+        this.scDb[i] = clampedSc > prevSc
+          ? prevSc * 0.45 + clampedSc * 0.55
+          : prevSc * 0.78 + clampedSc * 0.22;
+      } else {
+        this.scDb[i] = this.scDb[i] * 0.75 + SPEC_DB_MIN * 0.25;
+      }
     }
 
     this.pushWaterfallSlice();
@@ -720,9 +748,12 @@ export class SpectrumCanvas {
     ctx.rect(box.x, box.y, box.w, box.h);
     ctx.clip();
 
-    // 2. Draw Pre-FX & Post-FX Traces in Curves mode
+    // 2. Draw Pre-FX, Sidechain B (optional), & Post-FX Traces in Curves mode
     if (!isWaterfall) {
       this.drawSpectrumTrace(ctx, this.preDb, box, false);
+      if (this.showSidechainB && this.scValid) {
+        this.drawSidechainTrace(ctx, this.scDb, box);
+      }
       this.drawSpectrumTrace(ctx, this.postDb, box, true);
     }
 
@@ -796,6 +827,24 @@ export class SpectrumCanvas {
     ctx.strokeStyle = '#232a3b';
     ctx.lineWidth = 1;
     ctx.strokeRect(box.x + 0.5, box.y + 0.5, box.w - 1, box.h - 1);
+  }
+
+  drawSidechainTrace(ctx, dbArray, box) {
+    const pts = this.visPoints;
+    ctx.save();
+    ctx.beginPath();
+    for (let i = 0; i < pts; i++) {
+      const x = box.x + (i / (pts - 1)) * box.w;
+      const y = this.specDbToY(dbArray[i], box);
+      if (i === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    }
+    ctx.strokeStyle = 'rgba(251, 191, 36, 0.72)';
+    ctx.lineWidth = 1.35;
+    ctx.setLineDash([4, 3]);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.restore();
   }
 
   drawSpectrumTrace(ctx, dbArray, box, isPost) {

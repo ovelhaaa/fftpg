@@ -1300,3 +1300,66 @@ input:focus-visible {
     transition-duration: 0.01ms !important;
   }
 }
+
+/* M3 Creative Spectral Modules & Sidechain B Overlay */
+.legend-sc {
+  color: #94a3b8;
+  transition: color 0.15s ease;
+}
+.legend-sc.is-live {
+  color: #fbbf24;
+}
+.m3-sc-badge {
+  font-size: 11px;
+  line-height: 1.3;
+  padding: 4px 8px;
+  border-radius: 5px;
+  background: rgba(251, 191, 36, 0.12);
+  border: 1px solid rgba(251, 191, 36, 0.35);
+  color: #fcd34d;
+  margin-bottom: 6px;
+}
+.m3-advanced {
+  margin-top: 6px;
+  border-top: 1px solid rgba(148, 163, 184, 0.14);
+  padding-top: 6px;
+}
+.m3-advanced > summary {
+  cursor: pointer;
+  font-size: 11px;
+  font-weight: 600;
+  color: #94a3b8;
+  user-select: none;
+  margin-bottom: 6px;
+}
+.m3-advanced > summary:hover {
+  color: #e2e8f0;
+}
+.m3-advanced-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.m3-select-row {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.m3-select-row select {
+  width: 100%;
+  background: #0f172a;
+  color: #e2e8f0;
+  border: 1px solid #334155;
+  border-radius: 5px;
+  padding: 4px 6px;
+  font-size: 12px;
+}
+.m3-select-row.is-dimmed {
+  opacity: 0.48;
+  pointer-events: none;
+}
+.m3-experimental-note {
+  font-size: 10.5px;
+  color: #f472b6;
+  margin-top: 2px;
+}
