@@ -1,5 +1,5 @@
 /* ==========================================================================
-   Spectral Lab — M1 Local A/B Audition Lab Stylesheet (Dev-Only QA Tool)
+   Spectral Lab — M1.1 A/B Audition Lab Stylesheet
    Cohesive Precision Dark Laboratory Instrument Design
    ========================================================================== */
 
@@ -24,6 +24,7 @@
   --accent-rose: #fb7185;
   --accent-rose-dim: rgba(251, 113, 133, 0.14);
   --accent-violet: #a78bfa;
+  --accent-violet-dim: rgba(167, 139, 250, 0.14);
 
   --font-sans: 'IBM Plex Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
   --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
@@ -100,6 +101,7 @@ a:focus-visible {
   padding: 8px 20px;
   background-color: var(--bg-panel);
   border-bottom: 1px solid var(--border-hairline);
+  flex-wrap: wrap;
 }
 
 .aud-brand {
@@ -126,7 +128,7 @@ a:focus-visible {
 .aud-meta-strip {
   display: flex;
   align-items: center;
-  gap: 16px;
+  gap: 14px;
   font-size: 12px;
   color: var(--text-secondary);
   flex-wrap: wrap;
@@ -167,14 +169,22 @@ a:focus-visible {
   transition: border-color 120ms ease, background-color 120ms ease;
 }
 
-.aud-btn:hover:not(:disabled) {
+.aud-btn-sm {
+  height: 27px;
+  padding: 0 9px;
+  font-size: 11.5px;
+}
+
+.aud-btn:hover:not(:disabled):not(.is-disabled) {
   background-color: var(--bg-surface-hover);
   border-color: var(--border-strong);
 }
 
-.aud-btn:disabled {
-  opacity: 0.45;
+.aud-btn:disabled,
+.aud-btn.is-disabled {
+  opacity: 0.4;
   cursor: not-allowed;
+  pointer-events: none;
 }
 
 .aud-btn-primary {
@@ -195,7 +205,21 @@ a:focus-visible {
   color: var(--accent-cyan);
 }
 
-/* ---------- Empty / Error Banner ---------- */
+/* ---------- Banners ---------- */
+
+.aud-mismatch-banner {
+  padding: 9px 20px;
+  background-color: rgba(245, 158, 11, 0.1);
+  border-bottom: 1px solid rgba(245, 158, 11, 0.4);
+  color: #fde68a;
+  font-size: 12.5px;
+}
+
+.aud-mismatch-banner.is-error {
+  background-color: rgba(251, 113, 133, 0.12);
+  border-bottom-color: rgba(251, 113, 133, 0.5);
+  color: #fecdd3;
+}
 
 .aud-alert {
   margin: 20px;
@@ -227,6 +251,15 @@ a:focus-visible {
   color: var(--accent-cyan);
 }
 
+.aud-inline-warn {
+  padding: 8px 10px;
+  background-color: rgba(251, 113, 133, 0.12);
+  border: 1px solid rgba(251, 113, 133, 0.45);
+  border-radius: var(--radius-sm);
+  color: #fecdd3;
+  font-size: 12px;
+}
+
 /* ---------- Master Transport & A/B Deck ---------- */
 
 .aud-deck {
@@ -234,15 +267,22 @@ a:focus-visible {
   top: 0;
   z-index: 10;
   display: grid;
-  grid-template-columns: minmax(220px, 1.1fr) auto minmax(260px, 1.1fr);
+  grid-template-columns: minmax(220px, 1.05fr) auto minmax(260px, 1.15fr);
   align-items: center;
-  gap: 16px;
-  padding: 12px 20px;
+  gap: 10px 16px;
+  padding: 10px 20px;
   background-color: #0d111a;
   border-bottom: 1px solid var(--border-strong);
 }
 
 .aud-deck-info {
+  min-width: 0;
+}
+
+.aud-deck-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
   min-width: 0;
 }
 
@@ -278,7 +318,7 @@ a:focus-visible {
   align-items: center;
   gap: 6px;
   height: 32px;
-  padding: 0 14px;
+  padding: 0 13px;
   background: transparent;
   border: 1px solid transparent;
   border-radius: 3px;
@@ -289,9 +329,14 @@ a:focus-visible {
   transition: background-color 100ms ease, color 100ms ease, border-color 100ms ease;
 }
 
-.aud-ab-btn:hover {
+.aud-ab-btn:hover:not(:disabled) {
   color: var(--text-primary);
   background-color: var(--bg-surface);
+}
+
+.aud-ab-btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
 }
 
 .aud-ab-btn[aria-pressed='true'][data-source='original'] {
@@ -331,6 +376,30 @@ a:focus-visible {
   align-items: center;
   justify-content: flex-end;
   gap: 10px;
+}
+
+.aud-deck-tools {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-top: 8px;
+  border-top: 1px solid rgba(35, 43, 61, 0.7);
+  flex-wrap: wrap;
+}
+
+.aud-listen-toggles {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.aud-download-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
 }
 
 .aud-scrub-wrap {
@@ -418,15 +487,16 @@ a:focus-visible {
   border: 1px solid var(--border-hairline);
   border-radius: var(--radius-sm);
   padding: 2px;
+  flex-wrap: wrap;
 }
 
 .aud-seg-btn {
   height: 26px;
-  padding: 0 10px;
+  padding: 0 9px;
   background: transparent;
   border: none;
   border-radius: 3px;
-  font-size: 12px;
+  font-size: 11.5px;
   font-weight: 500;
   color: var(--text-secondary);
   cursor: pointer;
@@ -461,7 +531,7 @@ a:focus-visible {
 
 .aud-table-wrap {
   overflow-x: auto;
-  max-height: calc(100vh - 250px);
+  max-height: calc(100vh - 280px);
   overflow-y: auto;
 }
 
@@ -520,8 +590,13 @@ a:focus-visible {
   cursor: pointer;
 }
 
+.aud-case-name-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
 .aud-case-name {
-  display: block;
   font-weight: 600;
   color: var(--text-primary);
 }
@@ -536,10 +611,16 @@ a:focus-visible {
   display: inline-block;
   padding: 2px 6px;
   border-radius: 3px;
-  font-size: 11px;
+  font-size: 10.5px;
   font-weight: 600;
   border: 1px solid transparent;
   white-space: nowrap;
+}
+
+.aud-tag-priority {
+  color: var(--accent-violet);
+  background-color: var(--accent-violet-dim);
+  border-color: rgba(167, 139, 250, 0.4);
 }
 
 .aud-tag-unchanged {
@@ -578,7 +659,7 @@ a:focus-visible {
   padding: 14px;
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 12px;
 }
 
 .aud-note-box {
@@ -625,15 +706,30 @@ a:focus-visible {
 
 .aud-kv-val {
   margin-top: 2px;
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 600;
   color: var(--text-primary);
+}
+
+.aud-files-box {
+  padding: 8px 10px;
+  background-color: var(--bg-canvas);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-sm);
+}
+
+.aud-files-detail {
+  margin-top: 4px;
+  font-size: 11px;
+  color: var(--text-secondary);
+  line-height: 1.5;
+  word-break: break-all;
 }
 
 .aud-metrics-table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 12.5px;
+  font-size: 12px;
 }
 
 .aud-metrics-table th,
@@ -667,6 +763,10 @@ a:focus-visible {
   color: var(--accent-amber);
 }
 
+.aud-delta-err {
+  color: var(--accent-rose);
+}
+
 /* ---------- Manual Listening Notes ---------- */
 
 .aud-review-card {
@@ -684,6 +784,7 @@ a:focus-visible {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+  flex-wrap: wrap;
 }
 
 .aud-review-title {
@@ -695,39 +796,17 @@ a:focus-visible {
   color: var(--text-secondary);
 }
 
-.aud-verdict-group {
-  display: inline-flex;
-  gap: 6px;
+.aud-verdict-row {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
 }
 
-.aud-verdict-btn {
-  height: 26px;
-  padding: 0 10px;
-  background-color: var(--bg-surface);
-  border: 1px solid var(--border-hairline);
-  border-radius: var(--radius-sm);
-  font-size: 11.5px;
-  font-weight: 600;
-  color: var(--text-secondary);
-  cursor: pointer;
-}
-
-.aud-verdict-btn[aria-pressed='true'][data-verdict='approved'] {
-  background-color: var(--accent-emerald-dim);
-  border-color: var(--accent-emerald);
-  color: var(--accent-emerald);
-}
-
-.aud-verdict-btn[aria-pressed='true'][data-verdict='investigate'] {
-  background-color: var(--accent-rose-dim);
-  border-color: var(--accent-rose);
-  color: var(--accent-rose);
-}
-
-.aud-verdict-btn[aria-pressed='true'][data-verdict='pending'] {
-  background-color: var(--bg-surface-hover);
-  border-color: var(--border-strong);
-  color: var(--text-primary);
+.aud-verdict-select {
+  width: 100%;
+  height: 34px;
+  font-size: 12.5px;
+  font-weight: 500;
 }
 
 .aud-textarea {
@@ -764,5 +843,9 @@ a:focus-visible {
 
   .aud-table-wrap {
     max-height: 420px;
+  }
+
+  .aud-config-grid {
+    grid-template-columns: 1fr;
   }
 }

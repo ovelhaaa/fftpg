@@ -1,30 +1,49 @@
 /**
- * Offline Regression Rendering & Metrics Harness for Spectral Lab (M1.1)
+ * Offline Regression Rendering, Provenance & Comparison Harness for Spectral Lab (M1.1)
  *
- * Usage:
- *   npx tsx scripts/render-regression.ts --label=baseline
- *   npx tsx scripts/render-regression.ts --label=current
+ * Modes:
+ *   --mode=baseline [--baseline-commit=3c033944b1860ac24b1ba3fbdebf0ee9a1b50a34]
+ *   --mode=current
+ *   --mode=compare [--baseline-manifest=...] [--current-manifest=...] [--public-dir=...] [--output=...]
+ *   --mode=all
  *
- * Outputs:
- *   - Stereo 16-bit PCM WAVs under public/regression-audio/<label>/ (gitignored, reproducible)
- *   - Original Dry reference WAVs under public/regression-audio/original/
- *   - Objective metrics manifest under regression/<label>-metrics.json (and public/regression-audio/)
- *   - Comparison report under regression/comparison.json when both baseline and current exist
+ * Integrity guarantees (M1.1 Sec 8):
+ *   - Never silently substitutes current working tree when --mode=baseline fails git lookup.
+ *   - Never silently returns diff=0 or "Inalterado" when a WAV file is missing.
+ *   - Never silently truncates mismatched frame lengths via Math.min().
+ *   - Separates raw Float32 diffs (when .f32 exists for both sides) from PCM16 WAV diffs.
+ *   - Renders dedicated M1.1 transition audition cases separately from the 24 baseline-compared cases.
  */
 
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { execSync } from 'node:child_process';
+import { pathToFileURL } from 'node:url';
+import { execFileSync } from 'node:child_process';
 import { createDspBundle } from '../src/dsp/dsp-core.js';
+import { buildWorkletSource } from '../src/dsp/worklet-loader.js';
 import { FACTORY_PRESETS, createDefaultState, cloneState } from '../src/dsp/presets.js';
 import { DEFAULT_PRNG_SEED, generateReferenceSignal } from '../src/dsp/fixtures.js';
 
-const { Radix2FFT, SpectralProcessor } = createDspBundle();
+export const SAMPLE_RATE = 48000;
+export const DURATION_SEC = 2.0;
+export const BLOCK_SIZE = 128;
+export const FIXTURE_VERSION = 'fftpg-fixtures-v1';
+export const DEFAULT_BASELINE_COMMIT = '3c033944b1860ac24b1ba3fbdebf0ee9a1b50a34';
 
-const SAMPLE_RATE = 48000;
-const DURATION_SEC = 2.0;
-const BLOCK_SIZE = 128;
+export const PRIORITY_CASE_IDS = new Set([
+  'preset-liquid-mirror-arp',
+  'preset-broken-codec-lofi',
+  'preset-shimmering-drone',
+  'preset-tubular-bell-stretch',
+  'mod-pitch',
+  'mod-warp',
+  'mod-vocoder-stereo',
+  'mod-pan',
+  'mod-blur',
+  'mod-delay',
+]);
 
 function getArg(flag: string, fallback: string): string {
   const prefix = `--${flag}=`;
@@ -32,21 +51,50 @@ function getArg(flag: string, fallback: string): string {
   return found ? found.slice(prefix.length) : fallback;
 }
 
-function getSourceHash(): { dspCoreSha256: string; gitCommit: string | null } {
-  const coreBuf = fs.readFileSync(path.resolve('src/dsp/dsp-core.js'));
-  const dspCoreSha256 = crypto.createHash('sha256').update(coreBuf).digest('hex').slice(0, 16);
-  let gitCommit: string | null = null;
-  try {
-    gitCommit = execSync('git rev-parse --short HEAD', { stdio: ['ignore', 'pipe', 'ignore'] })
-      .toString()
-      .trim();
-  } catch {
-    gitCommit = null;
-  }
-  return { dspCoreSha256, gitCommit };
+function hasFlag(flag: string): boolean {
+  return process.argv.includes(`--${flag}`);
 }
 
-function encodeStereoWav16(left: Float32Array, right: Float32Array, sampleRate: number): Buffer {
+function sha256Short(buf: Buffer | string): string {
+  return crypto.createHash('sha256').update(buf).digest('hex').slice(0, 16);
+}
+
+function tryGitCommand(args: string[]): string | null {
+  try {
+    return execFileSync('git', args, { stdio: ['ignore', 'pipe', 'pipe'] }).toString('utf8').trim();
+  } catch {
+    return null;
+  }
+}
+
+function getWorkingTreeProvenance(dspCoreSource: Buffer, dspCommitOverride: string | null = null) {
+  const dspCoreSha256 = sha256Short(dspCoreSource);
+  const harnessBuf = fs.readFileSync(path.resolve('scripts/render-regression.ts'));
+  const harnessSha256 = sha256Short(harnessBuf);
+
+  const headCommit = tryGitCommand(['rev-parse', 'HEAD']);
+  const statusPorcelain = tryGitCommand(['status', '--porcelain']);
+  const isDirtyWorkingTree = dspCommitOverride
+    ? false
+    : statusPorcelain === null
+      ? null
+      : statusPorcelain.length > 0;
+
+  return {
+    dspCommit: dspCommitOverride ?? headCommit,
+    dspCoreSha256,
+    harnessSha256,
+    fixtureVersion: FIXTURE_VERSION,
+    prngSeed: DEFAULT_PRNG_SEED,
+    sampleRate: SAMPLE_RATE,
+    durationSec: DURATION_SEC,
+    blockSize: BLOCK_SIZE,
+    nodeVersion: process.version,
+    isDirtyWorkingTree,
+  };
+}
+
+export function encodeStereoWav16(left: Float32Array, right: Float32Array, sampleRate: number): Buffer {
   const numFrames = left.length;
   const numChannels = 2;
   const bitsPerSample = 16;
@@ -59,8 +107,8 @@ function encodeStereoWav16(left: Float32Array, right: Float32Array, sampleRate: 
   buf.writeUInt32LE(36 + dataSize, 4);
   buf.write('WAVE', 8);
   buf.write('fmt ', 12);
-  buf.writeUInt32LE(16, 16); // PCM chunk size
-  buf.writeUInt16LE(1, 20); // PCM format
+  buf.writeUInt32LE(16, 16);
+  buf.writeUInt16LE(1, 20);
   buf.writeUInt16LE(numChannels, 22);
   buf.writeUInt32LE(sampleRate, 24);
   buf.writeUInt32LE(byteRate, 28);
@@ -80,10 +128,28 @@ function encodeStereoWav16(left: Float32Array, right: Float32Array, sampleRate: 
   return buf;
 }
 
-function decodeStereoWav16(filePath: string): { left: Float32Array; right: Float32Array } {
+export function decodeStereoWav16(filePath: string): {
+  left: Float32Array;
+  right: Float32Array;
+  sampleRate: number;
+  channels: number;
+  bitsPerSample: number;
+} {
   const buf = fs.readFileSync(filePath);
+  if (buf.length < 44 || buf.toString('ascii', 0, 4) !== 'RIFF' || buf.toString('ascii', 8, 12) !== 'WAVE') {
+    throw new Error(`Arquivo WAV inválido: ${filePath}`);
+  }
+  const channels = buf.readUInt16LE(22);
+  const sampleRate = buf.readUInt32LE(24);
+  const bitsPerSample = buf.readUInt16LE(34);
   const dataSize = buf.readUInt32LE(40);
-  const numFrames = dataSize / 4;
+  if (channels !== 2 || bitsPerSample !== 16) {
+    throw new Error(`WAV esperado estéreo 16-bit, recebido ${channels}ch/${bitsPerSample}bit em ${filePath}`);
+  }
+  const numFrames = Math.floor(dataSize / 4);
+  if (44 + numFrames * 4 > buf.length) {
+    throw new Error(`WAV truncado em ${filePath}`);
+  }
   const left = new Float32Array(numFrames);
   const right = new Float32Array(numFrames);
   let offset = 44;
@@ -92,10 +158,54 @@ function decodeStereoWav16(filePath: string): { left: Float32Array; right: Float
     right[i] = buf.readInt16LE(offset + 2) / 32767;
     offset += 4;
   }
-  return { left, right };
+  return { left, right, sampleRate, channels, bitsPerSample };
 }
 
-interface RenderMetrics {
+export function encodeStereoFloat32(left: Float32Array, right: Float32Array, sampleRate: number): Buffer {
+  const numFrames = left.length;
+  // Header: magic 'F32S' (4B) + sampleRate u32 (4B) + channels u32 (4B) + numFrames u32 (4B) = 16 bytes
+  const buf = Buffer.alloc(16 + numFrames * 8);
+  buf.write('F32S', 0, 'ascii');
+  buf.writeUInt32LE(sampleRate, 4);
+  buf.writeUInt32LE(2, 8);
+  buf.writeUInt32LE(numFrames, 12);
+  let offset = 16;
+  for (let i = 0; i < numFrames; i++) {
+    buf.writeFloatLE(left[i], offset);
+    buf.writeFloatLE(right[i], offset + 4);
+    offset += 8;
+  }
+  return buf;
+}
+
+export function decodeStereoFloat32(filePath: string): {
+  left: Float32Array;
+  right: Float32Array;
+  sampleRate: number;
+  channels: number;
+} {
+  const buf = fs.readFileSync(filePath);
+  if (buf.length < 16 || buf.toString('ascii', 0, 4) !== 'F32S') {
+    throw new Error(`Arquivo Float32 inválido: ${filePath}`);
+  }
+  const sampleRate = buf.readUInt32LE(4);
+  const channels = buf.readUInt32LE(8);
+  const numFrames = buf.readUInt32LE(12);
+  if (channels !== 2 || 16 + numFrames * 8 > buf.length) {
+    throw new Error(`Arquivo Float32 truncado ou canais inválidos: ${filePath}`);
+  }
+  const left = new Float32Array(numFrames);
+  const right = new Float32Array(numFrames);
+  let offset = 16;
+  for (let i = 0; i < numFrames; i++) {
+    left[i] = buf.readFloatLE(offset);
+    right[i] = buf.readFloatLE(offset + 4);
+    offset += 8;
+  }
+  return { left, right, sampleRate, channels };
+}
+
+export interface RenderMetrics {
   peak: number;
   peakL: number;
   peakR: number;
@@ -109,7 +219,7 @@ interface RenderMetrics {
   nanOrInfCount: number;
 }
 
-function computeAudioMetrics(left: Float32Array, right: Float32Array): RenderMetrics {
+function computeAudioMetrics(left: Float32Array, right: Float32Array, Radix2FFT: any): RenderMetrics {
   const n = left.length;
   let peakL = 0;
   let peakR = 0;
@@ -149,7 +259,6 @@ function computeAudioMetrics(left: Float32Array, right: Float32Array): RenderMet
   const crestFactorDb = peak > 1e-12 && rms > 1e-12 ? 20 * Math.log10(peak / rms) : 0;
   const stereoDiffRms = Math.sqrt(sumDiffSq / n);
 
-  // Spectral energy via Hann-windowed 2048-point FFTs stepped across signal
   const fftN = 2048;
   const fft = new Radix2FFT(fftN);
   const re = new Float32Array(fftN);
@@ -192,6 +301,38 @@ function computeAudioMetrics(left: Float32Array, right: Float32Array): RenderMet
   };
 }
 
+function computeStereoBufferDiff(
+  aLeft: Float32Array,
+  aRight: Float32Array,
+  bLeft: Float32Array,
+  bRight: Float32Array
+) {
+  if (aLeft.length !== bLeft.length || aRight.length !== bRight.length || aLeft.length !== aRight.length) {
+    throw new Error(
+      `Comprimento incompatível: baseline=${aLeft.length} frames vs atual=${bLeft.length} frames`
+    );
+  }
+  const len = aLeft.length;
+  let maxAbsDiff = 0;
+  let sumSq = 0;
+  for (let i = 0; i < len; i++) {
+    const dL = bLeft[i] - aLeft[i];
+    const dR = bRight[i] - aRight[i];
+    const absL = Math.abs(dL);
+    const absR = Math.abs(dR);
+    if (absL > maxAbsDiff) maxAbsDiff = absL;
+    if (absR > maxAbsDiff) maxAbsDiff = absR;
+    sumSq += dL * dL + dR * dR;
+  }
+  const diffRms = Math.sqrt(sumSq / (2 * len));
+  const diffRmsDb = diffRms > 1e-12 ? 20 * Math.log10(diffRms) : -120;
+  return {
+    maxAbsDiff: Number(maxAbsDiff.toFixed(6)),
+    diffRms: Number(diffRms.toFixed(6)),
+    diffRmsDb: Number(diffRmsDb.toFixed(2)),
+  };
+}
+
 interface RenderCase {
   id: string;
   name: string;
@@ -217,7 +358,6 @@ function buildIsolatedModuleState(moduleId: string, overrides: Record<string, an
 function buildRenderCases(): RenderCase[] {
   const cases: RenderCase[] = [];
 
-  // 1. Neutral pass-through
   cases.push({
     id: 'neutral-passthrough',
     name: 'Neutral Pass-Through (Bypass Total)',
@@ -227,7 +367,6 @@ function buildRenderCases(): RenderCase[] {
     expectedChangeNote: 'Inalterado (reconstrução neutra / Dry-Wet 50%)',
   });
 
-  // 2. All 12 factory presets with matching deterministic input signals
   const presetSignalMap: Record<string, { signalId: string; sidechainId?: string; note: string }> = {
     'shimmering-drone': {
       signalId: 'harmonicChords',
@@ -243,7 +382,7 @@ function buildRenderCases(): RenderCase[] {
     },
     'broken-codec-lofi': {
       signalId: 'syntheticPerc',
-      note: 'Estéreo sincronizado + fase/pitch determinísticos',
+      note: 'Estéreo sincronizado + PRNG independente por módulo e fase determinística',
     },
     'harmonic-noise-choir': {
       signalId: 'pinkNoise',
@@ -298,7 +437,6 @@ function buildRenderCases(): RenderCase[] {
     });
   }
 
-  // 3. Isolated module configurations (all 11 modules)
   cases.push(
     {
       id: 'mod-filter',
@@ -337,7 +475,7 @@ function buildRenderCases(): RenderCase[] {
         spread: 0.4,
         mix: 0.75,
       }),
-      expectedChangeNote: 'Limiter radial C1 contínuo + gerenciamento de epoch',
+      expectedChangeNote: 'Limiter radial C1 contínuo + invalidação O(1) de epoch',
     },
     {
       id: 'mod-pitch',
@@ -369,7 +507,7 @@ function buildRenderCases(): RenderCase[] {
       category: 'module',
       signalId: 'multitone',
       state: buildIsolatedModuleState('phase', { jitter: 0.3, crush: 3, zeroPhase: false }),
-      expectedChangeNote: 'Ordem de chamadas RNG estéreo sincronizada por frame',
+      expectedChangeNote: 'PRNG dedicado de Phase Mangler sincronizado por frame L/R',
     },
     {
       id: 'mod-pan',
@@ -400,23 +538,28 @@ function buildRenderCases(): RenderCase[] {
       category: 'module',
       signalId: 'rightOnly',
       sidechainId: 'sidechainCarrier',
-      state: buildIsolatedModuleState('vocoder', {
-        mode: 'classic',
-        routing: 'mainMod',
-        bands: 24,
-        formantShift: 0,
-        release: 0.035,
-        sibilance: 0.35,
-        mix: 1.0,
-      }, { fftSize: 1024, overlap: 4 }),
-      expectedChangeNote: 'CORREÇÃO ESPERADA: Baseline ficava mudo com modulador apenas em R; M1 usa energia Stereo Linked L+R',
+      state: buildIsolatedModuleState(
+        'vocoder',
+        {
+          mode: 'classic',
+          routing: 'mainMod',
+          bands: 24,
+          formantShift: 0,
+          release: 0.035,
+          sibilance: 0.35,
+          mix: 1.0,
+        },
+        { fftSize: 1024, overlap: 4 }
+      ),
+      expectedChangeNote:
+        'CORREÇÃO ESPERADA: Baseline ficava mudo com modulador apenas em R; M1/M1.1 usa energia Stereo Linked L+R',
     }
   );
 
   return cases;
 }
 
-function renderCase(rc: RenderCase) {
+function renderCaseWithBundle(rc: RenderCase, bundle: { Radix2FFT: any; SpectralProcessor: any }) {
   const sig = generateReferenceSignal(rc.signalId, SAMPLE_RATE, DURATION_SEC, DEFAULT_PRNG_SEED);
   const scSig = rc.sidechainId
     ? generateReferenceSignal(rc.sidechainId, SAMPLE_RATE, DURATION_SEC, DEFAULT_PRNG_SEED + 77)
@@ -426,7 +569,7 @@ function renderCase(rc: RenderCase) {
   const outL = new Float32Array(totalSamples);
   const outR = new Float32Array(totalSamples);
 
-  const engine = new SpectralProcessor(SAMPLE_RATE, rc.state.global);
+  const engine = new bundle.SpectralProcessor(SAMPLE_RATE, rc.state.global);
   engine.applyFullState(rc.state);
 
   const inBlockL = new Float32Array(BLOCK_SIZE);
@@ -467,12 +610,190 @@ function renderCase(rc: RenderCase) {
     outL,
     outR,
     sig,
-    latencySamples: engine.latencySamples ?? (rc.state.global.fftSize - 1),
+    latencySamples: engine.latencySamples ?? rc.state.global.fftSize - 1,
     fftSize: engine.fftSize,
     overlap: engine.overlap,
     windowType: engine.windowType,
-    metrics: computeAudioMetrics(outL, outR),
+    metrics: computeAudioMetrics(outL, outR, bundle.Radix2FFT),
   };
+}
+
+function instantiateWorkletProcessor(initialConfig: any) {
+  let RegisteredCtor: any = null;
+  class MockAudioWorkletProcessor {
+    port = {
+      onmessage: null as any,
+      postMessage: (_m: any) => {},
+    };
+  }
+  const registerProcessor = (_name: string, ctor: any) => {
+    RegisteredCtor = ctor;
+  };
+  const src = buildWorkletSource();
+  const factory = new Function('AudioWorkletProcessor', 'registerProcessor', 'sampleRate', src);
+  factory(MockAudioWorkletProcessor, registerProcessor, SAMPLE_RATE);
+  return new RegisteredCtor({ processorOptions: { initialConfig } });
+}
+
+function renderTransitionAuditionCases(Radix2FFT: any, transOutDir: string, origOutDir: string) {
+  fs.mkdirSync(transOutDir, { recursive: true });
+  const results: any[] = [];
+
+  const transitionSpecs = [
+    {
+      id: 'transition-stft-512-to-4096',
+      name: 'Transição M1.1: STFT 512 → 4096 ao vivo (t=0.8s)',
+      signalId: 'harmonicChords',
+      initialConfig: { fftSize: 512, overlap: 4, windowType: 'hann', dryWet: 1.0 },
+      expectedChangeNote:
+        'Máquina de estados por relógio de amostras (FADE_OUT 10ms -> APPLY -> WARM_UP 4095 smp -> FADE_IN 12ms) sem clique nem pré-transiente.',
+      setup: (proc: any) => {
+        const st = buildIsolatedModuleState('pitch', { pitchSemitones: 5, phaseLock: true }, { fftSize: 512, overlap: 4, windowType: 'hann', dryWet: 1.0 });
+        proc.engine.applyFullState(st);
+      },
+      onBlock: (proc: any, blockIndex: number) => {
+        if (blockIndex === 300) {
+          // t = 0.80s at 48k/128
+          proc.port.onmessage({
+            data: {
+              type: 'configure',
+              transactionId: 10,
+              config: { fftSize: 4096, overlap: 4, windowType: 'hann' },
+            },
+          });
+        }
+      },
+    },
+    {
+      id: 'transition-delay-short-bypass',
+      name: 'Transição M1.1: Delay Bypass Curto (50ms) sem eco residual',
+      signalId: 'syntheticPerc',
+      initialConfig: { fftSize: 2048, overlap: 4, windowType: 'hann', dryWet: 1.0 },
+      expectedChangeNote:
+        'Bypass do Spectral Delay por apenas 50ms invalida imediatamente o histórico via epoch O(1), impedindo retorno de ecos antigos ao religar.',
+      setup: (proc: any) => {
+        const st = buildIsolatedModuleState(
+          'delay',
+          {
+            curve: Array.from({ length: 64 }, () => 0.45),
+            feedback: 0.88,
+            spread: 0.25,
+            mix: 0.85,
+          },
+          { fftSize: 2048, overlap: 4, windowType: 'hann', dryWet: 1.0 }
+        );
+        proc.engine.applyFullState(st);
+      },
+      onBlock: (proc: any, blockIndex: number) => {
+        // Bypass at t=0.8s (block 300), re-enable 50ms later (block 319)
+        if (blockIndex === 300) {
+          proc.port.onmessage({ data: { type: 'param', moduleId: 'delay', key: 'bypass', value: true } });
+        } else if (blockIndex === 319) {
+          proc.port.onmessage({ data: { type: 'param', moduleId: 'delay', key: 'bypass', value: false } });
+        }
+      },
+    },
+    {
+      id: 'transition-preset-recall-same-stft',
+      name: 'Transição M1.1: Troca de Preset (mesmo STFT, t=0.9s)',
+      signalId: 'harmonicChords',
+      initialConfig: { fftSize: 2048, overlap: 4, windowType: 'hann', dryWet: 0.85 },
+      expectedChangeNote:
+        'Troca de Shimmering Drone → Stereo Bin Prism com mesmo STFT (2048/4x/hann) usando micro-fade anti-clique (6ms/8ms) e latência zero extra.',
+      setup: (proc: any) => {
+        const p1 = FACTORY_PRESETS.find((p) => p.id === 'shimmering-drone')!;
+        proc.engine.applyFullState(cloneState(p1.state));
+      },
+      onBlock: (proc: any, blockIndex: number) => {
+        if (blockIndex === 338) {
+          // t ~ 0.90s
+          const p2 = FACTORY_PRESETS.find((p) => p.id === 'stereo-bin-prism')!;
+          proc.port.onmessage({
+            data: {
+              type: 'fullState',
+              transactionId: 11,
+              state: cloneState(p2.state),
+              statePolicy: 'RESET',
+            },
+          });
+        }
+      },
+    },
+  ];
+
+  for (const spec of transitionSpecs) {
+    const sig = generateReferenceSignal(spec.signalId, SAMPLE_RATE, DURATION_SEC, DEFAULT_PRNG_SEED);
+    const totalSamples = sig.left.length;
+    const outL = new Float32Array(totalSamples);
+    const outR = new Float32Array(totalSamples);
+
+    const proc = instantiateWorkletProcessor(spec.initialConfig);
+    spec.setup(proc);
+
+    const inL = new Float32Array(BLOCK_SIZE);
+    const inR = new Float32Array(BLOCK_SIZE);
+    const oL = new Float32Array(BLOCK_SIZE);
+    const oR = new Float32Array(BLOCK_SIZE);
+
+    let blockIndex = 0;
+    for (let offset = 0; offset < totalSamples; offset += BLOCK_SIZE) {
+      spec.onBlock(proc, blockIndex++);
+      const len = Math.min(BLOCK_SIZE, totalSamples - offset);
+      inL.fill(0);
+      inR.fill(0);
+      inL.set(sig.left.subarray(offset, offset + len), 0);
+      inR.set(sig.right.subarray(offset, offset + len), 0);
+      oL.fill(0);
+      oR.fill(0);
+
+      proc.process(
+        [[inL.subarray(0, len), inR.subarray(0, len)]],
+        [[oL.subarray(0, len), oR.subarray(0, len)]]
+      );
+      outL.set(oL.subarray(0, len), offset);
+      outR.set(oR.subarray(0, len), offset);
+    }
+
+    const wavRelPath = `regression-audio/transitions/${spec.id}.wav`;
+    fs.writeFileSync(path.join(transOutDir, `${spec.id}.wav`), encodeStereoWav16(outL, outR, SAMPLE_RATE));
+
+    const origRelPath = `regression-audio/original/${spec.signalId}.wav`;
+    const origFullPath = path.join(origOutDir, `${spec.signalId}.wav`);
+    if (!fs.existsSync(origFullPath)) {
+      fs.writeFileSync(origFullPath, encodeStereoWav16(sig.left, sig.right, SAMPLE_RATE));
+    }
+
+    results.push({
+      id: spec.id,
+      name: spec.name,
+      category: 'transition',
+      priority: true,
+      status: 'ok',
+      signalId: spec.signalId,
+      signalDescription: sig.description,
+      sidechainId: null,
+      config: {
+        sampleRate: SAMPLE_RATE,
+        fftSize: spec.initialConfig.fftSize,
+        overlap: spec.initialConfig.overlap,
+        windowType: spec.initialConfig.windowType,
+        dryWet: spec.initialConfig.dryWet,
+        latencySamples: spec.initialConfig.fftSize - 1,
+      },
+      baselineWavPath: null,
+      currentWavPath: wavRelPath,
+      originalWavPath: origRelPath,
+      baselineMetrics: null,
+      currentMetrics: computeAudioMetrics(outL, outR, Radix2FFT),
+      delta: null,
+      float32Diff: null,
+      comparisonPrecision: 'transition-only',
+      classification: 'Caso de Transição M1.1 (Audição Direta)',
+      expectedChangeNote: spec.expectedChangeNote,
+    });
+  }
+
+  return results;
 }
 
 function classifyDifference(
@@ -484,13 +805,32 @@ function classifyDifference(
   if (maxAbsDiff < 1e-4 || diffRmsDb < -75) {
     return 'Inalterado / Ruído Numérico';
   }
-  if (caseId === 'mod-vocoder-stereo' || caseId.includes('vocoder') || caseId === 'preset-robot-giant-formants' || caseId === 'preset-daft-colono-classic' || caseId === 'preset-phase-swap-hybrid') {
+  if (
+    caseId === 'mod-vocoder-stereo' ||
+    caseId.includes('vocoder') ||
+    caseId === 'preset-robot-giant-formants' ||
+    caseId === 'preset-daft-colono-classic' ||
+    caseId === 'preset-phase-swap-hybrid'
+  ) {
     return 'Mudança Esperada por Correção de Bug (Sidechain/Vocoder Stereo Linked)';
   }
-  if (caseId.includes('delay') || caseId === 'preset-dispersive-laser-delay' || caseId === 'preset-stereo-bin-prism') {
+  if (
+    caseId.includes('delay') ||
+    caseId === 'preset-dispersive-laser-delay' ||
+    caseId === 'preset-stereo-bin-prism'
+  ) {
     return 'Mudança Esperada por Correção de Bug (Limiter C1 / Estéreo Sincronizado)';
   }
-  if (caseId.includes('pan') || caseId.includes('warp') || caseId.includes('pitch') || caseId.includes('blur') || caseId.includes('drone') || caseId.includes('choir') || caseId.includes('bell') || caseId.includes('mirror')) {
+  if (
+    caseId.includes('pan') ||
+    caseId.includes('warp') ||
+    caseId.includes('pitch') ||
+    caseId.includes('blur') ||
+    caseId.includes('drone') ||
+    caseId.includes('choir') ||
+    caseId.includes('bell') ||
+    caseId.includes('mirror')
+  ) {
     return 'Mudança Esperada por Correção de Bug / Continuidade de Fase e Estéreo';
   }
   if (Math.abs(rmsDeltaDb) < 1.5) {
@@ -499,8 +839,72 @@ function classifyDifference(
   return 'Investigação Necessária';
 }
 
-function main() {
-  const label = getArg('label', 'current');
+async function loadDspBundleFromGitCommit(commitRef: string): Promise<{
+  bundle: { Radix2FFT: any; SpectralProcessor: any };
+  sourceBuf: Buffer;
+  resolvedCommit: string;
+}> {
+  const resolvedCommit = tryGitCommand(['rev-parse', '--verify', commitRef]);
+  if (!resolvedCommit) {
+    throw new Error(
+      `Não foi possível resolver o commit git "${commitRef}". Verifique se está em um clone git válido com histórico contendo o baseline pré-M1.`
+    );
+  }
+  let rawCode: string;
+  try {
+    rawCode = execFileSync('git', ['show', `${resolvedCommit}:src/dsp/dsp-core.js`], {
+      stdio: ['ignore', 'pipe', 'pipe'],
+      maxBuffer: 16 * 1024 * 1024,
+    }).toString('utf8');
+  } catch (err: any) {
+    throw new Error(
+      `Falha ao extrair src/dsp/dsp-core.js do commit ${resolvedCommit}: ${err?.message || err}`
+    );
+  }
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fftpg-baseline-'));
+  const tmpFile = path.join(tmpDir, 'dsp-core-baseline.mjs');
+  fs.writeFileSync(tmpFile, rawCode, 'utf8');
+  try {
+    const mod = await import(`${pathToFileURL(tmpFile).href}?t=${Date.now()}`);
+    if (typeof mod.createDspBundle !== 'function') {
+      throw new Error(`Commit ${resolvedCommit}: src/dsp/dsp-core.js não exporta createDspBundle()`);
+    }
+    return {
+      bundle: mod.createDspBundle(),
+      sourceBuf: Buffer.from(rawCode, 'utf8'),
+      resolvedCommit,
+    };
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+}
+
+async function runRenderLabel(
+  label: 'baseline' | 'current',
+  options: { baselineCommit?: string; allowDirtyBaseline?: boolean } = {}
+) {
+  let bundle: { Radix2FFT: any; SpectralProcessor: any };
+  let sourceBuf: Buffer;
+  let dspCommitOverride: string | null = null;
+
+  if (label === 'baseline') {
+    const commitRef = options.baselineCommit || DEFAULT_BASELINE_COMMIT;
+    if (options.allowDirtyBaseline) {
+      sourceBuf = fs.readFileSync(path.resolve('src/dsp/dsp-core.js'));
+      bundle = createDspBundle();
+      dspCommitOverride = null;
+    } else {
+      const loaded = await loadDspBundleFromGitCommit(commitRef);
+      bundle = loaded.bundle;
+      sourceBuf = loaded.sourceBuf;
+      dspCommitOverride = loaded.resolvedCommit;
+    }
+  } else {
+    sourceBuf = fs.readFileSync(path.resolve('src/dsp/dsp-core.js'));
+    bundle = createDspBundle();
+  }
+
   const audioOutDir = path.resolve('public/regression-audio', label);
   const origOutDir = path.resolve('public/regression-audio/original');
   const regDir = path.resolve('regression');
@@ -509,16 +913,18 @@ function main() {
   fs.mkdirSync(origOutDir, { recursive: true });
   fs.mkdirSync(regDir, { recursive: true });
 
-  const { dspCoreSha256, gitCommit } = getSourceHash();
+  const provenance = getWorkingTreeProvenance(sourceBuf, dspCommitOverride);
   const cases = buildRenderCases();
   const writtenOriginals = new Set<string>();
-
   const entries: any[] = [];
 
   for (const rc of cases) {
-    const res = renderCase(rc);
+    const res = renderCaseWithBundle(rc, bundle);
     const wavRelPath = `regression-audio/${label}/${rc.id}.wav`;
+    const f32RelPath = `regression-audio/${label}/${rc.id}.f32`;
+
     fs.writeFileSync(path.join(audioOutDir, `${rc.id}.wav`), encodeStereoWav16(res.outL, res.outR, SAMPLE_RATE));
+    fs.writeFileSync(path.join(audioOutDir, `${rc.id}.f32`), encodeStereoFloat32(res.outL, res.outR, SAMPLE_RATE));
 
     const origRelPath = `regression-audio/original/${rc.signalId}.wav`;
     if (!writtenOriginals.has(rc.signalId)) {
@@ -533,10 +939,12 @@ function main() {
       id: rc.id,
       name: rc.name,
       category: rc.category,
+      priority: PRIORITY_CASE_IDS.has(rc.id),
       signalId: rc.signalId,
       signalDescription: res.sig.description,
       sidechainId: rc.sidechainId || null,
       wavPath: wavRelPath,
+      f32Path: f32RelPath,
       originalWavPath: origRelPath,
       config: {
         sampleRate: SAMPLE_RATE,
@@ -551,71 +959,144 @@ function main() {
     });
   }
 
+  let transitionCases: any[] = [];
+  if (label === 'current') {
+    transitionCases = renderTransitionAuditionCases(
+      bundle.Radix2FFT,
+      path.resolve('public/regression-audio/transitions'),
+      origOutDir
+    );
+  }
+
   const manifest = {
+    schemaVersion: 'm1.1-regression-manifest-v2',
     label,
     generatedAt: new Date().toISOString(),
-    prngSeed: DEFAULT_PRNG_SEED,
-    sampleRate: SAMPLE_RATE,
-    durationSec: DURATION_SEC,
-    blockSize: BLOCK_SIZE,
-    dspCoreSha256,
-    gitCommit,
+    ...provenance,
+    gitCommit: provenance.dspCommit,
     totalCases: entries.length,
     cases: entries,
+    transitionCases,
   };
 
   const manifestPath = path.join(regDir, `${label}-metrics.json`);
   fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2));
-  fs.writeFileSync(path.resolve('public/regression-audio', `${label}-metrics.json`), JSON.stringify(manifest, null, 2));
+  fs.writeFileSync(
+    path.resolve('public/regression-audio', `${label}-metrics.json`),
+    JSON.stringify(manifest, null, 2)
+  );
 
-  console.log(`[render:regression] Captured "${label}" (${entries.length} cases, dsp-core sha256=${dspCoreSha256}) -> ${manifestPath}`);
+  console.log(
+    `[render:regression] Rendered "${label}" (${entries.length} regression cases${
+      transitionCases.length ? ` + ${transitionCases.length} transition cases` : ''
+    }, dspCoreSha256=${provenance.dspCoreSha256}, commit=${provenance.dspCommit || 'none'}) -> ${manifestPath}`
+  );
+}
 
-  // Check if baseline exists and we are rendering current -> generate comparison report
-  const baselinePath = path.join(regDir, 'baseline-metrics.json');
-  if (label !== 'baseline' && fs.existsSync(baselinePath)) {
-    const baseline = JSON.parse(fs.readFileSync(baselinePath, 'utf8'));
-    const baseById = new Map<string, any>(baseline.cases.map((c: any) => [c.id, c]));
-    const comparisons: any[] = [];
+export function compareManifests(options: {
+  baselineManifestPath: string;
+  currentManifestPath: string;
+  publicDir: string;
+  outputPath?: string;
+  publicOutputPath?: string;
+}) {
+  if (!fs.existsSync(options.baselineManifestPath)) {
+    throw new Error(`Manifesto baseline ausente: ${options.baselineManifestPath}`);
+  }
+  if (!fs.existsSync(options.currentManifestPath)) {
+    throw new Error(`Manifesto current ausente: ${options.currentManifestPath}`);
+  }
 
-    for (const curr of entries) {
-      const base = baseById.get(curr.id);
-      if (!base) continue;
+  const baseline = JSON.parse(fs.readFileSync(options.baselineManifestPath, 'utf8'));
+  const current = JSON.parse(fs.readFileSync(options.currentManifestPath, 'utf8'));
 
-      const baseWavFile = path.resolve('public', base.wavPath);
-      const currWavFile = path.resolve('public', curr.wavPath);
-      let maxAbsDiff = 0;
-      let diffRms = 0;
-      let diffRmsDb = -120;
+  const compatibilityErrors: string[] = [];
+  if (baseline.sampleRate !== current.sampleRate) {
+    compatibilityErrors.push(
+      `sampleRate incompatível: baseline=${baseline.sampleRate} vs current=${current.sampleRate}`
+    );
+  }
+  if (baseline.durationSec !== current.durationSec) {
+    compatibilityErrors.push(
+      `durationSec incompatível: baseline=${baseline.durationSec} vs current=${current.durationSec}`
+    );
+  }
+  if (baseline.prngSeed !== current.prngSeed) {
+    compatibilityErrors.push(
+      `prngSeed incompatível: baseline=${baseline.prngSeed} vs current=${current.prngSeed}`
+    );
+  }
+  if (baseline.blockSize && current.blockSize && baseline.blockSize !== current.blockSize) {
+    compatibilityErrors.push(
+      `blockSize incompatível: baseline=${baseline.blockSize} vs current=${current.blockSize}`
+    );
+  }
 
-      if (fs.existsSync(baseWavFile) && fs.existsSync(currWavFile)) {
-        const bBuf = decodeStereoWav16(baseWavFile);
-        const cBuf = decodeStereoWav16(currWavFile);
-        const len = Math.min(bBuf.left.length, cBuf.left.length);
-        let sumSq = 0;
-        for (let i = 0; i < len; i++) {
-          const dL = cBuf.left[i] - bBuf.left[i];
-          const dR = cBuf.right[i] - bBuf.right[i];
-          const aL = Math.abs(dL);
-          const aR = Math.abs(dR);
-          if (aL > maxAbsDiff) maxAbsDiff = aL;
-          if (aR > maxAbsDiff) maxAbsDiff = aR;
-          sumSq += dL * dL + dR * dR;
-        }
-        diffRms = Math.sqrt(sumSq / (2 * len));
-        diffRmsDb = diffRms > 1e-12 ? 20 * Math.log10(diffRms) : -120;
-      }
+  const baseById = new Map<string, any>((baseline.cases || []).map((c: any) => [c.id, c]));
+  const currCases: any[] = current.cases || [];
 
-      const rmsDeltaDb = Number((curr.metrics.rmsDb - base.metrics.rmsDb).toFixed(2));
-      const peakDeltaDb =
-        curr.metrics.peak > 1e-12 && base.metrics.peak > 1e-12
-          ? Number((20 * Math.log10(curr.metrics.peak / base.metrics.peak)).toFixed(2))
-          : 0;
-      const classification = classifyDifference(curr.id, rmsDeltaDb, maxAbsDiff, diffRmsDb);
+  const comparisons: any[] = [];
+  let float32AvailableCount = 0;
+  let hasErrors = compatibilityErrors.length > 0;
 
+  for (const curr of currCases) {
+    const base = baseById.get(curr.id);
+    if (!base) {
+      hasErrors = true;
+      compatibilityErrors.push(`Caso "${curr.id}" ausente no manifesto baseline.`);
       comparisons.push({
         id: curr.id,
         name: curr.name,
         category: curr.category,
+        priority: PRIORITY_CASE_IDS.has(curr.id),
+        status: 'missing',
+        errorMessage: 'Caso ausente no manifesto baseline.',
+        signalId: curr.signalId,
+        signalDescription: curr.signalDescription,
+        sidechainId: curr.sidechainId,
+        config: curr.config,
+        baselineWavPath: null,
+        currentWavPath: curr.wavPath,
+        originalWavPath: curr.originalWavPath,
+        baselineMetrics: null,
+        currentMetrics: curr.metrics,
+        delta: { rmsDeltaDb: null, peakDeltaDb: null, maxAbsDiff: null, diffRms: null, diffRmsDb: null },
+        float32Diff: null,
+        comparisonPrecision: 'unavailable',
+        classification: 'Erro: Caso Ausente no Baseline',
+        expectedChangeNote: curr.expectedChangeNote,
+      });
+      continue;
+    }
+
+    // Check per-case config compatibility
+    const cfgMismatches: string[] = [];
+    for (const key of ['sampleRate', 'fftSize', 'overlap', 'windowType', 'dryWet']) {
+      if (base.config?.[key] !== curr.config?.[key]) {
+        cfgMismatches.push(`${key}: baseline=${base.config?.[key]} vs current=${curr.config?.[key]}`);
+      }
+    }
+    if (base.signalId !== curr.signalId) {
+      cfgMismatches.push(`signalId: baseline=${base.signalId} vs current=${curr.signalId}`);
+    }
+
+    const baseWavFile = path.resolve(options.publicDir, base.wavPath);
+    const currWavFile = path.resolve(options.publicDir, curr.wavPath);
+
+    if (!fs.existsSync(baseWavFile) || !fs.existsSync(currWavFile)) {
+      hasErrors = true;
+      const missingFiles = [];
+      if (!fs.existsSync(baseWavFile)) missingFiles.push(base.wavPath);
+      if (!fs.existsSync(currWavFile)) missingFiles.push(curr.wavPath);
+      const errMsg = `Arquivo WAV ausente: ${missingFiles.join(', ')}`;
+      compatibilityErrors.push(`${curr.id}: ${errMsg}`);
+      comparisons.push({
+        id: curr.id,
+        name: curr.name,
+        category: curr.category,
+        priority: PRIORITY_CASE_IDS.has(curr.id),
+        status: 'missing',
+        errorMessage: errMsg,
         signalId: curr.signalId,
         signalDescription: curr.signalDescription,
         sidechainId: curr.sidechainId,
@@ -625,36 +1106,294 @@ function main() {
         originalWavPath: curr.originalWavPath,
         baselineMetrics: base.metrics,
         currentMetrics: curr.metrics,
-        delta: {
-          rmsDeltaDb,
-          peakDeltaDb,
-          maxAbsDiff: Number(maxAbsDiff.toFixed(6)),
-          diffRms: Number(diffRms.toFixed(6)),
-          diffRmsDb: Number(diffRmsDb.toFixed(2)),
-        },
-        classification,
+        delta: { rmsDeltaDb: null, peakDeltaDb: null, maxAbsDiff: null, diffRms: null, diffRmsDb: null },
+        float32Diff: null,
+        comparisonPrecision: 'unavailable',
+        classification: 'Erro: WAV Ausente',
         expectedChangeNote: curr.expectedChangeNote,
       });
+      continue;
     }
 
-    const comparisonReport = {
-      generatedAt: new Date().toISOString(),
-      baselineSha256: baseline.dspCoreSha256,
-      currentSha256: dspCoreSha256,
-      baselineGeneratedAt: baseline.generatedAt,
-      currentGeneratedAt: manifest.generatedAt,
-      sampleRate: SAMPLE_RATE,
-      durationSec: DURATION_SEC,
-      prngSeed: DEFAULT_PRNG_SEED,
-      totalCases: comparisons.length,
-      cases: comparisons,
-    };
+    if (cfgMismatches.length > 0) {
+      hasErrors = true;
+      const errMsg = `Configuração incompatível (${cfgMismatches.join('; ')})`;
+      compatibilityErrors.push(`${curr.id}: ${errMsg}`);
+      comparisons.push({
+        id: curr.id,
+        name: curr.name,
+        category: curr.category,
+        priority: PRIORITY_CASE_IDS.has(curr.id),
+        status: 'incompatible',
+        errorMessage: errMsg,
+        signalId: curr.signalId,
+        signalDescription: curr.signalDescription,
+        sidechainId: curr.sidechainId,
+        config: curr.config,
+        baselineWavPath: base.wavPath,
+        currentWavPath: curr.wavPath,
+        originalWavPath: curr.originalWavPath,
+        baselineMetrics: base.metrics,
+        currentMetrics: curr.metrics,
+        delta: { rmsDeltaDb: null, peakDeltaDb: null, maxAbsDiff: null, diffRms: null, diffRmsDb: null },
+        float32Diff: null,
+        comparisonPrecision: 'unavailable',
+        classification: 'Erro: Configuração Incompatível',
+        expectedChangeNote: curr.expectedChangeNote,
+      });
+      continue;
+    }
 
-    const compPath = path.join(regDir, 'comparison.json');
-    fs.writeFileSync(compPath, JSON.stringify(comparisonReport, null, 2));
-    fs.writeFileSync(path.resolve('public/regression-audio/comparison.json'), JSON.stringify(comparisonReport, null, 2));
-    console.log(`[render:regression] Generated before/after comparison (${comparisons.length} cases) -> ${compPath}`);
+    let wavDiff: { maxAbsDiff: number; diffRms: number; diffRmsDb: number };
+    try {
+      const bBuf = decodeStereoWav16(baseWavFile);
+      const cBuf = decodeStereoWav16(currWavFile);
+      if (bBuf.sampleRate !== cBuf.sampleRate) {
+        throw new Error(`WAV sampleRate incompatível: baseline=${bBuf.sampleRate} vs atual=${cBuf.sampleRate}`);
+      }
+      wavDiff = computeStereoBufferDiff(bBuf.left, bBuf.right, cBuf.left, cBuf.right);
+    } catch (err: any) {
+      hasErrors = true;
+      const errMsg = err?.message || String(err);
+      compatibilityErrors.push(`${curr.id}: ${errMsg}`);
+      comparisons.push({
+        id: curr.id,
+        name: curr.name,
+        category: curr.category,
+        priority: PRIORITY_CASE_IDS.has(curr.id),
+        status: 'incompatible',
+        errorMessage: errMsg,
+        signalId: curr.signalId,
+        signalDescription: curr.signalDescription,
+        sidechainId: curr.sidechainId,
+        config: curr.config,
+        baselineWavPath: base.wavPath,
+        currentWavPath: curr.wavPath,
+        originalWavPath: curr.originalWavPath,
+        baselineMetrics: base.metrics,
+        currentMetrics: curr.metrics,
+        delta: { rmsDeltaDb: null, peakDeltaDb: null, maxAbsDiff: null, diffRms: null, diffRmsDb: null },
+        float32Diff: null,
+        comparisonPrecision: 'unavailable',
+        classification: 'Erro: WAV Incompatível',
+        expectedChangeNote: curr.expectedChangeNote,
+      });
+      continue;
+    }
+
+    // Raw Float32 comparison when .f32 exists for both baseline and current
+    let float32Diff: { maxAbsDiff: number; diffRms: number; diffRmsDb: number } | null = null;
+    const baseF32Rel = base.f32Path || base.wavPath.replace(/\.wav$/i, '.f32');
+    const currF32Rel = curr.f32Path || curr.wavPath.replace(/\.wav$/i, '.f32');
+    const baseF32File = path.resolve(options.publicDir, baseF32Rel);
+    const currF32File = path.resolve(options.publicDir, currF32Rel);
+
+    if (fs.existsSync(baseF32File) && fs.existsSync(currF32File)) {
+      const bf32 = decodeStereoFloat32(baseF32File);
+      const cf32 = decodeStereoFloat32(currF32File);
+      float32Diff = computeStereoBufferDiff(bf32.left, bf32.right, cf32.left, cf32.right);
+      float32AvailableCount++;
+    }
+
+    const rmsDeltaDb = Number((curr.metrics.rmsDb - base.metrics.rmsDb).toFixed(2));
+    const peakDeltaDb =
+      curr.metrics.peak > 1e-12 && base.metrics.peak > 1e-12
+        ? Number((20 * Math.log10(curr.metrics.peak / base.metrics.peak)).toFixed(2))
+        : 0;
+
+    const primaryDiff = float32Diff || wavDiff;
+    const classification = classifyDifference(
+      curr.id,
+      rmsDeltaDb,
+      primaryDiff.maxAbsDiff,
+      primaryDiff.diffRmsDb
+    );
+
+    comparisons.push({
+      id: curr.id,
+      name: curr.name,
+      category: curr.category,
+      priority: PRIORITY_CASE_IDS.has(curr.id),
+      status: 'ok',
+      errorMessage: null,
+      signalId: curr.signalId,
+      signalDescription: curr.signalDescription,
+      sidechainId: curr.sidechainId,
+      config: curr.config,
+      baselineWavPath: base.wavPath,
+      currentWavPath: curr.wavPath,
+      originalWavPath: curr.originalWavPath,
+      baselineMetrics: base.metrics,
+      currentMetrics: curr.metrics,
+      delta: {
+        rmsDeltaDb,
+        peakDeltaDb,
+        maxAbsDiff: wavDiff.maxAbsDiff,
+        diffRms: wavDiff.diffRms,
+        diffRmsDb: wavDiff.diffRmsDb,
+      },
+      float32Diff,
+      comparisonPrecision: float32Diff ? 'float32' : 'pcm16-fallback',
+      classification,
+      expectedChangeNote: curr.expectedChangeNote,
+    });
   }
+
+  // Also check if baseline had cases missing from current
+  for (const base of baseline.cases || []) {
+    if (!currCases.some((c: any) => c.id === base.id)) {
+      hasErrors = true;
+      compatibilityErrors.push(`Caso "${base.id}" presente no baseline mas ausente no current.`);
+    }
+  }
+
+  const comparisonPrecision =
+    comparisons.length > 0 && float32AvailableCount === comparisons.length ? 'float32' : 'pcm16-fallback';
+
+  const report = {
+    schemaVersion: 'm1.1-comparison-v2',
+    generatedAt: new Date().toISOString(),
+    comparisonPrecision,
+    baselineSha256: baseline.dspCoreSha256,
+    currentSha256: current.dspCoreSha256,
+    baselineGeneratedAt: baseline.generatedAt,
+    currentGeneratedAt: current.generatedAt,
+    baselineProvenance: {
+      dspCommit: baseline.dspCommit ?? baseline.gitCommit ?? null,
+      dspCoreSha256: baseline.dspCoreSha256 ?? null,
+      harnessSha256: baseline.harnessSha256 ?? null,
+      fixtureVersion: baseline.fixtureVersion ?? 'fftpg-fixtures-v1',
+      prngSeed: baseline.prngSeed,
+      sampleRate: baseline.sampleRate,
+      durationSec: baseline.durationSec,
+      blockSize: baseline.blockSize,
+      nodeVersion: baseline.nodeVersion ?? null,
+      isDirtyWorkingTree: baseline.isDirtyWorkingTree ?? null,
+    },
+    currentProvenance: {
+      dspCommit: current.dspCommit ?? current.gitCommit ?? null,
+      dspCoreSha256: current.dspCoreSha256 ?? null,
+      harnessSha256: current.harnessSha256 ?? null,
+      fixtureVersion: current.fixtureVersion ?? FIXTURE_VERSION,
+      prngSeed: current.prngSeed,
+      sampleRate: current.sampleRate,
+      durationSec: current.durationSec,
+      blockSize: current.blockSize,
+      nodeVersion: current.nodeVersion ?? process.version,
+      isDirtyWorkingTree: current.isDirtyWorkingTree ?? null,
+    },
+    sampleRate: current.sampleRate,
+    durationSec: current.durationSec,
+    prngSeed: current.prngSeed,
+    totalCases: comparisons.length,
+    compatibilityErrors,
+    ok: !hasErrors,
+    cases: comparisons,
+    transitionCases: Array.isArray(current.transitionCases) ? current.transitionCases : [],
+  };
+
+  if (options.outputPath) {
+    fs.mkdirSync(path.dirname(options.outputPath), { recursive: true });
+    fs.writeFileSync(options.outputPath, JSON.stringify(report, null, 2));
+  }
+  if (options.publicOutputPath) {
+    fs.mkdirSync(path.dirname(options.publicOutputPath), { recursive: true });
+    fs.writeFileSync(options.publicOutputPath, JSON.stringify(report, null, 2));
+  }
+
+  return report;
 }
 
-main();
+async function main() {
+  const modeArg = getArg('mode', '');
+  const labelArg = getArg('label', '');
+  const mode = modeArg || (labelArg === 'baseline' ? 'baseline' : labelArg ? 'current' : 'current');
+  const baselineCommit = getArg('baseline-commit', DEFAULT_BASELINE_COMMIT);
+  const allowDirtyBaseline = hasFlag('allow-dirty-baseline');
+
+  if (mode === 'baseline') {
+    await runRenderLabel('baseline', { baselineCommit, allowDirtyBaseline });
+    return;
+  }
+
+  if (mode === 'current') {
+    await runRenderLabel('current');
+    // If legacy --label=current was used and baseline exists, also refresh comparison cleanly
+    if (labelArg && !modeArg && fs.existsSync(path.resolve('regression/baseline-metrics.json'))) {
+      const report = compareManifests({
+        baselineManifestPath: path.resolve('regression/baseline-metrics.json'),
+        currentManifestPath: path.resolve('regression/current-metrics.json'),
+        publicDir: path.resolve('public'),
+        outputPath: path.resolve('regression/comparison.json'),
+        publicOutputPath: path.resolve('public/regression-audio/comparison.json'),
+      });
+      if (!report.ok) {
+        console.error('[render:regression] ERROS na comparação:', report.compatibilityErrors);
+        process.exit(1);
+      }
+    }
+    return;
+  }
+
+  if (mode === 'compare') {
+    const baselineManifestPath = path.resolve(getArg('baseline-manifest', 'regression/baseline-metrics.json'));
+    const currentManifestPath = path.resolve(getArg('current-manifest', 'regression/current-metrics.json'));
+    const publicDir = path.resolve(getArg('public-dir', 'public'));
+    const outputPath = path.resolve(getArg('output', 'regression/comparison.json'));
+    const publicOutputPath =
+      getArg('output', '') !== ''
+        ? undefined
+        : path.resolve('public/regression-audio/comparison.json');
+
+    const report = compareManifests({
+      baselineManifestPath,
+      currentManifestPath,
+      publicDir,
+      outputPath,
+      publicOutputPath,
+    });
+    console.log(
+      `[render:regression] Compare complete (${report.totalCases} cases, precision=${report.comparisonPrecision}, ok=${report.ok}) -> ${outputPath}`
+    );
+    if (!report.ok) {
+      console.error('[render:regression] Compatibility/integrity errors:');
+      for (const e of report.compatibilityErrors) {
+        console.error(`  - ${e}`);
+      }
+      process.exit(1);
+    }
+    return;
+  }
+
+  if (mode === 'all') {
+    await runRenderLabel('baseline', { baselineCommit, allowDirtyBaseline });
+    await runRenderLabel('current');
+    const report = compareManifests({
+      baselineManifestPath: path.resolve('regression/baseline-metrics.json'),
+      currentManifestPath: path.resolve('regression/current-metrics.json'),
+      publicDir: path.resolve('public'),
+      outputPath: path.resolve('regression/comparison.json'),
+      publicOutputPath: path.resolve('public/regression-audio/comparison.json'),
+    });
+    console.log(
+      `[render:regression] All complete (${report.totalCases} cases, precision=${report.comparisonPrecision}, ok=${report.ok})`
+    );
+    if (!report.ok) {
+      console.error('[render:regression] Compatibility/integrity errors:', report.compatibilityErrors);
+      process.exit(1);
+    }
+    return;
+  }
+
+  throw new Error(`Modo desconhecido "${mode}". Use --mode=baseline|current|compare|all.`);
+}
+
+const isDirectRun =
+  process.argv[1] && path.resolve(process.argv[1]) === path.resolve(new URL(import.meta.url).pathname);
+
+if (isDirectRun) {
+  main().catch((err) => {
+    console.error(`[render:regression] FATAL: ${err?.message || err}`);
+    process.exit(1);
+  });
+}

@@ -134,6 +134,7 @@ input:focus-visible {
   font-size: 13px;
   font-weight: 500;
   color: var(--text-secondary);
+  text-decoration: none;
   cursor: pointer;
   white-space: nowrap;
   flex-shrink: 0;
@@ -253,6 +254,10 @@ input:focus-visible {
 /* ---------- Status / Feedback Banner ---------- */
 
 .status-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
   padding: 8px 20px;
   font-size: 13px;
   background-color: #172033;
@@ -264,6 +269,17 @@ input:focus-visible {
   background-color: rgba(244, 63, 94, 0.14);
   border-bottom-color: rgba(244, 63, 94, 0.35);
   color: #fecdd3;
+}
+
+.status-recover-btn {
+  border-color: rgba(244, 63, 94, 0.55);
+  color: #ffe4e6;
+  background-color: rgba(244, 63, 94, 0.18);
+  flex-shrink: 0;
+}
+
+.status-recover-btn:hover {
+  background-color: rgba(244, 63, 94, 0.3);
 }
 
 /* ---------- Main Asymmetric Split Console ---------- */

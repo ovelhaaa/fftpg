@@ -1,13 +1,13 @@
 /**
- * Offline Node.js DSP Benchmark Suite for Spectral Lab (M1.1 / Sec 13.2)
+ * Offline Node.js DSP Benchmark Suite for Spectral Lab (M1.1 / Sec 12)
  *
  * IMPORTANT: These measurements run offline in Node.js (V8 main thread), NOT inside
  * a real browser AudioWorklet real-time audio thread. Use them as reproducible relative
- * performance and regression indicators across M1 changes, not as absolute browser CPU claims.
+ * performance indicators and variability bounds across milestones, never as absolute
+ * browser real-time AudioWorklet CPU guarantees.
  *
  * Usage:
- *   npx tsx scripts/benchmark-dsp.ts --label=baseline
- *   npx tsx scripts/benchmark-dsp.ts --label=current
+ *   npx tsx scripts/benchmark-dsp.ts --label=m1-1 --runs=5
  */
 
 import fs from 'node:fs';
@@ -15,6 +15,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { performance } from 'node:perf_hooks';
 import { createDspBundle } from '../src/dsp/dsp-core.js';
+import { buildWorkletSource } from '../src/dsp/worklet-loader.js';
 import { FACTORY_PRESETS, createDefaultState, cloneState } from '../src/dsp/presets.js';
 import { DEFAULT_PRNG_SEED, generateReferenceSignal } from '../src/dsp/fixtures.js';
 
@@ -53,6 +54,19 @@ function percentile(sorted: number[], p: number): number {
   return sorted[idx];
 }
 
+function computeStats(values: number[]) {
+  if (values.length === 0) return { mean: 0, stddev: 0, cvPct: 0 };
+  const mean = values.reduce((a, b) => a + b, 0) / values.length;
+  let sq = 0;
+  for (let i = 0; i < values.length; i++) {
+    const d = values[i] - mean;
+    sq += d * d;
+  }
+  const stddev = Math.sqrt(sq / values.length);
+  const cvPct = mean > 1e-9 ? (stddev / mean) * 100 : 0;
+  return { mean, stddev, cvPct };
+}
+
 interface BenchScenario {
   id: string;
   name: string;
@@ -78,10 +92,8 @@ function buildIsolated(moduleId: string, overrides: Record<string, any> = {}) {
   };
 }
 
-function runScenario(sc: BenchScenario, warmupBlocks = 48, measureBlocks = 400) {
+function runScenarioOnce(sc: BenchScenario, warmupBlocks = 48, measureBlocks = 360) {
   const blockSize = 128;
-  const budgetMs = (blockSize / sc.sampleRate) * 1000;
-
   const initT0 = performance.now();
   const engine = new SpectralProcessor(sc.sampleRate, {
     fftSize: sc.fftSize,
@@ -91,13 +103,22 @@ function runScenario(sc: BenchScenario, warmupBlocks = 48, measureBlocks = 400) 
   });
   sc.setup(engine);
   const initMs = performance.now() - initT0;
-
   const memoryBytes = estimateTypedArrayBytes(engine);
 
   const totalSamples = (warmupBlocks + measureBlocks) * blockSize;
-  const sig = generateReferenceSignal('harmonicChords', sc.sampleRate, totalSamples / sc.sampleRate + 0.05, DEFAULT_PRNG_SEED);
+  const sig = generateReferenceSignal(
+    'harmonicChords',
+    sc.sampleRate,
+    totalSamples / sc.sampleRate + 0.05,
+    DEFAULT_PRNG_SEED
+  );
   const scSig = sc.useSidechain
-    ? generateReferenceSignal('sidechainCarrier', sc.sampleRate, totalSamples / sc.sampleRate + 0.05, DEFAULT_PRNG_SEED + 77)
+    ? generateReferenceSignal(
+        'sidechainCarrier',
+        sc.sampleRate,
+        totalSamples / sc.sampleRate + 0.05,
+        DEFAULT_PRNG_SEED + 77
+      )
     : null;
 
   const inL = new Float32Array(blockSize);
@@ -129,12 +150,38 @@ function runScenario(sc: BenchScenario, warmupBlocks = 48, measureBlocks = 400) 
     }
   }
 
-  const sorted = timesMs.slice().sort((a, b) => a - b);
-  const meanMs = timesMs.reduce((a, b) => a + b, 0) / timesMs.length;
+  return { initMs, memoryBytes, timesMs };
+}
+
+function runScenarioRepeated(sc: BenchScenario, runs: number) {
+  const blockSize = 128;
+  const budgetMs = (blockSize / sc.sampleRate) * 1000;
+  const perRunMeans: number[] = [];
+  const allTimes: number[] = [];
+  let initMsSum = 0;
+  let memoryBytes = 0;
+
+  for (let r = 0; r < runs; r++) {
+    const res = runScenarioOnce(sc);
+    initMsSum += res.initMs;
+    memoryBytes = res.memoryBytes;
+    const runMean = res.timesMs.reduce((a, b) => a + b, 0) / res.timesMs.length;
+    perRunMeans.push(runMean);
+    for (let i = 0; i < res.timesMs.length; i++) {
+      allTimes.push(res.timesMs[i]);
+    }
+  }
+
+  const runStats = computeStats(perRunMeans);
+  const sorted = allTimes.slice().sort((a, b) => a - b);
   const p50Ms = percentile(sorted, 0.5);
   const p95Ms = percentile(sorted, 0.95);
   const p99Ms = percentile(sorted, 0.99);
   const worstMs = sorted[sorted.length - 1];
+
+  const budgetPctMean = (runStats.mean / budgetMs) * 100;
+  const budgetPctP95 = (p95Ms / budgetMs) * 100;
+  const budgetPctP99 = (p99Ms / budgetMs) * 100;
 
   return {
     id: sc.id,
@@ -142,22 +189,27 @@ function runScenario(sc: BenchScenario, warmupBlocks = 48, measureBlocks = 400) 
     sampleRate: sc.sampleRate,
     fftSize: sc.fftSize,
     overlap: sc.overlap,
+    runs,
     budgetMs: Number(budgetMs.toFixed(4)),
-    initMs: Number(initMs.toFixed(3)),
+    initMs: Number((initMsSum / runs).toFixed(3)),
     memoryBytes,
     memoryMB: Number((memoryBytes / (1024 * 1024)).toFixed(3)),
-    meanMs: Number(meanMs.toFixed(4)),
+    meanMs: Number(runStats.mean.toFixed(4)),
+    stddevMs: Number(runStats.stddev.toFixed(4)),
+    cvPct: Number(runStats.cvPct.toFixed(2)),
     p50Ms: Number(p50Ms.toFixed(4)),
     p95Ms: Number(p95Ms.toFixed(4)),
     p99Ms: Number(p99Ms.toFixed(4)),
     worstMs: Number(worstMs.toFixed(4)),
-    budgetPctMean: Number(((meanMs / budgetMs) * 100).toFixed(2)),
-    budgetPctP95: Number(((p95Ms / budgetMs) * 100).toFixed(2)),
-    budgetPctP99: Number(((p99Ms / budgetMs) * 100).toFixed(2)),
+    budgetPctMean: Number(budgetPctMean.toFixed(2)),
+    budgetPctP95: Number(budgetPctP95.toFixed(2)),
+    budgetPctP99: Number(budgetPctP99.toFixed(2)),
+    exceedsBudgetAtP95: budgetPctP95 > 100,
+    exceedsBudgetAtP99: budgetPctP99 > 100,
   };
 }
 
-function measureReconfigOverhead() {
+function measureReconfigOverhead(runs: number) {
   const configs = [
     { fftSize: 512, overlap: 2, windowType: 'hann' },
     { fftSize: 1024, overlap: 4, windowType: 'blackman' },
@@ -169,13 +221,20 @@ function measureReconfigOverhead() {
   const engine = new SpectralProcessor(48000, { fftSize: 2048, overlap: 4, windowType: 'hann' });
   const results = [];
   for (const cfg of configs) {
-    const t0 = performance.now();
-    engine.configure(cfg.fftSize, cfg.overlap, cfg.windowType);
-    const dt = performance.now() - t0;
-    const mem = estimateTypedArrayBytes(engine);
+    const samples: number[] = [];
+    let mem = 0;
+    for (let r = 0; r < runs; r++) {
+      const t0 = performance.now();
+      engine.configure(cfg.fftSize, cfg.overlap, cfg.windowType);
+      samples.push(performance.now() - t0);
+      mem = estimateTypedArrayBytes(engine);
+    }
+    const stats = computeStats(samples);
     results.push({
       ...cfg,
-      reconfigMs: Number(dt.toFixed(3)),
+      reconfigMeanMs: Number(stats.mean.toFixed(3)),
+      reconfigStddevMs: Number(stats.stddev.toFixed(3)),
+      reconfigMaxMs: Number(Math.max(...samples).toFixed(3)),
       memoryBytes: mem,
       memoryMB: Number((mem / (1024 * 1024)).toFixed(3)),
     });
@@ -183,18 +242,84 @@ function measureReconfigOverhead() {
   return results;
 }
 
+function measureWorkletTransitionOverhead() {
+  let RegisteredCtor: any = null;
+  class MockAudioWorkletProcessor {
+    port = { onmessage: null as any, postMessage: (_m: any) => {} };
+  }
+  const src = buildWorkletSource();
+  new Function('AudioWorkletProcessor', 'registerProcessor', 'sampleRate', src)(
+    MockAudioWorkletProcessor,
+    (_n: string, ctor: any) => {
+      RegisteredCtor = ctor;
+    },
+    48000
+  );
+
+  const proc = new RegisteredCtor({
+    processorOptions: { initialConfig: { fftSize: 2048, overlap: 4, windowType: 'hann' } },
+  });
+  const blockSize = 128;
+  const inL = new Float32Array(blockSize);
+  const inR = new Float32Array(blockSize);
+  const outL = new Float32Array(blockSize);
+  const outR = new Float32Array(blockSize);
+  for (let i = 0; i < blockSize; i++) {
+    inL[i] = 0.4 * Math.sin((2 * Math.PI * 440 * i) / 48000);
+    inR[i] = 0.4 * Math.cos((2 * Math.PI * 440 * i) / 48000);
+  }
+
+  // Warmup
+  for (let i = 0; i < 40; i++) {
+    proc.process([[inL, inR]], [[outL, outR]]);
+  }
+
+  // Measure steady RUNNING state
+  const steadyTimes: number[] = [];
+  for (let i = 0; i < 200; i++) {
+    const t0 = performance.now();
+    proc.process([[inL, inR]], [[outL, outR]]);
+    steadyTimes.push(performance.now() - t0);
+  }
+
+  // Measure transition (same-STFT fullState + STFT 2048->4096)
+  const transitionTimes: number[] = [];
+  proc.port.onmessage({
+    data: {
+      type: 'configure',
+      transactionId: 1,
+      config: { fftSize: 4096, overlap: 4, windowType: 'hann' },
+    },
+  });
+  for (let i = 0; i < 80; i++) {
+    const t0 = performance.now();
+    proc.process([[inL, inR]], [[outL, outR]]);
+    transitionTimes.push(performance.now() - t0);
+  }
+
+  const sStats = computeStats(steadyTimes);
+  const tSorted = transitionTimes.slice().sort((a, b) => a - b);
+  const tStats = computeStats(transitionTimes);
+
+  return {
+    steadyRunningMeanMs: Number(sStats.mean.toFixed(4)),
+    transitionBlockMeanMs: Number(tStats.mean.toFixed(4)),
+    transitionBlockP95Ms: Number(percentile(tSorted, 0.95).toFixed(4)),
+    transitionBlockMaxMs: Number(tSorted[tSorted.length - 1].toFixed(4)),
+  };
+}
+
 function main() {
-  const label = getArg('label', 'current');
+  const label = getArg('label', 'm1-1');
+  const runs = Math.max(1, parseInt(getArg('runs', '5'), 10) || 5);
   const coreBuf = fs.readFileSync(path.resolve('src/dsp/dsp-core.js'));
   const dspCoreSha256 = crypto.createHash('sha256').update(coreBuf).digest('hex').slice(0, 16);
 
   const scenarios: BenchScenario[] = [
-    // Neutral across 3 sample rates
     { id: 'neutral-44k', name: 'Neutral Chain (44.1 kHz, N=2048, ov=4)', sampleRate: 44100, fftSize: 2048, overlap: 4, useSidechain: false, setup: buildIsolated('neutral') },
     { id: 'neutral-48k', name: 'Neutral Chain (48 kHz, N=2048, ov=4)', sampleRate: 48000, fftSize: 2048, overlap: 4, useSidechain: false, setup: buildIsolated('neutral') },
     { id: 'neutral-96k', name: 'Neutral Chain (96 kHz, N=2048, ov=4)', sampleRate: 96000, fftSize: 2048, overlap: 4, useSidechain: false, setup: buildIsolated('neutral') },
 
-    // All 11 isolated modules at 48 kHz, N=2048, ov=4
     { id: 'iso-filter', name: 'Isolated: Filter EQ', sampleRate: 48000, fftSize: 2048, overlap: 4, useSidechain: false, setup: buildIsolated('filter') },
     { id: 'iso-quantizer', name: 'Isolated: Quantizer', sampleRate: 48000, fftSize: 2048, overlap: 4, useSidechain: false, setup: buildIsolated('quantizer', { depth: 0.9, sharpness: 0.8 }) },
     { id: 'iso-blur', name: 'Isolated: Blur & Freeze', sampleRate: 48000, fftSize: 2048, overlap: 4, useSidechain: false, setup: buildIsolated('blur', { attack: 0.2, release: 0.8, phaseMode: 'propagate' }) },
@@ -207,7 +332,6 @@ function main() {
     { id: 'iso-warp', name: 'Isolated: Stretch & Warp', sampleRate: 48000, fftSize: 2048, overlap: 4, useSidechain: false, setup: buildIsolated('warp', { mode: 'stretch', amount: 0.55, lfoRate: 0.25 }) },
     { id: 'iso-vocoder', name: 'Isolated: Vocoder Classic + Sidechain B', sampleRate: 48000, fftSize: 1024, overlap: 4, useSidechain: true, setup: buildIsolated('vocoder', { mode: 'classic', routing: 'mainMod', bands: 24 }) },
 
-    // Heavy combinations
     {
       id: 'combo-pitch-warp',
       name: 'Combo: Pitch + Warp (48 kHz)',
@@ -274,7 +398,6 @@ function main() {
     },
   ];
 
-  // Representative factory presets
   for (const presetId of ['shimmering-drone', 'harmonic-noise-choir', 'tubular-bell-stretch', 'daft-colono-classic', 'robot-giant-formants']) {
     const preset = FACTORY_PRESETS.find((p) => p.id === presetId);
     if (!preset) continue;
@@ -290,18 +413,36 @@ function main() {
     });
   }
 
-  const results = scenarios.map((sc) => runScenario(sc));
-  const reconfig = measureReconfigOverhead();
+  const results = scenarios.map((sc) => runScenarioRepeated(sc, runs));
+  const reconfig = measureReconfigOverhead(runs);
+  const workletTransition = measureWorkletTransitionOverhead();
+
+  const m2AttentionFlags = results
+    .filter((r) => r.exceedsBudgetAtP95 || r.exceedsBudgetAtP99)
+    .map((r) => ({
+      id: r.id,
+      name: r.name,
+      budgetMs: r.budgetMs,
+      p95Ms: r.p95Ms,
+      p99Ms: r.p99Ms,
+      budgetPctP95: r.budgetPctP95,
+      budgetPctP99: r.budgetPctP99,
+      note: 'P95/P99 offline excedeu budget de bloco — insumo explícito para otimização na M2/WASM.',
+    }));
 
   const report = {
+    schemaVersion: 'm1.1-benchmark-v2',
     label,
-    environment: 'Node.js offline benchmark (NOT browser AudioWorklet real-time thread)',
+    runsPerScenario: runs,
+    environment: 'Node.js offline benchmark (V8 main thread — NOT real browser AudioWorklet real-time audio thread)',
     nodeVersion: process.version,
     platform: `${process.platform}/${process.arch}`,
     generatedAt: new Date().toISOString(),
     dspCoreSha256,
     scenarios: results,
     reconfigOverhead: reconfig,
+    workletTransitionOverhead: workletTransition,
+    m2AttentionFlags,
   };
 
   const regDir = path.resolve('regression');
@@ -309,19 +450,20 @@ function main() {
   const outPath = path.join(regDir, `benchmark-${label}.json`);
   fs.writeFileSync(outPath, JSON.stringify(report, null, 2));
 
-  console.log(`\n[benchmark:dsp] ${label} (Node.js offline, sha256=${dspCoreSha256})`);
-  console.log('Scenario'.padEnd(50) + 'Mean(ms)  P95(ms)   P99(ms)   Worst(ms)  Budget%  Mem(MB)');
+  console.log(`\n[benchmark:dsp] ${label} (Node.js offline, runs=${runs}, sha256=${dspCoreSha256})`);
+  console.log('Scenario'.padEnd(50) + 'Mean±SD(ms)     P95(ms)   P99(ms)   Budget%   Mem(MB)');
   for (const r of results) {
     console.log(
       r.name.slice(0, 48).padEnd(50) +
-        r.meanMs.toFixed(4).padEnd(10) +
-        r.p95Ms.toFixed(4).padEnd(10) +
-        r.p99Ms.toFixed(4).padEnd(10) +
-        r.worstMs.toFixed(4).padEnd(11) +
-        `${r.budgetPctMean.toFixed(1)}%`.padEnd(9) +
+        `${r.meanMs.toFixed(3)}±${r.stddevMs.toFixed(3)}`.padEnd(16) +
+        r.p95Ms.toFixed(3).padEnd(10) +
+        r.p99Ms.toFixed(3).padEnd(10) +
+        `${r.budgetPctMean.toFixed(1)}%`.padEnd(10) +
         r.memoryMB.toFixed(2)
     );
   }
+  console.log(`Worklet Transition Overhead: steady=${workletTransition.steadyRunningMeanMs}ms, transitionMean=${workletTransition.transitionBlockMeanMs}ms, transitionMax=${workletTransition.transitionBlockMaxMs}ms`);
+  console.log(`M2 Attention Flags: ${m2AttentionFlags.length}`);
   console.log(`Saved -> ${outPath}`);
 }
 

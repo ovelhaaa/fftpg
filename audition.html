@@ -3,10 +3,10 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Spectral Lab — M1 A/B Audition Lab</title>
+    <title>Spectral Lab — M1.1 A/B Audition Lab</title>
     <meta
       name="description"
-      content="Ferramenta local de audição A/B e qualificação DSP (Pré-M1 vs Pós-M1) do Spectral Lab."
+      content="Laboratório de audição A/B e qualificação perceptual DSP (Pré-M1 vs M1.1) do Spectral Lab."
     />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -14,13 +14,13 @@
       href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap"
       rel="stylesheet"
     />
-    <link rel="stylesheet" href="/src/audition.css" />
+    <link rel="stylesheet" href="./src/audition.css" />
   </head>
   <body>
     <header class="aud-topbar">
       <div class="aud-brand">
-        <h1 class="aud-title">Spectral Lab · M1 Audition Lab</h1>
-        <span class="aud-subtitle">Ferramenta Local Dev / QA (Pré-M1 vs Pós-M1)</span>
+        <h1 class="aud-title">Spectral Lab · M1.1 Audition Lab</h1>
+        <span class="aud-subtitle">Qualificação Auditiva A/B (Pré-M1 vs M1.1)</span>
       </div>
 
       <div id="aud-meta-strip" class="aud-meta-strip mono">
@@ -33,7 +33,11 @@
           <span id="meta-curr-sha">—</span>
         </span>
         <span class="aud-meta-pair">
-          <span class="aud-meta-key">Revisão:</span>
+          <span class="aud-meta-key">Precisão:</span>
+          <span id="meta-precision">—</span>
+        </span>
+        <span class="aud-meta-pair">
+          <span class="aud-meta-key">Avaliação Humana:</span>
           <span id="meta-review-count">0/0</span>
         </span>
       </div>
@@ -42,24 +46,29 @@
         <button type="button" id="btn-export-review" class="aud-btn">
           Exportar Revisão JSON
         </button>
-        <a href="/" class="aud-btn">Abrir Spectral Lab</a>
+        <a href="./index.html" class="aud-btn">Voltar ao Spectral Lab</a>
       </div>
     </header>
+
+    <section id="aud-mismatch-banner" class="aud-mismatch-banner" role="status" hidden></section>
 
     <section id="aud-empty-state" class="aud-alert" hidden>
       <h2>Artefatos de regressão ainda não encontrados</h2>
       <p id="aud-empty-message">
-        Não foi possível carregar <code>/regression-audio/comparison.json</code>.
+        Não foi possível carregar <code>./regression-audio/comparison.json</code>.
       </p>
       <p>
-        Execute no terminal para gerar o baseline/atual e os arquivos WAV locais:
+        Execute no terminal para gerar o baseline/atual e a comparação local:
       </p>
-      <code>npm run render:regression -- --label=current</code>
+      <code>npm run regression:current &amp;&amp; npm run regression:compare</code>
     </section>
 
     <section id="aud-deck" class="aud-deck" aria-label="Player sincronizado A/B" hidden>
       <div class="aud-deck-info">
-        <div id="deck-case-name" class="aud-deck-case-name">Selecione um caso</div>
+        <div class="aud-deck-title-row">
+          <div id="deck-case-name" class="aud-deck-case-name">Selecione um caso</div>
+          <span id="deck-priority-badge" class="aud-tag aud-tag-priority" hidden>Prioritário</span>
+        </div>
         <div id="deck-case-sub" class="aud-deck-case-sub">—</div>
       </div>
 
@@ -89,7 +98,7 @@
           aria-pressed="true"
         >
           <span class="aud-kbd">3</span>
-          Atual Pós-M1
+          Atual M1.1
         </button>
       </div>
 
@@ -133,13 +142,45 @@
           />
         </div>
       </div>
+
+      <div class="aud-deck-tools">
+        <div class="aud-listen-toggles" role="group" aria-label="Assistentes de escuta A/B">
+          <button
+            type="button"
+            id="btn-latency-comp"
+            class="aud-btn aud-btn-sm"
+            aria-pressed="false"
+            title="Alinha o tempo de Wet (Baseline/Atual) ao sinal Dry compensando a latência STFT apenas durante a reprodução."
+          >
+            Compensar Latência: Off
+          </button>
+          <button
+            type="button"
+            id="btn-loudness-match"
+            class="aud-btn aud-btn-sm"
+            aria-pressed="false"
+            title="Iguala o RMS de Dry, Baseline e Atual (±12 dB máx) apenas durante a escuta, sem alterar os arquivos nem as métricas."
+          >
+            Igualar Loudness: Off
+          </button>
+          <span id="listen-assist-note" class="aud-status-line mono">
+            Somente escuta (não altera WAVs nem métricas objetivas)
+          </span>
+        </div>
+
+        <div class="aud-download-group" aria-label="Download dos arquivos WAV do caso">
+          <a id="dl-original" class="aud-btn aud-btn-sm" href="#" download>WAV Dry</a>
+          <a id="dl-baseline" class="aud-btn aud-btn-sm" href="#" download>WAV Pré-M1</a>
+          <a id="dl-current" class="aud-btn aud-btn-sm" href="#" download>WAV Atual</a>
+        </div>
+      </div>
     </section>
 
     <main id="aud-main" class="aud-main" hidden>
-      <!-- Left: 24-case regression table -->
+      <!-- Left: regression & transition cases table -->
       <section class="aud-panel" aria-labelledby="heading-cases">
         <div class="aud-panel-head">
-          <h2 id="heading-cases" class="aud-panel-title">Casos de Regressão DSP</h2>
+          <h2 id="heading-cases" class="aud-panel-title">Casos de Regressão &amp; Transição</h2>
           <span id="cases-count-label" class="aud-status-line mono">0 casos</span>
         </div>
 
@@ -147,6 +188,9 @@
           <div class="aud-seg" role="group" aria-label="Filtrar por categoria">
             <button type="button" class="aud-seg-btn" data-cat="all" aria-pressed="true">
               Todos
+            </button>
+            <button type="button" class="aud-seg-btn" data-cat="priority" aria-pressed="false">
+              Prioritários (10)
             </button>
             <button type="button" class="aud-seg-btn" data-cat="preset" aria-pressed="false">
               Presets
@@ -157,6 +201,9 @@
             <button type="button" class="aud-seg-btn" data-cat="neutral" aria-pressed="false">
               Neutro
             </button>
+            <button type="button" class="aud-seg-btn" data-cat="transition" aria-pressed="false">
+              Transições
+            </button>
           </div>
 
           <label class="sr-only" for="select-delta-filter">Filtrar por diferença</label>
@@ -164,6 +211,7 @@
             <option value="all">Todos os deltas</option>
             <option value="changed">Com diferença (Δ &gt; 0)</option>
             <option value="identical">Bit-idênticos (Δ = 0)</option>
+            <option value="issues">Ausentes / Incompatíveis</option>
           </select>
 
           <label class="sr-only" for="input-search">Buscar caso</label>
@@ -171,7 +219,7 @@
             type="search"
             id="input-search"
             class="aud-search"
-            placeholder="Buscar preset ou módulo..."
+            placeholder="Buscar preset, módulo ou transição..."
             aria-label="Buscar caso de regressão"
           />
         </div>
@@ -184,7 +232,7 @@
                 <th class="num">Δ RMS</th>
                 <th class="num">Max Diff</th>
                 <th>Classificação</th>
-                <th>Status</th>
+                <th>Avaliação Humana</th>
               </tr>
             </thead>
             <tbody id="cases-tbody" data-testid="cases-tbody"></tbody>
@@ -205,6 +253,8 @@
             <p id="insp-expected-note" class="aud-note-box-text">—</p>
           </div>
 
+          <div id="insp-case-warning" class="aud-inline-warn" hidden></div>
+
           <div class="aud-config-grid">
             <div class="aud-kv">
               <div class="aud-kv-label">Sinal de Teste</div>
@@ -220,12 +270,17 @@
             </div>
           </div>
 
+          <div class="aud-files-box mono">
+            <div class="aud-kv-label">Arquivos Ativos &amp; Proveniência</div>
+            <div id="insp-files-detail" class="aud-files-detail">—</div>
+          </div>
+
           <table class="aud-metrics-table" aria-label="Métricas objetivas Baseline vs Atual">
             <thead>
               <tr>
                 <th>Métrica</th>
                 <th class="num">Baseline Pré-M1</th>
-                <th class="num">Atual Pós-M1</th>
+                <th class="num">Atual M1.1</th>
                 <th class="num">Delta / Diff</th>
               </tr>
             </thead>
@@ -234,49 +289,44 @@
 
           <div class="aud-review-card">
             <div class="aud-review-head">
-              <h3 class="aud-review-title">Parecer de Escuta Manual</h3>
-              <div class="aud-verdict-group" role="group" aria-label="Veredito da audição">
-                <button
-                  type="button"
-                  class="aud-verdict-btn"
-                  data-verdict="approved"
-                  aria-pressed="false"
-                >
-                  Aprovado
-                </button>
-                <button
-                  type="button"
-                  class="aud-verdict-btn"
-                  data-verdict="investigate"
-                  aria-pressed="false"
-                >
-                  Revisar
-                </button>
-                <button
-                  type="button"
-                  class="aud-verdict-btn"
-                  data-verdict="pending"
-                  aria-pressed="true"
-                >
-                  Pendente
-                </button>
-              </div>
+              <h3 class="aud-review-title">Parecer de Escuta Humana (Manual)</h3>
+              <span id="insp-verdict-badge" class="aud-tag aud-tag-pending">Não avaliado</span>
+            </div>
+
+            <div class="aud-verdict-row">
+              <label for="select-human-verdict" class="aud-kv-label">
+                Classificação perceptual (nunca preenchida automaticamente):
+              </label>
+              <select
+                id="select-human-verdict"
+                class="aud-select aud-verdict-select"
+                aria-label="Classificação perceptual da audição humana"
+              >
+                <option value="not_evaluated">Não avaliado</option>
+                <option value="baseline_preferred">Baseline preferida</option>
+                <option value="current_preferred">Versão atual preferida</option>
+                <option value="equivalent">Equivalentes</option>
+                <option value="interesting_different">
+                  Diferença interessante, mas não necessariamente melhor
+                </option>
+                <option value="perceptual_regression">Regressão perceptual</option>
+              </select>
             </div>
 
             <label class="sr-only" for="input-review-notes">Notas de audição manual</label>
             <textarea
               id="input-review-notes"
               class="aud-textarea"
-              placeholder="Anote impressões de timbre, transientes, imagem estéreo ou artefatos (salvo automaticamente no navegador)..."
+              placeholder="Anote impressões de timbre, transientes, imagem estéreo, cliques ou artefatos (salvo localmente no navegador)..."
             ></textarea>
             <div id="review-saved-status" class="aud-status-line">
-              Atalhos: 1 = Dry · 2 = Pré-M1 · 3 = Pós-M1 · Espaço = Play/Stop · L = Loop
+              Atalhos: 1 = Dry · 2 = Pré-M1 · 3 = Atual · Espaço = Play/Stop · L = Loop
             </div>
           </div>
         </div>
       </section>
     </main>
 
-    <script type="module" src="/src/audition.js"></script>
+    <script type="module" src="./src/audition.js"></script>
   </body>
 </html>

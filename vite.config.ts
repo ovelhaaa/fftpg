@@ -6,6 +6,15 @@ import {defineConfig} from 'vite';
 
 export default defineConfig(() => {
   return {
+    base: './',
+    build: {
+      rollupOptions: {
+        input: {
+          main: path.resolve(__dirname, 'index.html'),
+          audition: path.resolve(__dirname, 'audition.html'),
+        },
+      },
+    },
     plugins: [
       react(),
       tailwindcss(),

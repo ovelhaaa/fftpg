@@ -3,7 +3,7 @@
  * Main Vanilla JS Application Controller
  */
 
-import { SpectralAudioEngine } from './audio/engine.js';
+import { ENGINE_STATES, SpectralAudioEngine } from './audio/engine.js';
 import {
   FACTORY_PRESETS,
   NUM_BANDS,
@@ -62,6 +62,8 @@ class SpectralLabApp {
       recBtnLabel: document.getElementById('rec-btn-label'),
       recTimer: document.getElementById('rec-timer'),
       statusBanner: document.getElementById('status-banner'),
+      statusBannerText: document.getElementById('status-banner-text'),
+      recoverAudioBtn: document.getElementById('btn-recover-audio'),
       presetSelect: document.getElementById('preset-select'),
       exportJsonBtn: document.getElementById('btn-export-json'),
       importJsonBtn: document.getElementById('btn-import-json'),
@@ -162,8 +164,36 @@ class SpectralLabApp {
         if (info.sampleRate) this.sampleRate = info.sampleRate;
         this.updateStftSpecs();
       },
-      onProcessorError: (errMsg) => {
-        this.showBanner(errMsg, true);
+      onAudioReady: (info) => {
+        if (info.sampleRate) this.sampleRate = info.sampleRate;
+        this.updateStftSpecs();
+      },
+      onEngineStateChange: (ev) => {
+        this.syncEngineStateUi(ev);
+      },
+      onProcessorError: (errMsg, meta = {}) => {
+        if (meta.recovering) {
+          this.showBanner(`Falha no AudioWorklet: ${errMsg} Tentando recuperação automática...`, true, {
+            persistent: true,
+            showRecover: false,
+          });
+        } else {
+          this.showBanner(`Falha no AudioWorklet: ${errMsg}`, true, {
+            persistent: true,
+            showRecover: Boolean(meta.canManualRecover),
+          });
+        }
+      },
+      onRecovered: (info) => {
+        this.showBanner(
+          info && info.automatic
+            ? 'Motor AudioWorklet DSP recuperado automaticamente com estado preservado.'
+            : 'Motor AudioWorklet DSP recuperado com sucesso.',
+          false
+        );
+      },
+      onTransactionTimeout: () => {
+        this.showBanner('Reconfiguração STFT demorou mais que o esperado; verifique o motor de áudio.', true);
       },
       onFileEnded: () => {
         this.dom.filePlayBtn.textContent = 'Play';
@@ -293,9 +323,12 @@ class SpectralLabApp {
   }
 
   bindControls() {
-    // Primary Start / Stop Audio CTA & Direct Output Rec Button
+    // Primary Start / Stop Audio CTA, Direct Output Rec Button & Manual DSP Recovery
     this.dom.audioToggleBtn.addEventListener('click', () => this.toggleAudio());
     this.dom.recToggleBtn.addEventListener('click', () => this.toggleRecording());
+    if (this.dom.recoverAudioBtn) {
+      this.dom.recoverAudioBtn.addEventListener('click', () => this.handleManualRecovery());
+    }
 
     // Source tabs
     this.dom.sourceTabs.forEach((tab) => {
@@ -759,16 +792,57 @@ class SpectralLabApp {
     }
   }
 
+  syncEngineStateUi(ev) {
+    const state = ev && ev.state ? ev.state : this.engine.getEngineState();
+    const lower = state.toLowerCase();
+    document.body.dataset.audioState = lower;
+
+    const labels = {
+      [ENGINE_STATES.IDLE]: 'Em espera',
+      [ENGINE_STATES.STARTING]: 'Iniciando...',
+      [ENGINE_STATES.RUNNING]: 'Ativo',
+      [ENGINE_STATES.STOPPING]: 'Parando...',
+      [ENGINE_STATES.FAILED]: 'Falha DSP',
+      [ENGINE_STATES.RECOVERING]: 'Recuperando...',
+    };
+    this.dom.audioStateLabel.textContent = labels[state] || 'Em espera';
+
+    const running = state === ENGINE_STATES.RUNNING;
+    const busy = state === ENGINE_STATES.STARTING || state === ENGINE_STATES.STOPPING || state === ENGINE_STATES.RECOVERING;
+    this.canvas.setAudioActive(running);
+    this.dom.audioToggleBtn.disabled = busy;
+    this.dom.audioToggleBtn.classList.toggle('is-running', running);
+    this.dom.audioToggleBtn.setAttribute('aria-pressed', String(running));
+    this.dom.audioToggleBtn.textContent = running ? 'Parar Áudio' : 'Iniciar Áudio';
+
+    if (this.dom.recoverAudioBtn) {
+      this.dom.recoverAudioBtn.hidden = state !== ENGINE_STATES.FAILED;
+      this.dom.recoverAudioBtn.disabled = state === ENGINE_STATES.RECOVERING;
+    }
+
+    if (state === ENGINE_STATES.IDLE || state === ENGINE_STATES.FAILED) {
+      this.updateMeters(0, 0, 0);
+    }
+  }
+
+  async handleManualRecovery() {
+    if (this.dom.recoverAudioBtn) {
+      this.dom.recoverAudioBtn.disabled = true;
+    }
+    const ok = await this.engine.recoverWorklet({ automatic: false });
+    if (ok) {
+      this.sampleRate = this.engine.getSampleRate();
+      this.updateStftSpecs();
+    } else if (this.dom.recoverAudioBtn) {
+      this.dom.recoverAudioBtn.disabled = false;
+    }
+  }
+
   async toggleAudio() {
-    if (this.engine.isRunning) {
+    const st = this.engine.getEngineState();
+    if (st === ENGINE_STATES.RUNNING) {
       await this.engine.stop();
       this.syncRecordingUi(false);
-      this.canvas.setAudioActive(false);
-      document.body.dataset.audioState = 'idle';
-      this.dom.audioToggleBtn.textContent = 'Iniciar Áudio';
-      this.dom.audioToggleBtn.classList.remove('is-running');
-      this.dom.audioToggleBtn.setAttribute('aria-pressed', 'false');
-      this.dom.audioStateLabel.textContent = 'Em espera';
       this.dom.filePlayBtn.textContent = 'Play';
       if (this.dom.scFilePlayBtn) this.dom.scFilePlayBtn.textContent = 'Play';
       this.updateMeters(0, 0, 0);
@@ -779,17 +853,14 @@ class SpectralLabApp {
       this.dom.audioToggleBtn.disabled = true;
       await this.engine.start(this.state);
       this.sampleRate = this.engine.getSampleRate();
-      this.canvas.setAudioActive(true);
-      document.body.dataset.audioState = 'running';
-      this.dom.audioToggleBtn.textContent = 'Parar Áudio';
-      this.dom.audioToggleBtn.classList.add('is-running');
-      this.dom.audioToggleBtn.setAttribute('aria-pressed', 'true');
-      this.dom.audioStateLabel.textContent = 'Ativo';
       this.updateStftSpecs();
     } catch (err) {
-      this.showBanner(`Falha ao iniciar motor de áudio: ${err.message || err}`, true);
+      this.showBanner(`Falha ao iniciar motor de áudio: ${err.message || err}`, true, {
+        persistent: true,
+        showRecover: this.engine.getEngineState() === ENGINE_STATES.FAILED,
+      });
     } finally {
-      this.dom.audioToggleBtn.disabled = false;
+      this.syncEngineStateUi({ state: this.engine.getEngineState() });
     }
   }
 
@@ -1031,16 +1102,25 @@ class SpectralLabApp {
     event.target.value = '';
   }
 
-  showBanner(message, isError = false) {
+  showBanner(message, isError = false, options = {}) {
     const el = this.dom.statusBanner;
-    el.textContent = message;
+    const textEl = this.dom.statusBannerText || el;
+    textEl.textContent = message;
     el.classList.toggle('is-error', isError);
     el.hidden = false;
 
+    if (this.dom.recoverAudioBtn) {
+      this.dom.recoverAudioBtn.hidden = !options.showRecover;
+    }
+
     if (this.statusTimer) window.clearTimeout(this.statusTimer);
-    this.statusTimer = window.setTimeout(() => {
-      el.hidden = true;
-    }, isError ? 6000 : 3500);
+    if (!options.persistent) {
+      this.statusTimer = window.setTimeout(() => {
+        el.hidden = true;
+      }, isError ? 6000 : 3500);
+    } else {
+      this.statusTimer = null;
+    }
   }
 
   startFileProgressLoop() {

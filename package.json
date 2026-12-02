@@ -9,10 +9,15 @@
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
-    "test": "tsx --test src/dsp/dsp.test.ts src/dsp/m1-reliability.test.ts",
+    "test": "tsx --test src/dsp/dsp.test.ts src/dsp/m1-reliability.test.ts src/dsp/m1-closure.test.ts src/audio/engine-closure.test.ts",
     "test:dsp": "tsx --test src/dsp/dsp.test.ts",
     "benchmark:dsp": "tsx scripts/benchmark-dsp.ts",
-    "render:regression": "tsx scripts/render-regression.ts"
+    "render:regression": "tsx scripts/render-regression.ts",
+    "regression:baseline": "tsx scripts/render-regression.ts --mode=baseline",
+    "regression:current": "tsx scripts/render-regression.ts --mode=current",
+    "regression:compare": "tsx scripts/render-regression.ts --mode=compare",
+    "regression:all": "tsx scripts/render-regression.ts --mode=all",
+    "audition": "vite --port=3000 --host=0.0.0.0 --open /audition.html"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",

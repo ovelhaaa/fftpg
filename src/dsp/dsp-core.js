@@ -38,10 +38,33 @@ export function createDspBundle() {
     'vocoder',
   ];
 
+  /**
+   * Explicit DSP state lifecycle policies.
+   * - RESET: implemented (clears/invalidates temporal DSP history deterministically).
+   * - PRESERVE: implemented (retains temporal DSP history across ordinary edits).
+   * - SPILLOVER: reserved / NOT YET IMPLEMENTED in M1/M1.1. Passing SPILLOVER
+   *   records an invalidParamEvents diagnostic and falls back safely to RESET.
+   */
   const STATE_POLICIES = Object.freeze({
     RESET: 'RESET',
     PRESERVE: 'PRESERVE',
     SPILLOVER: 'SPILLOVER',
+  });
+
+  const IMPLEMENTED_STATE_POLICIES = Object.freeze([
+    STATE_POLICIES.RESET,
+    STATE_POLICIES.PRESERVE,
+  ]);
+
+  const RESERVED_STATE_POLICIES = Object.freeze([
+    STATE_POLICIES.SPILLOVER,
+  ]);
+
+  const DEFAULT_RNG_SEEDS = Object.freeze({
+    shared: 0x13579bdf,
+    blur: 0x13579bdf,
+    phase: 0x2468ace1,
+    vocoder: 0x9e3779b9,
   });
 
   const QUANTIZER_SCALES = {
@@ -550,8 +573,11 @@ export function createDspBundle() {
       this.smoothedWarpAmount = this.params.warp.amount;
       this.smoothedVocoderMix = this.params.vocoder.mix;
 
-      // Fast deterministic xorshift32 PRNG (no allocations)
-      this.rngState = 0x13579bdf;
+      // Fast deterministic independent xorshift32 PRNG streams (zero allocations, M1.1 Sec 10)
+      this.rngState = DEFAULT_RNG_SEEDS.shared;
+      this.rngBlur = DEFAULT_RNG_SEEDS.blur;
+      this.rngPhase = DEFAULT_RNG_SEEDS.phase;
+      this.rngVocoder = DEFAULT_RNG_SEEDS.vocoder;
 
       // Shared LFO phases (advanced once per synchronized stereo STFT frame)
       this.panDriftPhase = 0;
@@ -621,13 +647,43 @@ export function createDspBundle() {
       this.diagnostics.stateResets = 0;
     }
 
-    nextRandom() {
-      let x = this.rngState | 0;
+    _stepRng(state) {
+      let x = state | 0;
       x ^= x << 13;
       x ^= x >>> 17;
       x ^= x << 5;
+      return x;
+    }
+
+    nextRandom() {
+      const x = this._stepRng(this.rngState);
       this.rngState = x;
       return (x >>> 0) / 4294967296;
+    }
+
+    nextRandomBlur() {
+      const x = this._stepRng(this.rngBlur);
+      this.rngBlur = x;
+      return (x >>> 0) / 4294967296;
+    }
+
+    nextRandomPhase() {
+      const x = this._stepRng(this.rngPhase);
+      this.rngPhase = x;
+      return (x >>> 0) / 4294967296;
+    }
+
+    nextRandomVocoder() {
+      const x = this._stepRng(this.rngVocoder);
+      this.rngVocoder = x;
+      return (x >>> 0) / 4294967296;
+    }
+
+    resetPrngStates() {
+      this.rngState = DEFAULT_RNG_SEEDS.shared;
+      this.rngBlur = DEFAULT_RNG_SEEDS.blur;
+      this.rngPhase = DEFAULT_RNG_SEEDS.phase;
+      this.rngVocoder = DEFAULT_RNG_SEEDS.vocoder;
     }
 
     configure(fftSize, overlap, windowType) {
@@ -669,13 +725,14 @@ export function createDspBundle() {
       this.ringSize = validFft * 2;
       this.ringMask = this.ringSize - 1;
 
-      // Reset synchronized STFT clock
+      // Reset synchronized STFT clock & deterministic PRNG streams
       this.writePos = 0;
       this.hopCounter = 0;
       this.frameIndex = 0;
       this.scFrameIndex = -1;
       this.panDriftPhase = 0;
       this.warpLfoPhase = 0;
+      this.resetPrngStates();
 
       // Band mapping
       const map = buildLogBandMap(validFft, this.sampleRate, NUM_BANDS);
@@ -906,8 +963,16 @@ export function createDspBundle() {
     // --- Explicit DSP State Lifecycle (M1.4) ---
 
     resetModuleState(moduleId, policy = STATE_POLICIES.RESET) {
-      if (policy === STATE_POLICIES.PRESERVE) return;
-      if (!this.channels || this.channels.length === 0) return;
+      if (policy === STATE_POLICIES.PRESERVE) return true;
+      if (policy === STATE_POLICIES.SPILLOVER) {
+        // SPILLOVER is reserved / unimplemented in M1.1: log diagnostic and apply safe RESET
+        this.diagnostics.invalidParamEvents++;
+        policy = STATE_POLICIES.RESET;
+      } else if (policy !== STATE_POLICIES.RESET) {
+        this.diagnostics.invalidParamEvents++;
+        return false;
+      }
+      if (!this.channels || this.channels.length === 0) return false;
 
       switch (moduleId) {
         case 'delay':
@@ -926,6 +991,7 @@ export function createDspBundle() {
           break;
 
         case 'blur':
+          this.rngBlur = DEFAULT_RNG_SEEDS.blur;
           for (let c = 0; c < this.channels.length; c++) {
             const ch = this.channels[c];
             ch.envMag.fill(0);
@@ -984,7 +1050,13 @@ export function createDspBundle() {
           this.diagnostics.stateResets++;
           break;
 
+        case 'phase':
+          this.rngPhase = DEFAULT_RNG_SEEDS.phase;
+          this.diagnostics.stateResets++;
+          break;
+
         case 'vocoder':
+          this.rngVocoder = DEFAULT_RNG_SEEDS.vocoder;
           this.vocBandRaw.fill(0);
           this.vocBandEnv.fill(0);
           this.vocSibGain = 0;
@@ -993,15 +1065,25 @@ export function createDspBundle() {
           break;
 
         default:
-          break;
+          return false;
       }
+      return true;
     }
 
     resetAllModuleStates(policy = STATE_POLICIES.RESET) {
-      if (policy === STATE_POLICIES.PRESERVE) return;
+      if (policy === STATE_POLICIES.PRESERVE) return true;
+      if (policy === STATE_POLICIES.SPILLOVER) {
+        this.diagnostics.invalidParamEvents++;
+        policy = STATE_POLICIES.RESET;
+      } else if (policy !== STATE_POLICIES.RESET) {
+        this.diagnostics.invalidParamEvents++;
+        return false;
+      }
+      this.resetPrngStates();
       for (let i = 0; i < STATEFUL_MODULE_IDS.length; i++) {
         this.resetModuleState(STATEFUL_MODULE_IDS[i], policy);
       }
+      return true;
     }
 
     resetTransportState() {
@@ -1010,6 +1092,9 @@ export function createDspBundle() {
       this.frameIndex = 0;
       this.scFrameIndex = -1;
       this.scConnected = false;
+      this.panDriftPhase = 0;
+      this.warpLfoPhase = 0;
+      this.resetPrngStates();
 
       if (this.channels) {
         for (let c = 0; c < this.channels.length; c++) {
@@ -1028,6 +1113,8 @@ export function createDspBundle() {
       if (this.scPhase) this.scPhase.fill(0);
       if (this.visPreAccum) this.visPreAccum.fill(0);
       if (this.visPostAccum) this.visPostAccum.fill(0);
+      if (this.visPre) this.visPre.fill(0);
+      if (this.visPost) this.visPost.fill(0);
       this.visAccumCount = 0;
       this.visSampleCounter = 0;
       this.visPending = false;
@@ -1308,10 +1395,17 @@ export function createDspBundle() {
         const prevVal = mod[key];
         mod[key] = value;
 
-        // Explicit lifecycle transitions on bypass/freeze changes
-        if (key === 'bypass' && prevVal !== value && moduleId === 'vocoder' && value === true) {
-          this.vocBandEnv.fill(0);
-          this.vocSibGain = 0;
+        // Explicit lifecycle transitions on bypass changes (M1.1 Sec 5 & Sec 11)
+        if (key === 'bypass' && prevVal !== value) {
+          if (moduleId === 'delay' && value === true) {
+            // Immediate O(1) logical epoch invalidation prevents stale pre-bypass echo recovery
+            // even on ultra-short bypasses (1 frame / 10ms / 100ms), while preserving delay curves & params.
+            this.resetModuleState('delay', STATE_POLICIES.RESET);
+          } else if (moduleId === 'vocoder' && value === true) {
+            this.vocBandRaw.fill(0);
+            this.vocBandEnv.fill(0);
+            this.vocSibGain = 0;
+          }
         }
         return true;
       }
@@ -1321,13 +1415,21 @@ export function createDspBundle() {
           this.diagnostics.invalidParamEvents++;
           return false;
         }
+        const prevVal = mod[key];
         mod[key] = value;
         if (moduleId === 'quantizer' && key === 'scale') {
           this.updateQuantizerGains();
         } else if (moduleId === 'pan' && key === 'mode') {
           this.updatePanAngles();
-        } else if (moduleId === 'vocoder' && key === 'bands') {
-          this.updateVocoderBandMap();
+        } else if (moduleId === 'vocoder') {
+          if (key === 'bands') {
+            this.updateVocoderBandMap();
+          }
+          if (prevVal !== value && (key === 'bands' || key === 'routing' || key === 'mode')) {
+            this.vocBandRaw.fill(0);
+            this.vocBandEnv.fill(0);
+            this.vocSibGain = 0;
+          }
         }
         return true;
       }
@@ -1371,11 +1473,47 @@ export function createDspBundle() {
     }
 
     applyFullState(state, options = {}) {
-      if (!state || typeof state !== 'object') {
+      // Atomic top-level validation before mutating any state (M1.1 Sec 11.2)
+      if (!state || typeof state !== 'object' || Array.isArray(state)) {
         this.diagnostics.invalidParamEvents++;
         return false;
       }
-      const statePolicy = options.statePolicy || STATE_POLICIES.RESET;
+      const rawPolicy = options && options.statePolicy !== undefined
+        ? options.statePolicy
+        : STATE_POLICIES.RESET;
+      if (
+        rawPolicy !== STATE_POLICIES.RESET &&
+        rawPolicy !== STATE_POLICIES.PRESERVE &&
+        rawPolicy !== STATE_POLICIES.SPILLOVER
+      ) {
+        this.diagnostics.invalidParamEvents++;
+        return false;
+      }
+      if (
+        state.global !== undefined &&
+        (!state.global || typeof state.global !== 'object' || Array.isArray(state.global))
+      ) {
+        this.diagnostics.invalidParamEvents++;
+        return false;
+      }
+      if (
+        state.modules !== undefined &&
+        (!state.modules || typeof state.modules !== 'object' || Array.isArray(state.modules))
+      ) {
+        this.diagnostics.invalidParamEvents++;
+        return false;
+      }
+      if (state.chainOrder !== undefined && !Array.isArray(state.chainOrder)) {
+        this.diagnostics.invalidParamEvents++;
+        return false;
+      }
+
+      let statePolicy = rawPolicy;
+      if (statePolicy === STATE_POLICIES.SPILLOVER) {
+        // Reserved / unimplemented policy: log diagnostic and apply safe RESET
+        this.diagnostics.invalidParamEvents++;
+        statePolicy = STATE_POLICIES.RESET;
+      }
       let reconfigured = false;
 
       if (state.global && typeof state.global === 'object') {
@@ -1539,7 +1677,7 @@ export function createDspBundle() {
           prevPhase[k] = phase[k];
           mag[k] = fMag[k];
           if (isRandom) {
-            phase[k] = (this.nextRandom() * 2 - 1) * Math.PI;
+            phase[k] = (this.nextRandomBlur() * 2 - 1) * Math.PI;
           } else {
             const nextP = wrapPhase(fPhase[k] + fDelta[k]);
             fPhase[k] = nextP;
@@ -1554,7 +1692,7 @@ export function createDspBundle() {
 
           let frzP;
           if (isRandom) {
-            frzP = (this.nextRandom() * 2 - 1) * Math.PI;
+            frzP = (this.nextRandomBlur() * 2 - 1) * Math.PI;
           } else {
             frzP = wrapPhase(fPhase[k] + fDelta[k]);
             fPhase[k] = frzP;
@@ -1986,7 +2124,7 @@ export function createDspBundle() {
       for (let k = 0; k < numBins; k++) {
         let ph = phase[k];
         if (hasJitter) {
-          ph = wrapPhase(ph + (this.nextRandom() * 2 - 1) * Math.PI * jitter);
+          ph = wrapPhase(ph + (this.nextRandomPhase() * 2 - 1) * Math.PI * jitter);
         }
         if (hasCrush) {
           ph = wrapPhase(Math.round(ph * invStep) * step);
@@ -2378,7 +2516,7 @@ export function createDspBundle() {
               : sibSrcMagL[k];
             const sibMag = sBase * sibGain * 0.9;
             if (sibMag > 1e-9) {
-              const sibPhase = (this.nextRandom() * 2 - 1) * Math.PI;
+              const sibPhase = (this.nextRandomVocoder() * 2 - 1) * Math.PI;
               const sumRe = cMag * Math.cos(cPhase) + sibMag * Math.cos(sibPhase);
               const sumIm = cMag * Math.sin(cPhase) + sibMag * Math.sin(sibPhase);
               resM = Math.hypot(sumRe, sumIm);
@@ -2489,8 +2627,8 @@ export function createDspBundle() {
         }
       }
 
-      // Synthesize L & R with synchronized frame RNG so mono inputs stay mono on sibilance bursts
-      const savedRng = this.rngState;
+      // Synthesize L & R with synchronized per-module frame RNG so mono inputs stay mono on sibilance bursts
+      const savedRng = this.rngVocoder;
       const modMagL = routing === 'mainMod' ? origMagL : this.scMag;
       const modPhaseL = routing === 'mainMod' ? origPhaseL : this.scPhase;
       const carMagL = routing === 'mainMod' ? this.scMag : origMagL;
@@ -2513,7 +2651,7 @@ export function createDspBundle() {
         mix
       );
 
-      this.rngState = savedRng;
+      this.rngVocoder = savedRng;
       const modMagR = routing === 'mainMod' ? origMagR : this.scMag;
       const modPhaseR = routing === 'mainMod' ? origPhaseR : this.scPhase;
       const carMagR = routing === 'mainMod' ? this.scMag : origMagR;
@@ -2743,9 +2881,9 @@ export function createDspBundle() {
               ch.freezeMix = 0;
             }
           } else {
-            const savedRng = this.rngState;
+            const savedRng = this.rngBlur;
             this.applyBlurFreeze(magL, phaseL, numBins, ch0);
-            this.rngState = savedRng;
+            this.rngBlur = savedRng;
             this.applyBlurFreeze(magR, phaseR, numBins, ch1);
           }
           continue;
@@ -2857,9 +2995,9 @@ export function createDspBundle() {
           this.applySpectralTracer(magL, numBins);
           this.applySpectralTracer(magR, numBins);
         } else if (id === 'phase') {
-          const savedRng = this.rngState;
+          const savedRng = this.rngPhase;
           this.applyPhaseMangler(phaseL, numBins);
-          this.rngState = savedRng;
+          this.rngPhase = savedRng;
           this.applyPhaseMangler(phaseR, numBins);
         }
       }
@@ -2896,10 +3034,14 @@ export function createDspBundle() {
      * @param {ArrayLike<Float32Array>} outputChannels
      * @param {ArrayLike<Float32Array> | null} [sidechainChannels]
      */
-    processBlock(inputChannels, outputChannels, sidechainChannels = null) {
+    processBlock(inputChannels, outputChannels, sidechainChannels = null, startOffset = 0, segLen = -1) {
       if (!outputChannels || outputChannels.length === 0) return false;
-      const blockSize = outputChannels[0].length;
-      if (blockSize === 0) return false;
+      const totalLen = outputChannels[0].length;
+      if (totalLen === 0) return false;
+      const start = startOffset > 0 ? startOffset : 0;
+      const blockSize = segLen >= 0 ? Math.min(segLen, totalLen - start) : totalLen - start;
+      if (blockSize <= 0) return false;
+      const end = start + blockSize;
 
       const inCount = inputChannels ? inputChannels.length : 0;
       const outCount = outputChannels.length;
@@ -2941,7 +3083,7 @@ export function createDspBundle() {
       let localPeakOut = 0;
       let localPeakSc = 0;
 
-      for (let i = 0; i < blockSize; i++) {
+      for (let i = start; i < end; i++) {
         // 1. Read & sanitize Main A (L & R)
         let xL = inBufL ? inBufL[i] : 0;
         let xR = inBufR ? inBufR[i] : 0;
@@ -3055,10 +3197,13 @@ export function createDspBundle() {
       ch1.hopCounter = hopCounter;
       this.dryWetCurrent = Math.abs(dryWetTarget - wetMix) <= 1e-6 ? dryWetTarget : wetMix;
 
-      // Mirror extra output channels (> 2) safely if present
+      // Mirror extra output channels (> 2) safely if present (zero allocation)
       if (outCount > 2) {
         for (let ch = 2; ch < outCount; ch++) {
-          outputChannels[ch].set(outBufL);
+          const dst = outputChannels[ch];
+          for (let i = start; i < end; i++) {
+            dst[i] = outBufL[i];
+          }
         }
       }
 
@@ -3116,6 +3261,9 @@ export function createDspBundle() {
     VALID_MODULE_IDS,
     STATEFUL_MODULE_IDS,
     STATE_POLICIES,
+    IMPLEMENTED_STATE_POLICIES,
+    RESERVED_STATE_POLICIES,
+    DEFAULT_RNG_SEEDS,
     PARAM_SPECS,
     QUANTIZER_SCALES,
     wrapPhase,

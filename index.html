@@ -49,6 +49,7 @@
 
         <button type="button" id="btn-export-json" class="nav-action-btn">Exportar JSON</button>
         <button type="button" id="btn-import-json" class="nav-action-btn">Importar JSON</button>
+        <a href="./audition.html" id="link-audition-lab" class="nav-action-btn">Audition Lab</a>
         <input
           type="file"
           id="input-import-json"
@@ -82,7 +83,12 @@
       </div>
     </header>
 
-    <div id="status-banner" class="status-banner" role="status" aria-live="polite" hidden></div>
+    <div id="status-banner" class="status-banner" role="status" aria-live="polite" hidden>
+      <span id="status-banner-text"></span>
+      <button type="button" id="btn-recover-audio" class="btn-sm status-recover-btn" hidden>
+        Recuperar Motor DSP
+      </button>
+    </div>
 
     <main class="workspace">
       <aside class="control-column" aria-label="Controles de entrada e motor STFT">

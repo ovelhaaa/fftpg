@@ -594,14 +594,29 @@ test('M1.8: Worklet processor executes transactional configure/fullState/batchPa
 
   const proc = new RegisteredCtor({ processorOptions: { initialConfig: { fftSize: 1024, overlap: 4, windowType: 'hann' } } });
 
-  // Transactional configure
+  // Transactional configure: emits 'configured' (applied) immediately on cold processor,
+  // and 'audioReady' (ready) only after real sample-clock WARM_UP completes
   proc.port.onmessage({ data: { type: 'configure', transactionId: 7, config: { fftSize: 2048, overlap: 8, windowType: 'blackman' } } });
   const ack = posted.find((m) => m.type === 'configured' && m.transactionId === 7);
   assert.ok(ack, 'Expected transactional configured acknowledgement');
-  assert.equal(ack.status, 'ready');
+  assert.equal(ack.status, 'applied');
   assert.equal(ack.config.fftSize, 2048);
   assert.equal(ack.config.overlap, 8);
   assert.equal(ack.config.windowType, 'blackman');
+  assert.equal(
+    posted.some((m) => m.type === 'audioReady' && m.transactionId === 7),
+    false,
+    'audioReady must NOT fire before WARM_UP completes'
+  );
+  // Feed >= latencySamples (2047) samples to complete WARM_UP
+  const zIn = [new Float32Array(128), new Float32Array(128)];
+  const zOut = [new Float32Array(128), new Float32Array(128)];
+  for (let b = 0; b < 20; b++) {
+    proc.process([zIn], [zOut]);
+  }
+  const readyMsg = posted.find((m) => m.type === 'audioReady' && m.transactionId === 7);
+  assert.ok(readyMsg, 'Expected audioReady after WARM_UP completes');
+  assert.equal(readyMsg.status, 'ready');
 
   // Coalesced batchParams + diagnostics
   proc.port.onmessage({

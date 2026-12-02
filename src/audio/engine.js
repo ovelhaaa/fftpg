@@ -4,19 +4,65 @@
  * 1. Internal Generator (Synth Pad/Arp, Percussion Loop, Pink Noise)
  * 2. Local Audio File Player (Play/Pause with resume offset, Loop)
  * 3. Live Microphone / Interface Input (echoCancellation/noiseSuppression/autoGainControl OFF)
+ *
+ * M1.1 Reliability Closure:
+ * - Explicit engine lifecycle state machine: IDLE, STARTING, RUNNING, STOPPING, FAILED, RECOVERING
+ * - Canonical main-thread state model (requestedState, effectiveState, stateRevision, transactionId)
+ *   with immutable worklet snapshots and strict semantic causal ordering
+ * - Two-phase worklet confirmation handling: configured (applied) vs audioReady (ready)
+ * - Real AudioWorklet failure handling & bounded recovery (max 1 automatic attempt + manual option)
+ *   without duplicate nodes, listeners, timers, or leaked MediaStreams
  */
 
 import { createWorkletBlobUrl } from '../dsp/worklet-loader.js';
+import { cloneState, createDefaultState } from '../dsp/presets.js';
+
+export const ENGINE_STATES = Object.freeze({
+  IDLE: 'IDLE',
+  STARTING: 'STARTING',
+  RUNNING: 'RUNNING',
+  STOPPING: 'STOPPING',
+  FAILED: 'FAILED',
+  RECOVERING: 'RECOVERING',
+});
+
+function safeSetTimeout(fn, ms) {
+  return globalThis.setTimeout(fn, ms);
+}
+
+function safeClearTimeout(id) {
+  if (id !== null && id !== undefined) {
+    globalThis.clearTimeout(id);
+  }
+}
 
 export class SpectralAudioEngine {
   constructor(callbacks = {}) {
     this.callbacks = callbacks;
+
+    // Optional DI overrides for deterministic Node.js integration tests
+    this._AudioContextClass = callbacks.AudioContextClass || null;
+    this._AudioWorkletNodeClass = callbacks.AudioWorkletNodeClass || null;
+    this._createWorkletBlobUrl = callbacks.createWorkletBlobUrl || createWorkletBlobUrl;
+    this._txTimeoutMs = typeof callbacks.transactionTimeoutMs === 'number'
+      ? callbacks.transactionTimeoutMs
+      : 2500;
+
     this.ctx = null;
     this.workletNode = null;
+    this.workletModuleLoaded = false;
     this.inputGainNode = null;
     this.sidechainGainNode = null;
     this.masterGainNode = null;
+
+    // Explicit engine lifecycle state machine (M1.1 Sec 7)
+    this.engineState = ENGINE_STATES.IDLE;
     this.isRunning = false;
+    this.lastError = null;
+    this.autoRecoveryAttempted = false;
+    this.recoveryAttempts = 0;
+    this.recoveryInFlightPromise = null;
+    this.awaitingRecoveryAudioReadyTxId = 0;
 
     // Source state (Main Channel A)
     this.sourceType = 'internal'; // 'internal' | 'file' | 'mic'
@@ -80,30 +126,37 @@ export class SpectralAudioEngine {
     this.micSourceNode = null;
     this.micGainNode = null;
 
-    // Anti-click transactional STFT reconfiguration tracking (M1.8)
+    // Canonical main-thread state & semantic transaction tracking (M1.1 Sec 4)
     this.masterNominalGain = 0.85;
+    this.requestedState = createDefaultState();
+    this.effectiveState = createDefaultState();
+    this.stateRevision = 0;
+    this.effectiveRevision = 0;
     this.requestedConfig = { fftSize: 2048, overlap: 4, windowType: 'hann' };
     this.effectiveConfig = { fftSize: 2048, overlap: 4, windowType: 'hann' };
     this.currentStftSig = { fftSize: 2048, overlap: 4, windowType: 'hann' };
+
     this.reconfigTxCounter = 0;
     this.activeTxId = 0;
-    this.pendingReconfigTimer = null;
-    this.fadeRestoreTimer = null;
-    this.awaitingReconfigFadeIn = false;
-    this.queuedReconfigBuilder = null;
+    this.lastAppliedTxId = 0;
+    this.lastAudioReadyTxId = 0;
+    this.pendingTransactions = new Map(); // txId -> { revision, snapshot, applied, ready }
+    this.txTimeoutTimer = null;
 
-    // Lifecycle & async race protection generation counters (M1.9)
+    // Lifecycle & async race protection generation counters (M1.9 / M1.1 Sec 7)
     this.lifecycleGen = 0;
     this.startInFlightPromise = null;
+    this.startInFlightGen = 0;
     this.micGen = 0;
     this.fileDecodeGen = 0;
     this.scFileDecodeGen = 0;
 
-    // Coalesced high-rate parameter update queue (M1.9)
+    // Coalesced high-rate parameter update queue (M1.9 / M1.1 Sec 4)
     this.pendingParamUpdates = new Map(); // `${moduleId}:${key}` -> { moduleId, key, value }
     this.pendingDryWet = null;
     this.paramFlushScheduled = false;
     this.paramFlushHandle = null;
+    this.paramFlushUsesRaf = false;
 
     // Direct output recorder state
     this.recordDestNode = null;
@@ -114,18 +167,294 @@ export class SpectralAudioEngine {
     this.recordMimeType = '';
     this.recordStopResolver = null;
 
-    // Pending initial DSP state
-    this.lastState = null;
+    // Backwards-compatible alias for canonical requestedState
+    this.lastState = this.requestedState;
+  }
+
+  getEngineState() {
+    return this.engineState;
+  }
+
+  _setEngineState(nextState, detail = null) {
+    const prevState = this.engineState;
+    this.engineState = nextState;
+    this.isRunning = nextState === ENGINE_STATES.RUNNING;
+    if (prevState !== nextState || detail !== null) {
+      if (this.callbacks.onEngineStateChange) {
+        this.callbacks.onEngineStateChange({
+          state: nextState,
+          previousState: prevState,
+          detail,
+          error: this.lastError,
+          autoRecoveryAttempted: this.autoRecoveryAttempted,
+          recoveryAttempts: this.recoveryAttempts,
+        });
+      }
+    }
+  }
+
+  _resolveAudioContextClass() {
+    if (this._AudioContextClass) return this._AudioContextClass;
+    if (typeof window !== 'undefined') {
+      return window.AudioContext || window.webkitAudioContext || null;
+    }
+    return globalThis.AudioContext || null;
+  }
+
+  _resolveAudioWorkletNodeClass() {
+    if (this._AudioWorkletNodeClass) return this._AudioWorkletNodeClass;
+    if (typeof window !== 'undefined' && window.AudioWorkletNode) {
+      return window.AudioWorkletNode;
+    }
+    return globalThis.AudioWorkletNode || null;
+  }
+
+  _normalizeStateSnapshot(state) {
+    const base = createDefaultState();
+    if (!state || typeof state !== 'object') return base;
+    const cloned = cloneState(state);
+    if (cloned.presetName) base.presetName = cloned.presetName;
+    if (cloned.global && typeof cloned.global === 'object') {
+      Object.assign(base.global, cloned.global);
+    }
+    if (Array.isArray(cloned.chainOrder)) {
+      base.chainOrder = cloned.chainOrder.slice();
+    }
+    if (cloned.modules && typeof cloned.modules === 'object') {
+      for (const id of Object.keys(base.modules)) {
+        if (cloned.modules[id] && typeof cloned.modules[id] === 'object') {
+          Object.assign(base.modules[id], cloned.modules[id]);
+        }
+      }
+    }
+    return base;
+  }
+
+  _cancelParamFlushSchedule() {
+    if (this.paramFlushScheduled && this.paramFlushHandle !== null) {
+      if (this.paramFlushUsesRaf && typeof window !== 'undefined' && typeof window.cancelAnimationFrame === 'function') {
+        window.cancelAnimationFrame(this.paramFlushHandle);
+      } else {
+        safeClearTimeout(this.paramFlushHandle);
+      }
+      this.paramFlushScheduled = false;
+      this.paramFlushHandle = null;
+      this.paramFlushUsesRaf = false;
+    }
+  }
+
+  _clearPendingParamQueue() {
+    this._cancelParamFlushSchedule();
+    this.pendingParamUpdates.clear();
+    this.pendingDryWet = null;
+  }
+
+  clearReconfigTimers() {
+    if (this.txTimeoutTimer !== null) {
+      safeClearTimeout(this.txTimeoutTimer);
+      this.txTimeoutTimer = null;
+    }
+    this.pendingTransactions.clear();
+    this.awaitingRecoveryAudioReadyTxId = 0;
+  }
+
+  _armTransactionWatchdog(txId) {
+    if (this.txTimeoutTimer !== null) {
+      safeClearTimeout(this.txTimeoutTimer);
+      this.txTimeoutTimer = null;
+    }
+    if (this._txTimeoutMs <= 0) return;
+    this.txTimeoutTimer = safeSetTimeout(() => {
+      this.txTimeoutTimer = null;
+      if (this.activeTxId !== txId) return;
+      const entry = this.pendingTransactions.get(txId);
+      if (!entry || (entry.applied && entry.ready)) return;
+      // Only flag timeout if engine is supposed to be actively running or recovering
+      if (this.engineState !== ENGINE_STATES.RUNNING && this.engineState !== ENGINE_STATES.RECOVERING) {
+        return;
+      }
+      if (this.awaitingRecoveryAudioReadyTxId === txId) {
+        this.awaitingRecoveryAudioReadyTxId = 0;
+        this.restoreMasterGainSafe();
+      }
+      if (this.callbacks.onTransactionTimeout) {
+        this.callbacks.onTransactionTimeout({
+          transactionId: txId,
+          applied: entry.applied,
+          ready: entry.ready,
+          requestedConfig: { ...this.requestedConfig },
+        });
+      }
+    }, this._txTimeoutMs);
+  }
+
+  _detachAndDisposeWorkletNode() {
+    this._cancelParamFlushSchedule();
+    this.clearReconfigTimers();
+
+    if (this.masterGainNode && this.ctx) {
+      try {
+        const now = this.ctx.currentTime;
+        this.masterGainNode.gain.cancelScheduledValues(now);
+        this.masterGainNode.gain.setValueAtTime(0, now);
+      } catch {
+        // ignore if context closed
+      }
+    }
+
+    const oldNode = this.workletNode;
+    this.workletNode = null;
+
+    if (oldNode) {
+      oldNode.onprocessorerror = null;
+      if (oldNode.port) {
+        oldNode.port.onmessage = null;
+        try {
+          if (typeof oldNode.port.close === 'function') {
+            oldNode.port.close();
+          }
+        } catch {
+          // ignore
+        }
+      }
+      if (this.inputGainNode) {
+        try {
+          this.inputGainNode.disconnect(oldNode);
+        } catch {
+          // ignore
+        }
+      }
+      if (this.sidechainGainNode) {
+        try {
+          this.sidechainGainNode.disconnect(oldNode);
+        } catch {
+          // ignore
+        }
+      }
+      try {
+        oldNode.disconnect();
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  _attachWorkletNode(ctx, stateSnapshot) {
+    const WorkletNodeCtor = this._resolveAudioWorkletNodeClass();
+    if (!WorkletNodeCtor) {
+      throw new Error('AudioWorkletNode não é suportado neste navegador.');
+    }
+
+    const node = new WorkletNodeCtor(ctx, 'spectral-lab-processor', {
+      numberOfInputs: 2,
+      numberOfOutputs: 1,
+      outputChannelCount: [2],
+      channelCount: 2,
+      channelCountMode: 'explicit',
+      processorOptions: {
+        initialConfig: stateSnapshot && stateSnapshot.global ? { ...stateSnapshot.global } : {},
+      },
+    });
+
+    node.onprocessorerror = (event) => {
+      // Ignore stale events from a previously detached/disposed worklet node
+      if (this.workletNode !== node) return;
+      this._handleWorkletFailure(event);
+    };
+
+    node.port.onmessage = (event) => {
+      // Ignore stale messages from a previously detached/disposed worklet node
+      if (this.workletNode !== node) return;
+      const msg = event && event.data;
+      if (!msg || typeof msg !== 'object') return;
+      if (msg.type === 'spectrum' && this.callbacks.onSpectrum) {
+        this.callbacks.onSpectrum(msg);
+      } else if (msg.type === 'configured') {
+        this.handleWorkletConfigured(msg);
+      } else if (msg.type === 'audioReady') {
+        this.handleWorkletAudioReady(msg);
+      } else if (msg.type === 'diagnostics' && this.callbacks.onDiagnostics) {
+        this.callbacks.onDiagnostics(msg);
+      }
+    };
+
+    this.workletNode = node;
+    this.inputGainNode.connect(node, 0, 0);
+    this.sidechainGainNode.connect(node, 0, 1);
+    node.connect(this.masterGainNode);
+    return node;
+  }
+
+  async _createFreshContextAndGraph(stateSnapshot, expectedGen) {
+    const AudioCtx = this._resolveAudioContextClass();
+    if (!AudioCtx) {
+      throw new Error('Web Audio API não é suportada neste navegador.');
+    }
+
+    const freshCtx = new AudioCtx({ latencyHint: 'interactive' });
+    this.ctx = freshCtx;
+    this.workletModuleLoaded = false;
+
+    const blobUrl = this._createWorkletBlobUrl();
+    try {
+      try {
+        await freshCtx.audioWorklet.addModule(blobUrl);
+      } finally {
+        if (typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function' && typeof blobUrl === 'string') {
+          try {
+            URL.revokeObjectURL(blobUrl);
+          } catch {
+            // ignore
+          }
+        }
+      }
+
+      if (expectedGen !== this.lifecycleGen) {
+        await this._cleanupFailedContext(freshCtx);
+        return false;
+      }
+
+      this.workletModuleLoaded = true;
+
+      this.inputGainNode = freshCtx.createGain();
+      this.inputGainNode.gain.value = this.inputGain;
+
+      this.sidechainGainNode = freshCtx.createGain();
+      this.sidechainGainNode.gain.value = this.sidechainGain;
+
+      // Polyphonic Vocoder Synth bus -> +4 dB high-shelf at 2500 Hz -> sidechainGainNode
+      this.vocSynthBus = freshCtx.createGain();
+      this.vocSynthBus.gain.value = 0.72;
+      this.vocSynthShelf = freshCtx.createBiquadFilter();
+      this.vocSynthShelf.type = 'highshelf';
+      this.vocSynthShelf.frequency.value = 2500;
+      this.vocSynthShelf.gain.value = 4.0;
+      this.vocSynthBus.connect(this.vocSynthShelf);
+      this.vocSynthShelf.connect(this.sidechainGainNode);
+
+      this.masterGainNode = freshCtx.createGain();
+      this.masterGainNode.gain.value = this.masterNominalGain;
+      this.masterGainNode.connect(freshCtx.destination);
+
+      this._attachWorkletNode(freshCtx, stateSnapshot);
+      return true;
+    } catch (err) {
+      await this._cleanupFailedContext(freshCtx);
+      throw err;
+    }
   }
 
   async _cleanupFailedContext(ctxToClose) {
-    this.workletNode = null;
+    this._detachAndDisposeWorkletNode();
     this.inputGainNode = null;
     this.sidechainGainNode = null;
     this.vocSynthBus = null;
     this.vocSynthShelf = null;
     this.masterGainNode = null;
     this.recordDestNode = null;
+    this.workletModuleLoaded = false;
+    this.pinkBuffer = null;
+    this.noiseBuffer = null;
     if (this.ctx === ctxToClose) {
       this.ctx = null;
     }
@@ -139,169 +468,124 @@ export class SpectralAudioEngine {
   }
 
   async start(initialState) {
-    this.lastState = initialState;
+    if (initialState) {
+      this.requestedState = this._normalizeStateSnapshot(initialState);
+      this.lastState = this.requestedState;
+      this.stateRevision++;
+      this.requestedConfig = {
+        fftSize: this.requestedState.global.fftSize,
+        overlap: this.requestedState.global.overlap,
+        windowType: this.requestedState.global.windowType,
+      };
+      this.currentStftSig = { ...this.requestedConfig };
+    }
 
-    // Coalesce concurrent start() calls cleanly (M1.9)
-    if (this.startInFlightPromise) {
+    // Coalesce ONLY when an active, non-aborted start() of the SAME generation is in flight (M1.1 Sec 7 fix)
+    if (
+      this.startInFlightPromise &&
+      this.startInFlightGen === this.lifecycleGen &&
+      this.engineState === ENGINE_STATES.STARTING
+    ) {
       return this.startInFlightPromise;
     }
 
-    const myGen = ++this.lifecycleGen;
-
-    const runStart = async () => {
-      if (this.isRunning && this.ctx) {
-        if (this.ctx.state === 'suspended') {
-          await this.ctx.resume();
-        }
+    // If recovery is currently in flight, wait for it to settle cleanly before starting
+    if (this.recoveryInFlightPromise) {
+      try {
+        await this.recoveryInFlightPromise;
+      } catch {
+        // proceed to fresh start
+      }
+      if (this.engineState === ENGINE_STATES.RUNNING && this.ctx && this.workletNode) {
         return;
       }
+    }
 
-      const AudioCtx = window.AudioContext || window.webkitAudioContext;
-      if (!AudioCtx) {
-        throw new Error('Web Audio API não é suportada neste navegador.');
-      }
+    const myGen = ++this.lifecycleGen;
+    this.lastError = null;
+    this.autoRecoveryAttempted = false;
+    this._setEngineState(ENGINE_STATES.STARTING, 'starting');
 
-      if (!this.ctx) {
-        const freshCtx = new AudioCtx({ latencyHint: 'interactive' });
-        this.ctx = freshCtx;
-        const blobUrl = createWorkletBlobUrl();
-        try {
-          try {
-            await freshCtx.audioWorklet.addModule(blobUrl);
-          } finally {
-            URL.revokeObjectURL(blobUrl);
+    const runStart = async () => {
+      try {
+        const snapshot = cloneState(this.requestedState);
+
+        if (!this.ctx || this.ctx.state === 'closed' || !this.workletNode) {
+          if (this.ctx) {
+            await this._cleanupFailedContext(this.ctx);
           }
-
-          // Abort cleanly if stop() was called during async addModule()
-          if (myGen !== this.lifecycleGen) {
-            await this._cleanupFailedContext(freshCtx);
+          const created = await this._createFreshContextAndGraph(snapshot, myGen);
+          if (!created || myGen !== this.lifecycleGen) {
             return;
           }
 
-          this.inputGainNode = freshCtx.createGain();
-          this.inputGainNode.gain.value = this.inputGain;
-
-          this.sidechainGainNode = freshCtx.createGain();
-          this.sidechainGainNode.gain.value = this.sidechainGain;
-
-          // Polyphonic Vocoder Synth bus -> +4 dB high-shelf at 2500 Hz -> sidechainGainNode
-          this.vocSynthBus = freshCtx.createGain();
-          this.vocSynthBus.gain.value = 0.72;
-          this.vocSynthShelf = freshCtx.createBiquadFilter();
-          this.vocSynthShelf.type = 'highshelf';
-          this.vocSynthShelf.frequency.value = 2500;
-          this.vocSynthShelf.gain.value = 4.0;
-          this.vocSynthBus.connect(this.vocSynthShelf);
-          this.vocSynthShelf.connect(this.sidechainGainNode);
-
-          this.workletNode = new AudioWorkletNode(freshCtx, 'spectral-lab-processor', {
-            numberOfInputs: 2,
-            numberOfOutputs: 1,
-            outputChannelCount: [2],
-            channelCount: 2,
-            channelCountMode: 'explicit',
-            processorOptions: {
-              initialConfig: initialState ? initialState.global : {},
-            },
-          });
-
-          this.workletNode.onprocessorerror = (event) => {
-            this.restoreMasterGainSafe();
-            this.clearReconfigTimers();
-            const errMsg =
-              (event && event.message) ||
-              'Erro interno no AudioWorklet DSP. Tente reiniciar o motor de áudio.';
-            if (this.callbacks.onProcessorError) {
-              this.callbacks.onProcessorError(errMsg);
-            }
+          this.effectiveConfig = {
+            fftSize: snapshot.global.fftSize,
+            overlap: snapshot.global.overlap,
+            windowType: snapshot.global.windowType,
           };
+          this.currentStftSig = { ...this.effectiveConfig };
 
-          this.workletNode.port.onmessage = (event) => {
-            const msg = event && event.data;
-            if (!msg) return;
-            if (msg.type === 'spectrum' && this.callbacks.onSpectrum) {
-              this.callbacks.onSpectrum(msg);
-            } else if (msg.type === 'configured') {
-              this.handleWorkletConfigured(msg);
+          this._postTransactionalFullState(snapshot, 'RESET', false);
+        } else {
+          // Resuming after stop(): reset transport/temporal DSP state & sync canonical state
+          this.restoreMasterGainSafe();
+          this.resetWorkletState('transport');
+          this._postTransactionalFullState(snapshot, 'RESET', false);
+        }
+
+        if (myGen !== this.lifecycleGen || !this.ctx) return;
+
+        if (this.ctx.state === 'suspended') {
+          await this.ctx.resume();
+        }
+
+        if (myGen !== this.lifecycleGen) {
+          if (this.ctx && this.ctx.state === 'running') {
+            try {
+              await this.ctx.suspend();
+            } catch {
+              // ignore
             }
-          };
-
-          this.masterGainNode = freshCtx.createGain();
-          this.masterGainNode.gain.value = this.masterNominalGain;
-
-          this.inputGainNode.connect(this.workletNode, 0, 0);
-          this.sidechainGainNode.connect(this.workletNode, 0, 1);
-          this.workletNode.connect(this.masterGainNode);
-          this.masterGainNode.connect(freshCtx.destination);
-
-          if (initialState && initialState.global) {
-            const initSig = {
-              fftSize: initialState.global.fftSize || 2048,
-              overlap: initialState.global.overlap || 4,
-              windowType: initialState.global.windowType || 'hann',
-            };
-            this.requestedConfig = { ...initSig };
-            this.effectiveConfig = { ...initSig };
-            this.currentStftSig = { ...initSig };
           }
-
-          if (initialState) {
-            const txId = ++this.reconfigTxCounter;
-            this.activeTxId = txId;
-            this.workletNode.port.postMessage({
-              type: 'fullState',
-              transactionId: txId,
-              state: initialState,
-              statePolicy: 'RESET',
-            });
-          }
-        } catch (err) {
-          await this._cleanupFailedContext(freshCtx);
-          throw err;
+          return;
         }
-      } else {
-        // Resuming after stop(): reset transport/temporal DSP state cleanly (M1.4)
-        this.resetWorkletState('transport');
-      }
 
-      if (myGen !== this.lifecycleGen || !this.ctx) return;
-
-      if (this.ctx.state === 'suspended') {
-        await this.ctx.resume();
-      }
-
-      if (myGen !== this.lifecycleGen) {
-        if (this.ctx && this.ctx.state === 'running') {
-          await this.ctx.suspend();
+        this._setEngineState(ENGINE_STATES.RUNNING, 'started');
+        await this.activateCurrentSource();
+        if (myGen !== this.lifecycleGen || this.engineState !== ENGINE_STATES.RUNNING) return;
+        this.activateSidechainSource();
+      } catch (err) {
+        if (myGen === this.lifecycleGen) {
+          this.lastError = (err && err.message) || String(err);
+          this._setEngineState(ENGINE_STATES.FAILED, 'start_failed');
         }
-        return;
+        throw err;
       }
-
-      this.isRunning = true;
-      await this.activateCurrentSource();
-      if (myGen !== this.lifecycleGen || !this.isRunning) return;
-      this.activateSidechainSource();
     };
 
     const promise = runStart();
     this.startInFlightPromise = promise;
+    this.startInFlightGen = myGen;
     try {
       await promise;
     } finally {
       if (this.startInFlightPromise === promise) {
         this.startInFlightPromise = null;
+        this.startInFlightGen = 0;
       }
     }
   }
 
   async stop() {
     this.lifecycleGen++;
+    this._setEngineState(ENGINE_STATES.STOPPING, 'stopping');
+
     if (this.isRecording) {
       await this.stopRecording();
     }
 
-    this.isRunning = false;
-    this.flushPendingParams();
+    this._clearPendingParamQueue();
     this.clearReconfigTimers();
     this.stopInternalGenerator();
     this.stopFileSource(true);
@@ -310,11 +594,174 @@ export class SpectralAudioEngine {
     this.stopSidechainFileSource(true);
     this.stopSidechainNoise();
 
-    this.resetWorkletState('transport');
+    if (this.workletNode) {
+      this.resetWorkletState('transport');
+    }
     this.restoreMasterGainSafe();
 
     if (this.ctx && this.ctx.state === 'running') {
-      await this.ctx.suspend();
+      try {
+        await this.ctx.suspend();
+      } catch {
+        // ignore
+      }
+    }
+
+    this._setEngineState(ENGINE_STATES.IDLE, 'stopped');
+  }
+
+  // --- Real AudioWorklet Failure & Recovery (M1.1 Sec 7) ---
+
+  _handleWorkletFailure(event) {
+    const errMsg =
+      (event && event.message) ||
+      'Erro interno no AudioWorklet DSP.';
+    this.lastError = errMsg;
+
+    // 1. Safely mute, disconnect, and dispose the faulty AudioWorkletNode immediately
+    this._detachAndDisposeWorkletNode();
+    this._setEngineState(ENGINE_STATES.FAILED, 'processorerror');
+
+    const willAutoRecover = !this.autoRecoveryAttempted;
+    if (this.callbacks.onProcessorError) {
+      this.callbacks.onProcessorError(errMsg, {
+        recovering: willAutoRecover,
+        canManualRecover: true,
+        autoRecoveryAttempted: this.autoRecoveryAttempted,
+      });
+    }
+
+    // 2. Bounded automatic recovery: at most 1 automatic attempt to prevent infinite crash loops
+    if (willAutoRecover) {
+      this.autoRecoveryAttempted = true;
+      void this.recoverWorklet({ automatic: true });
+    }
+  }
+
+  async recoverWorklet({ automatic = false } = {}) {
+    if (this.recoveryInFlightPromise) {
+      return this.recoveryInFlightPromise;
+    }
+    if (this.engineState === ENGINE_STATES.IDLE || this.engineState === ENGINE_STATES.STOPPING) {
+      return false;
+    }
+
+    // Manual recovery resets the automatic retry latch once healthy recovery is explicitly requested
+    if (!automatic) {
+      this.autoRecoveryAttempted = false;
+    }
+
+    const myGen = this.lifecycleGen;
+    this.recoveryAttempts++;
+    this._setEngineState(ENGINE_STATES.RECOVERING, automatic ? 'auto_recovery' : 'manual_recovery');
+
+    const runRecovery = async () => {
+      try {
+        this._detachAndDisposeWorkletNode();
+        this._clearPendingParamQueue();
+
+        const snapshot = cloneState(this.requestedState);
+        let rebuiltFullContext = false;
+
+        // Prefer lightweight worklet node replacement on the existing healthy AudioContext
+        // so existing MediaStream / decoded buffers are preserved with zero duplication.
+        if (this.ctx && this.ctx.state !== 'closed' && this.workletModuleLoaded && this.inputGainNode && this.sidechainGainNode && this.masterGainNode) {
+          try {
+            this._attachWorkletNode(this.ctx, snapshot);
+          } catch {
+            rebuiltFullContext = true;
+          }
+        } else {
+          rebuiltFullContext = true;
+        }
+
+        if (rebuiltFullContext) {
+          // Stop all active source nodes & tracks cleanly before recreating context (zero leaks)
+          this.stopInternalGenerator();
+          this.stopFileSource(false);
+          this.stopMic();
+          this.vocoderAllNotesOff();
+          this.stopSidechainFileSource(false);
+          this.stopSidechainNoise();
+
+          if (this.ctx) {
+            await this._cleanupFailedContext(this.ctx);
+          }
+          if (myGen !== this.lifecycleGen) return false;
+
+          const created = await this._createFreshContextAndGraph(snapshot, myGen);
+          if (!created || myGen !== this.lifecycleGen) return false;
+
+          // Keep output muted until recovered worklet warms up
+          if (this.masterGainNode && this.ctx) {
+            const now = this.ctx.currentTime;
+            this.masterGainNode.gain.cancelScheduledValues(now);
+            this.masterGainNode.gain.setValueAtTime(0, now);
+          }
+        }
+
+        if (myGen !== this.lifecycleGen || !this.ctx || !this.workletNode) {
+          return false;
+        }
+
+        if (this.ctx.state === 'suspended') {
+          await this.ctx.resume();
+        }
+        if (myGen !== this.lifecycleGen) return false;
+
+        // Restore full canonical state with forced warm-up so audio fades in cleanly after STFT warm-up
+        const txId = this._postTransactionalFullState(snapshot, 'RESET', true);
+        this.awaitingRecoveryAudioReadyTxId = txId;
+
+        if (rebuiltFullContext) {
+          await this.activateCurrentSource();
+          if (myGen !== this.lifecycleGen) return false;
+          this.activateSidechainSource();
+        }
+
+        // Restore master gain smoothly once worklet is wired (worklet itself keeps output muted during WARM_UP)
+        if (this.masterGainNode && this.ctx) {
+          const now = this.ctx.currentTime;
+          this.masterGainNode.gain.cancelScheduledValues(now);
+          this.masterGainNode.gain.setValueAtTime(this.masterNominalGain, now);
+        }
+
+        this.lastError = null;
+        this._setEngineState(ENGINE_STATES.RUNNING, automatic ? 'recovered_auto' : 'recovered_manual');
+        if (this.callbacks.onRecovered) {
+          this.callbacks.onRecovered({
+            automatic,
+            rebuiltFullContext,
+            transactionId: txId,
+            recoveryAttempts: this.recoveryAttempts,
+          });
+        }
+        return true;
+      } catch (err) {
+        if (myGen !== this.lifecycleGen) return false;
+        this._detachAndDisposeWorkletNode();
+        const errMsg = (err && err.message) || 'Falha ao recuperar o motor AudioWorklet.';
+        this.lastError = errMsg;
+        this._setEngineState(ENGINE_STATES.FAILED, 'recovery_failed');
+        if (this.callbacks.onProcessorError) {
+          this.callbacks.onProcessorError(errMsg, {
+            recovering: false,
+            canManualRecover: true,
+            recoveryFailed: true,
+          });
+        }
+        return false;
+      }
+    };
+
+    const promise = runRecovery();
+    this.recoveryInFlightPromise = promise;
+    try {
+      return await promise;
+    } finally {
+      if (this.recoveryInFlightPromise === promise) {
+        this.recoveryInFlightPromise = null;
+      }
     }
   }
 
@@ -324,28 +771,21 @@ export class SpectralAudioEngine {
 
   restoreMasterGainSafe() {
     if (!this.ctx || !this.masterGainNode) return;
-    const now = this.ctx.currentTime;
-    this.masterGainNode.gain.cancelScheduledValues(now);
-    this.masterGainNode.gain.setValueAtTime(this.masterNominalGain, now);
+    try {
+      const now = this.ctx.currentTime;
+      this.masterGainNode.gain.cancelScheduledValues(now);
+      this.masterGainNode.gain.setValueAtTime(this.masterNominalGain, now);
+    } catch {
+      // ignore if closed
+    }
   }
 
-  clearReconfigTimers() {
-    if (this.pendingReconfigTimer !== null) {
-      window.clearTimeout(this.pendingReconfigTimer);
-      this.pendingReconfigTimer = null;
-    }
-    if (this.fadeRestoreTimer !== null) {
-      window.clearTimeout(this.fadeRestoreTimer);
-      this.fadeRestoreTimer = null;
-    }
-    this.awaitingReconfigFadeIn = false;
-    this.queuedReconfigBuilder = null;
-  }
+  // --- Two-Phase Worklet Confirmations (M1.1 Sec 3.3 & Sec 4) ---
 
   handleWorkletConfigured(msg) {
     const txId = typeof msg.transactionId === 'number' ? msg.transactionId : 0;
 
-    // Ignore stale transaction confirmations when a newer transaction is active (M1.8)
+    // Strictly ignore stale transaction confirmations when a newer transaction is active
     if (txId > 0 && this.activeTxId > 0 && txId < this.activeTxId) {
       return;
     }
@@ -364,106 +804,58 @@ export class SpectralAudioEngine {
       this.currentStftSig = { ...this.effectiveConfig };
     }
 
-    // If a newer coalesced reconfiguration was queued while waiting, dispatch it immediately
-    if (this.queuedReconfigBuilder) {
-      const nextBuilder = this.queuedReconfigBuilder;
-      this.queuedReconfigBuilder = null;
-      this._dispatchTransactionalMessage(nextBuilder);
-      return;
+    if (txId > 0) {
+      this.lastAppliedTxId = Math.max(this.lastAppliedTxId, txId);
+      const entry = this.pendingTransactions.get(txId);
+      if (entry) {
+        entry.applied = true;
+        if (entry.snapshot) {
+          this.effectiveState = cloneState(entry.snapshot);
+          this.effectiveRevision = entry.revision;
+        }
+        // Clean up superseded older entries
+        for (const key of Array.from(this.pendingTransactions.keys())) {
+          if (key < txId) this.pendingTransactions.delete(key);
+        }
+      }
     }
 
-    this.fadeInMasterAfterReconfig(txId);
     if (this.callbacks.onConfigured) {
       this.callbacks.onConfigured(msg);
     }
   }
 
-  fadeInMasterAfterReconfig(txId = 0) {
-    if (txId > 0 && this.activeTxId > 0 && txId < this.activeTxId) return;
-    if (!this.awaitingReconfigFadeIn) return;
-    this.awaitingReconfigFadeIn = false;
-    if (this.fadeRestoreTimer !== null) {
-      window.clearTimeout(this.fadeRestoreTimer);
-      this.fadeRestoreTimer = null;
-    }
-    if (!this.ctx || !this.masterGainNode) return;
-    const now = this.ctx.currentTime;
-    this.masterGainNode.gain.cancelScheduledValues(now);
-    const current = Math.max(0.0001, this.masterGainNode.gain.value);
-    this.masterGainNode.gain.setValueAtTime(current, now);
-    this.masterGainNode.gain.linearRampToValueAtTime(this.masterNominalGain, now + 0.015);
-  }
+  handleWorkletAudioReady(msg) {
+    const txId = typeof msg.transactionId === 'number' ? msg.transactionId : 0;
 
-  _dispatchTransactionalMessage(buildMessageFn) {
-    if (!this.workletNode) {
-      this.restoreMasterGainSafe();
+    // Strictly ignore stale audioReady events from superseded transactions
+    if (txId > 0 && this.activeTxId > 0 && txId < this.activeTxId) {
       return;
     }
-    this.flushPendingParams();
-    const txId = ++this.reconfigTxCounter;
-    this.activeTxId = txId;
-    const payload = buildMessageFn(txId);
-    this.workletNode.port.postMessage(payload);
 
-    if (this.fadeRestoreTimer !== null) {
-      window.clearTimeout(this.fadeRestoreTimer);
-    }
-    // Guaranteed master gain restoration safety fallback (M1.8)
-    this.fadeRestoreTimer = window.setTimeout(() => {
-      this.fadeRestoreTimer = null;
-      if (this.activeTxId === txId) {
-        this.fadeInMasterAfterReconfig(txId);
+    if (txId > 0) {
+      this.lastAudioReadyTxId = Math.max(this.lastAudioReadyTxId, txId);
+      const entry = this.pendingTransactions.get(txId);
+      if (entry) {
+        entry.ready = true;
+        this.pendingTransactions.delete(txId);
       }
-    }, 250);
-  }
-
-  scheduleMasterFadeForReconfig(buildMessageFn) {
-    if (!this.workletNode) return;
-
-    // If audio context is not actively running, apply immediately with gain restored
-    if (!this.ctx || !this.masterGainNode || this.ctx.state !== 'running') {
-      this.clearReconfigTimers();
-      this.restoreMasterGainSafe();
-      this.flushPendingParams();
-      const txId = ++this.reconfigTxCounter;
-      this.activeTxId = txId;
-      this.workletNode.port.postMessage(buildMessageFn(txId));
-      return;
-    }
-
-    // Coalesce rapid STFT / preset reconfiguration requests (M1.8)
-    if (this.pendingReconfigTimer !== null) {
-      this.queuedReconfigBuilder = buildMessageFn;
-      return;
-    }
-    if (this.awaitingReconfigFadeIn) {
-      // Master is already faded down awaiting prior tx; supersede & dispatch latest immediately
-      this.queuedReconfigBuilder = null;
-      this._dispatchTransactionalMessage(buildMessageFn);
-      return;
-    }
-
-    const now = this.ctx.currentTime;
-    this.masterGainNode.gain.cancelScheduledValues(now);
-    const current = Math.max(0.0001, this.masterGainNode.gain.value);
-    this.masterGainNode.gain.setValueAtTime(current, now);
-    this.masterGainNode.gain.linearRampToValueAtTime(0.0001, now + 0.01);
-
-    this.awaitingReconfigFadeIn = true;
-    this.queuedReconfigBuilder = buildMessageFn;
-    this.pendingReconfigTimer = window.setTimeout(() => {
-      this.pendingReconfigTimer = null;
-      const latestBuilder = this.queuedReconfigBuilder;
-      this.queuedReconfigBuilder = null;
-      if (latestBuilder) {
-        this._dispatchTransactionalMessage(latestBuilder);
-      } else {
-        this.fadeInMasterAfterReconfig();
+      if (txId === this.activeTxId && this.txTimeoutTimer !== null) {
+        safeClearTimeout(this.txTimeoutTimer);
+        this.txTimeoutTimer = null;
       }
-    }, 11);
+      if (this.awaitingRecoveryAudioReadyTxId === txId) {
+        this.awaitingRecoveryAudioReadyTxId = 0;
+        this.restoreMasterGainSafe();
+      }
+    }
+
+    if (this.callbacks.onAudioReady) {
+      this.callbacks.onAudioReady(msg);
+    }
   }
 
-  // --- Coalesced Worklet Messaging (M1.9) ---
+  // --- Coalesced Worklet Messaging with Strict Causal Ordering (M1.1 Sec 4) ---
 
   _scheduleParamFlush() {
     if (this.paramFlushScheduled) return;
@@ -471,25 +863,20 @@ export class SpectralAudioEngine {
     const flush = () => {
       this.paramFlushScheduled = false;
       this.paramFlushHandle = null;
+      this.paramFlushUsesRaf = false;
       this.flushPendingParams();
     };
     if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+      this.paramFlushUsesRaf = true;
       this.paramFlushHandle = window.requestAnimationFrame(flush);
     } else {
-      this.paramFlushHandle = setTimeout(flush, 16);
+      this.paramFlushUsesRaf = false;
+      this.paramFlushHandle = safeSetTimeout(flush, 16);
     }
   }
 
   flushPendingParams() {
-    if (this.paramFlushScheduled && this.paramFlushHandle !== null) {
-      if (typeof window !== 'undefined' && typeof window.cancelAnimationFrame === 'function') {
-        window.cancelAnimationFrame(this.paramFlushHandle);
-      } else {
-        clearTimeout(this.paramFlushHandle);
-      }
-      this.paramFlushScheduled = false;
-      this.paramFlushHandle = null;
-    }
+    this._cancelParamFlushSchedule();
 
     const hasParams = this.pendingParamUpdates.size > 0;
     const hasDryWet = this.pendingDryWet !== null;
@@ -508,6 +895,29 @@ export class SpectralAudioEngine {
     this.workletNode.port.postMessage(msg);
   }
 
+  _postTransactionalFullState(immutableSnapshot, statePolicy = 'RESET', forceWarmup = false) {
+    if (!this.workletNode) return 0;
+    const txId = ++this.reconfigTxCounter;
+    this.activeTxId = txId;
+    const revision = this.stateRevision;
+    this.pendingTransactions.set(txId, {
+      revision,
+      snapshot: cloneState(immutableSnapshot),
+      applied: false,
+      ready: false,
+    });
+    this.workletNode.port.postMessage({
+      type: 'fullState',
+      transactionId: txId,
+      revision,
+      state: immutableSnapshot,
+      statePolicy,
+      forceWarmup: Boolean(forceWarmup),
+    });
+    this._armTransactionWatchdog(txId);
+    return txId;
+  }
+
   resetWorkletState(scope = 'all', moduleId = null, policy = 'RESET') {
     if (!this.workletNode) return;
     this.flushPendingParams();
@@ -520,39 +930,77 @@ export class SpectralAudioEngine {
   }
 
   configureStft(fftSize, overlap, windowType) {
+    // 1. Update canonical requestedState immediately (preserving all modules & chainOrder!)
+    this.requestedState.global.fftSize = fftSize;
+    this.requestedState.global.overlap = overlap;
+    this.requestedState.global.windowType = windowType;
+    this.stateRevision++;
     this.requestedConfig = { fftSize, overlap, windowType };
     this.currentStftSig = { fftSize, overlap, windowType };
+
     if (!this.workletNode) return;
-    this.scheduleMasterFadeForReconfig((txId) => ({
+
+    // 2. Flush any earlier parameter edits BEFORE dispatching configure so causal order is exact
+    this.flushPendingParams();
+
+    // 3. Dispatch immutable transactional configure directly to worklet sample-clock state machine
+    const txId = ++this.reconfigTxCounter;
+    this.activeTxId = txId;
+    const revision = this.stateRevision;
+    this.pendingTransactions.set(txId, {
+      revision,
+      snapshot: cloneState(this.requestedState),
+      applied: false,
+      ready: false,
+    });
+    this.workletNode.port.postMessage({
       type: 'configure',
       transactionId: txId,
+      revision,
       config: { fftSize, overlap, windowType },
       fftSize,
       overlap,
       windowType,
       resetState: true,
-    }));
+    });
+    this._armTransactionWatchdog(txId);
   }
 
   setDryWet(value) {
+    this.requestedState.global.dryWet = value;
+    this.stateRevision++;
     if (!this.workletNode) return;
     this.pendingDryWet = value;
     this._scheduleParamFlush();
   }
 
   setChainOrder(order) {
+    const clonedOrder = Array.isArray(order) ? order.slice() : order;
+    if (Array.isArray(clonedOrder)) {
+      this.requestedState.chainOrder = clonedOrder.slice();
+      this.stateRevision++;
+    }
     if (!this.workletNode) return;
+    // Flush earlier param edits first so chainOrder applies in exact causal order
     this.flushPendingParams();
     this.workletNode.port.postMessage({
       type: 'chainOrder',
-      order,
+      order: clonedOrder,
     });
   }
 
   setModuleParam(moduleId, key, value) {
-    if (!this.workletNode) return;
-    // Coalesce high-rate updates preserving final value per (moduleId, key) (M1.9)
     const clonedValue = Array.isArray(value) ? value.slice() : value;
+    // Always mutate canonical requestedState immediately so latest user intent is never lost
+    if (this.requestedState.modules && this.requestedState.modules[moduleId]) {
+      this.requestedState.modules[moduleId][key] = Array.isArray(clonedValue)
+        ? clonedValue.slice()
+        : clonedValue;
+    }
+    this.stateRevision++;
+
+    if (!this.workletNode) return;
+    // Coalesce high-rate updates preserving final value per (moduleId, key)
     this.pendingParamUpdates.set(`${moduleId}:${key}`, {
       moduleId,
       key,
@@ -562,21 +1010,15 @@ export class SpectralAudioEngine {
   }
 
   applyFullState(state, statePolicy = 'RESET') {
-    this.lastState = state;
-    if (!this.workletNode) return;
+    // 1. Canonicalize & snapshot immediately (immutable snapshot decouples from later UI mutations!)
+    const normalized = this._normalizeStateSnapshot(state);
+    this.requestedState = normalized;
+    this.lastState = this.requestedState;
+    this.stateRevision++;
 
-    const g = (state && state.global) || {};
-    const nextFft = g.fftSize || this.effectiveConfig.fftSize;
-    const nextOverlap = g.overlap || this.effectiveConfig.overlap;
-    const nextWindow = g.windowType || this.effectiveConfig.windowType;
-
-    const willReconfigure =
-      nextFft !== this.effectiveConfig.fftSize ||
-      nextOverlap !== this.effectiveConfig.overlap ||
-      nextWindow !== this.effectiveConfig.windowType ||
-      nextFft !== this.requestedConfig.fftSize ||
-      nextOverlap !== this.requestedConfig.overlap ||
-      nextWindow !== this.requestedConfig.windowType;
+    const nextFft = normalized.global.fftSize;
+    const nextOverlap = normalized.global.overlap;
+    const nextWindow = normalized.global.windowType;
 
     this.requestedConfig = {
       fftSize: nextFft,
@@ -585,27 +1027,14 @@ export class SpectralAudioEngine {
     };
     this.currentStftSig = { ...this.requestedConfig };
 
-    // Drop stale pending slider updates superseded by fullState
-    this.pendingParamUpdates.clear();
-    this.pendingDryWet = null;
+    // 2. Discard any pending slider updates that belonged to the PREVIOUS state BEFORE this preset recall!
+    this._clearPendingParamQueue();
 
-    if (willReconfigure) {
-      this.scheduleMasterFadeForReconfig((txId) => ({
-        type: 'fullState',
-        transactionId: txId,
-        state,
-        statePolicy,
-      }));
-    } else {
-      const txId = ++this.reconfigTxCounter;
-      this.activeTxId = txId;
-      this.workletNode.port.postMessage({
-        type: 'fullState',
-        transactionId: txId,
-        state,
-        statePolicy,
-      });
-    }
+    if (!this.workletNode) return;
+
+    // 3. Dispatch immutable snapshot immediately to worklet sample-clock state machine.
+    //    Any subsequent setModuleParam / configureStft / setChainOrder arrives AFTER this message.
+    this._postTransactionalFullState(cloneState(normalized), statePolicy, false);
   }
 
   setInputGain(gain) {
@@ -843,7 +1272,7 @@ export class SpectralAudioEngine {
     };
 
     schedulerTick();
-    this.genTimer = window.setInterval(schedulerTick, lookaheadMs);
+    this.genTimer = globalThis.setInterval(schedulerTick, lookaheadMs);
   }
 
   startPercussionLoop() {
@@ -959,12 +1388,12 @@ export class SpectralAudioEngine {
     };
 
     schedulerTick();
-    this.genTimer = window.setInterval(schedulerTick, lookaheadMs);
+    this.genTimer = globalThis.setInterval(schedulerTick, lookaheadMs);
   }
 
   stopInternalGenerator() {
     if (this.genTimer !== null) {
-      window.clearInterval(this.genTimer);
+      globalThis.clearInterval(this.genTimer);
       this.genTimer = null;
     }
     for (const node of this.genNodes) {
@@ -1002,7 +1431,7 @@ export class SpectralAudioEngine {
     let decodeCtx = this.ctx;
     let tempCtx = null;
     if (!decodeCtx) {
-      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      const AudioCtx = this._resolveAudioContextClass();
       tempCtx = new AudioCtx();
       decodeCtx = tempCtx;
     }
@@ -1298,7 +1727,7 @@ export class SpectralAudioEngine {
         document.body.appendChild(a);
         a.click();
         a.remove();
-        window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+        globalThis.setTimeout(() => URL.revokeObjectURL(url), 1000);
 
         if (this.callbacks.onRecordingSaved) {
           this.callbacks.onRecordingSaved(filename, blob.size);
@@ -1446,7 +1875,7 @@ export class SpectralAudioEngine {
     let decodeCtx = this.ctx;
     let tempCtx = null;
     if (!decodeCtx) {
-      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      const AudioCtx = this._resolveAudioContextClass();
       tempCtx = new AudioCtx();
       decodeCtx = tempCtx;
     }
@@ -1664,7 +2093,7 @@ export class SpectralAudioEngine {
 
   clearChordReleaseTimer() {
     if (this.chordReleaseTimer !== null) {
-      window.clearTimeout(this.chordReleaseTimer);
+      globalThis.clearTimeout(this.chordReleaseTimer);
       this.chordReleaseTimer = null;
     }
   }
@@ -1833,7 +2262,7 @@ export class SpectralAudioEngine {
 
     // If Hold is off (and sustain pedal up), gently release chord after 2.4s so quick auditions still ring richly
     if (!this.vocoderHold && !this.midiSustainDown) {
-      this.chordReleaseTimer = window.setTimeout(() => {
+      this.chordReleaseTimer = globalThis.setTimeout(() => {
         this.chordReleaseTimer = null;
         if (this.vocoderHold || this.midiSustainDown) return;
         let changed = false;
