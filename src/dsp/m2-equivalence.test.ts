@@ -16,8 +16,8 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { SpectralProcessor } from './dsp-core.js';
-import { FACTORY_PRESETS, createDefaultState, cloneState } from './presets.js';
-import { VALID_MODULE_IDS } from './registry/parameter-schema.js';
+import { FACTORY_PRESETS, LEGACY_M2_PRESET_IDS, createDefaultState, cloneState } from './presets.js';
+import { LEGACY_M2_MODULE_IDS, VALID_MODULE_IDS } from './registry/parameter-schema.js';
 import { generateReferenceSignal } from './fixtures.js';
 
 const SNAPSHOT_PATH = path.resolve(process.cwd(), 'regression/pre-m2-dsp-core.snapshot.js');
@@ -153,8 +153,10 @@ test('M2 Equivalence: All 12 factory presets, all-11-active chain, and irregular
   const sig = generateReferenceSignal('syntheticPerc', sr, 0.5);
   const sc = generateReferenceSignal('sidechainCarrier', sr, 0.5);
 
-  // 1. All 12 factory presets
-  for (const preset of FACTORY_PRESETS) {
+  // 1. All 12 legacy M2 factory presets (new M3 modules remain bypassed and must not alter legacy output)
+  const legacyPresets = FACTORY_PRESETS.filter((p) => LEGACY_M2_PRESET_IDS.includes(p.id));
+  assert.equal(legacyPresets.length, 12);
+  for (const preset of legacyPresets) {
     const st = cloneState(preset.state);
     const ref = runStereoBlockwise(PreM2SpectralProcessor, sr, st, sig.left, sig.right, sc.left, sc.right);
     const mod = runStereoBlockwise(SpectralProcessor, sr, st, sig.left, sig.right, sc.left, sc.right);
@@ -162,11 +164,11 @@ test('M2 Equivalence: All 12 factory presets, all-11-active chain, and irregular
     assert.ok(diff <= 1e-6, `Preset "${preset.id}" drifted: maxAbsDiff=${diff}`);
   }
 
-  // 2. All 11 modules active simultaneously + irregular quantum sizes
+  // 2. All 11 legacy modules active simultaneously (with M3 modules bypassed) + irregular quantum sizes
   const allActive = createDefaultState();
   allActive.global = { fftSize: 2048, overlap: 4, windowType: 'hann', dryWet: 0.9 };
   for (const id of VALID_MODULE_IDS) {
-    allActive.modules[id].bypass = false;
+    allActive.modules[id].bypass = !LEGACY_M2_MODULE_IDS.includes(id);
   }
   allActive.modules.pitch.pitchSemitones = 3;
   allActive.modules.warp.amount = 0.25;

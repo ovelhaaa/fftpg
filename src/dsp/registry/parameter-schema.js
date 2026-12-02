@@ -12,8 +12,11 @@
  */
 
 import { NUM_BANDS, clamp } from '../core/math.js';
+import { MATH_PARAM_SPECS } from '../modules/math.js';
+import { MORPH_PARAM_SPECS } from '../modules/morph.js';
+import { CONTRAST_PARAM_SPECS } from '../modules/contrast.js';
 
-export const VALID_MODULE_IDS = Object.freeze([
+export const LEGACY_M2_MODULE_IDS = Object.freeze([
   'filter',
   'quantizer',
   'blur',
@@ -27,6 +30,13 @@ export const VALID_MODULE_IDS = Object.freeze([
   'vocoder',
 ]);
 
+export const VALID_MODULE_IDS = Object.freeze([
+  ...LEGACY_M2_MODULE_IDS,
+  'math',
+  'morph',
+  'contrast',
+]);
+
 export const STATEFUL_MODULE_IDS = Object.freeze([
   'blur',
   'delay',
@@ -35,6 +45,9 @@ export const STATEFUL_MODULE_IDS = Object.freeze([
   'pan',
   'warp',
   'vocoder',
+  'math',
+  'morph',
+  'contrast',
 ]);
 
 export const QUANTIZER_SCALES = Object.freeze({
@@ -738,6 +751,9 @@ export const MODULE_PARAM_SPECS = Object.freeze({
       isTopological: false,
     }),
   }),
+  math: MATH_PARAM_SPECS,
+  morph: MORPH_PARAM_SPECS,
+  contrast: CONTRAST_PARAM_SPECS,
 });
 
 export const PARAM_SPECS = Object.freeze({

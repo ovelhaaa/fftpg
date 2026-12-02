@@ -20,6 +20,9 @@ import { phaseModule } from '../modules/phase.js';
 import { panModule } from '../modules/pan.js';
 import { warpModule } from '../modules/warp.js';
 import { vocoderModule } from '../modules/vocoder.js';
+import { mathModule } from '../modules/math.js';
+import { morphModule } from '../modules/morph.js';
+import { contrastModule } from '../modules/contrast.js';
 import { VALID_MODULE_IDS } from './parameter-schema.js';
 
 const ORDERED_MODULES = Object.freeze([
@@ -34,6 +37,9 @@ const ORDERED_MODULES = Object.freeze([
   panModule,
   warpModule,
   vocoderModule,
+  mathModule,
+  morphModule,
+  contrastModule,
 ]);
 
 const MODULE_MAP = new Map();
@@ -100,6 +106,7 @@ export const MODULE_REGISTRY = Object.freeze({
   inspectChainDependencies(chainOrder, modulesParams) {
     const order = Array.isArray(chainOrder) ? chainOrder : VALID_MODULE_IDS;
     const activeModules = [];
+    const sidechainConsumers = [];
     let usesSidechain = false;
     let usesPhaseVocoder = false;
     let usesStochastic = false;
@@ -113,7 +120,10 @@ export const MODULE_REGISTRY = Object.freeze({
       const active = p ? !p.bypass : !mod.descriptor.parameters.bypass.default;
       if (!active) continue;
       activeModules.push(id);
-      if (mod.descriptor.usesSidechain) usesSidechain = true;
+      if (mod.descriptor.usesSidechain) {
+        usesSidechain = true;
+        sidechainConsumers.push(id);
+      }
       if (id === 'pitch' || id === 'warp') usesPhaseVocoder = true;
       if (mod.descriptor.stochastic) usesStochastic = true;
       if (mod.descriptor.stateful) statefulCount++;
@@ -123,6 +133,8 @@ export const MODULE_REGISTRY = Object.freeze({
       activeModules,
       activeCount: activeModules.length,
       usesSidechain,
+      sidechainConsumers,
+      sidechainFftCount: usesSidechain ? 1 : 0,
       usesPhaseVocoder,
       usesStochastic,
       statefulCount,

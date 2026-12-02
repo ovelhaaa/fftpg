@@ -6,6 +6,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { MODULE_REGISTRY, getAllRegisteredModules } from './registry/module-registry.js';
 import {
+  LEGACY_M2_MODULE_IDS,
   VALID_MODULE_IDS,
   MODULE_PARAM_SPECS,
   createDefaultModuleParams,
@@ -29,9 +30,13 @@ function createTestContext(fftSize = 1024, overlap = 4, sampleRate = 48000) {
   return { config, frame, ctx };
 }
 
-test('M2: MODULE_REGISTRY contains strictly the 11 canonical modules and aligns with PARAM_SPECS and presets', () => {
+test('M2/M3: MODULE_REGISTRY contains all 11 legacy + 3 M3 modules (14 total) and aligns with PARAM_SPECS and presets', () => {
   const mods = getAllRegisteredModules();
-  assert.equal(mods.length, 11);
+  assert.equal(mods.length, 14);
+  assert.equal(LEGACY_M2_MODULE_IDS.length, 11);
+  for (const legacyId of LEGACY_M2_MODULE_IDS) {
+    assert.equal(MODULE_REGISTRY.has(legacyId), true, `Legacy M2 module missing: ${legacyId}`);
+  }
   assert.deepEqual(MODULE_REGISTRY.listIds(), VALID_MODULE_IDS);
   assert.deepEqual(MODULE_IDS, VALID_MODULE_IDS);
 
