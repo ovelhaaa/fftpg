@@ -12,6 +12,7 @@ export function createDiagnostics() {
     outputClippingEvents: 0,
     invalidParamEvents: 0,
     stateResets: 0,
+    sidechainFftExecutions: 0,
   };
 }
 
@@ -23,6 +24,7 @@ export function resetDiagnosticsCounters(diag) {
   diag.outputClippingEvents = 0;
   diag.invalidParamEvents = 0;
   diag.stateResets = 0;
+  diag.sidechainFftExecutions = 0;
 }
 
 export function snapshotDiagnostics(diag, runtimeMeta = {}) {
@@ -34,8 +36,11 @@ export function snapshotDiagnostics(diag, runtimeMeta = {}) {
     outputClippingEvents: diag.outputClippingEvents,
     invalidParamEvents: diag.invalidParamEvents,
     stateResets: diag.stateResets,
+    sidechainFftExecutions: diag.sidechainFftExecutions,
     frameIndex: runtimeMeta.frameIndex || 0,
     scFrameIndex: runtimeMeta.scFrameIndex !== undefined ? runtimeMeta.scFrameIndex : -1,
     scConnected: Boolean(runtimeMeta.scConnected),
+    scRequired: Boolean(runtimeMeta.scRequired),
+    scValid: Boolean(runtimeMeta.scValid),
   };
 }

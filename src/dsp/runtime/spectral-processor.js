@@ -88,12 +88,14 @@ export class SpectralProcessor {
         : true;
     this._inStftLoop = false;
 
-    // Shared synchronized stereo STFT sample/frame clock (M1.2 / M1.3)
+    // Shared synchronized stereo STFT sample/frame clock (M1.2 / M1.3 / M3)
     this.writePos = 0;
     this.hopCounter = 0;
     this.frameIndex = 0;
     this.scFrameIndex = -1;
     this.scConnected = false;
+    this.sidechainRequired = false;
+    this.visScValid = false;
 
     // Legacy shared PRNG stream (kept for compatibility; each stochastic module owns its own stream)
     this.rngState = DEFAULT_RNG_SEEDS.shared;
@@ -276,6 +278,8 @@ export class SpectralProcessor {
       frameIndex: this.frameIndex,
       scFrameIndex: this.scFrameIndex,
       scConnected: this.scConnected,
+      scRequired: this.sidechainRequired,
+      scValid: Boolean(this.frame && this.frame.sidechain && this.frame.sidechain.valid),
     });
   }
 
@@ -296,6 +300,26 @@ export class SpectralProcessor {
     if (this.moduleStates.vocoder) this.moduleStates.vocoder.persistent.rngState = DEFAULT_RNG_SEEDS.vocoder;
   }
 
+  _updateExecutionDependencies() {
+    let needSc = false;
+    const plan = this.executionPlan;
+    for (let i = 0; i < plan.length; i++) {
+      const step = plan[i];
+      if (step.params.bypass) continue;
+      const modDef = step.modDef;
+      if (typeof modDef.requiresSidechain === 'function') {
+        if (modDef.requiresSidechain(step.params)) {
+          needSc = true;
+          break;
+        }
+      } else if (modDef.descriptor && modDef.descriptor.usesSidechain) {
+        needSc = true;
+        break;
+      }
+    }
+    this.sidechainRequired = needSc;
+  }
+
   _rebuildExecutionPlan() {
     const plan = [];
     for (let i = 0; i < this.chainOrder.length; i++) {
@@ -308,6 +332,7 @@ export class SpectralProcessor {
       }
     }
     this.executionPlan = plan;
+    this._updateExecutionDependencies();
   }
 
   _buildChannelProxies() {
@@ -467,12 +492,16 @@ export class SpectralProcessor {
     this._rebuildExecutionPlan();
     this._buildChannelProxies();
 
-    // 5. Visualization buffers (latest frame Pre-FX and Post-FX in linear magnitude)
+    // 5. Visualization buffers (latest frame Pre-FX, Post-FX, and Sidechain B in linear magnitude)
     this.visPre = new Float32Array(this.numBins);
     this.visPost = new Float32Array(this.numBins);
+    this.visSc = new Float32Array(this.numBins);
     this.visPreAccum = new Float32Array(this.numBins);
     this.visPostAccum = new Float32Array(this.numBins);
+    this.visScAccum = new Float32Array(this.numBins);
     this.visAccumCount = 0;
+    this.visScAccumCount = 0;
+    this.visScValid = false;
     this.visSampleCounter = 0;
     this.visPending = false;
     this.peakIn = 0;
@@ -497,6 +526,14 @@ export class SpectralProcessor {
     if (this.moduleStates.pan) panMod.snapSmoothers(this.moduleStates.pan);
     if (this.moduleStates.warp) warpMod.stepSmoother(this.moduleStates.warp, this.params.warp, 0, true);
     if (this.moduleStates.vocoder) vocMod.stepSmoother(this.moduleStates.vocoder, this.params.vocoder, 0, true);
+
+    const plan = this.executionPlan;
+    for (let i = 0; i < plan.length; i++) {
+      const step = plan[i];
+      if (typeof step.modDef.stepFrameSmoother === 'function') {
+        step.modDef.stepFrameSmoother(step.state, step.params, 0, true);
+      }
+    }
   }
 
   stepFrameSmoothers() {
@@ -508,6 +545,14 @@ export class SpectralProcessor {
     MODULE_REGISTRY.get('pitch').stepSmoothers(this.moduleStates.pitch, this.params.pitch, a, snap);
     MODULE_REGISTRY.get('warp').stepSmoother(this.moduleStates.warp, this.params.warp, a, snap);
     MODULE_REGISTRY.get('vocoder').stepSmoother(this.moduleStates.vocoder, this.params.vocoder, a, snap);
+
+    const plan = this.executionPlan;
+    for (let i = 0; i < plan.length; i++) {
+      const step = plan[i];
+      if (typeof step.modDef.stepFrameSmoother === 'function') {
+        step.modDef.stepFrameSmoother(step.state, step.params, a, snap);
+      }
+    }
   }
 
   // --- Explicit DSP State Lifecycle (M1.4 / M1.1 Sec 5 / M2) ---
@@ -561,9 +606,13 @@ export class SpectralProcessor {
     }
     if (this.visPreAccum) this.visPreAccum.fill(0);
     if (this.visPostAccum) this.visPostAccum.fill(0);
+    if (this.visScAccum) this.visScAccum.fill(0);
     if (this.visPre) this.visPre.fill(0);
     if (this.visPost) this.visPost.fill(0);
+    if (this.visSc) this.visSc.fill(0);
     this.visAccumCount = 0;
+    this.visScAccumCount = 0;
+    this.visScValid = false;
     this.visSampleCounter = 0;
     this.visPending = false;
     this.peakIn = 0;
@@ -695,13 +744,24 @@ export class SpectralProcessor {
       const prevVal = mod[key];
       mod[key] = value;
 
-      // Explicit lifecycle transitions on bypass changes (M1.1 Sec 5 & Sec 11)
+      // Explicit lifecycle transitions on bypass changes (M1.1 Sec 5 & Sec 11 / M3)
       if (key === 'bypass' && prevVal !== value) {
         if (moduleId === 'delay' && value === true) {
           this.resetModuleState('delay', STATE_POLICIES.RESET);
         } else if (moduleId === 'vocoder' && value === true) {
           MODULE_REGISTRY.get('vocoder').clearEnvelopes(this.moduleStates.vocoder);
         }
+        const modDef = MODULE_REGISTRY.get(moduleId);
+        if (modDef && typeof modDef.onParamChange === 'function' && this.moduleStates[moduleId]) {
+          modDef.onParamChange(this.moduleStates[moduleId], mod, key, prevVal, value, this.frame ? this.frame.shared : null);
+        }
+        this._updateExecutionDependencies();
+      } else if (prevVal !== value) {
+        const modDef = MODULE_REGISTRY.get(moduleId);
+        if (modDef && typeof modDef.onParamChange === 'function' && this.moduleStates[moduleId]) {
+          modDef.onParamChange(this.moduleStates[moduleId], mod, key, prevVal, value, this.frame ? this.frame.shared : null);
+        }
+        if (spec.isTopological) this._updateExecutionDependencies();
       }
       return true;
     }
@@ -724,6 +784,14 @@ export class SpectralProcessor {
         if (prevVal !== value && (key === 'bands' || key === 'routing' || key === 'mode')) {
           MODULE_REGISTRY.get('vocoder').clearEnvelopes(this.moduleStates.vocoder);
         }
+      } else {
+        const modDef = MODULE_REGISTRY.get(moduleId);
+        if (modDef && typeof modDef.onParamChange === 'function' && this.moduleStates[moduleId]) {
+          modDef.onParamChange(this.moduleStates[moduleId], mod, key, prevVal, value, this.frame ? this.frame.shared : null);
+        }
+      }
+      if (spec.isTopological && prevVal !== value) {
+        this._updateExecutionDependencies();
       }
       return true;
     }
@@ -738,6 +806,7 @@ export class SpectralProcessor {
       if (clamped !== validated) {
         this.diagnostics.invalidParamEvents++;
       }
+      const prevVal = mod[key];
       mod[key] = clamped;
 
       if (moduleId === 'blur' && (key === 'attack' || key === 'release')) {
@@ -753,6 +822,11 @@ export class SpectralProcessor {
         this.updatePanAngles();
       } else if (moduleId === 'vocoder' && key === 'release') {
         this.updateVocoderCoeffs();
+      } else {
+        const modDef = MODULE_REGISTRY.get(moduleId);
+        if (modDef && typeof modDef.onParamChange === 'function' && this.moduleStates[moduleId]) {
+          modDef.onParamChange(this.moduleStates[moduleId], mod, key, prevVal, clamped, this.frame ? this.frame.shared : null);
+        }
       }
 
       if (this.frameIndex === 0) {
@@ -1050,16 +1124,30 @@ export class SpectralProcessor {
     analyzeRingToPolar(stft, stft.rings[0].inputRing, frameStart, magL, phaseL);
     analyzeRingToPolar(stft, stft.rings[1].inputRing, frameStart, magR, phaseR);
 
-    // 1b. On-demand mono Sidechain B forward FFT synchronized to exact same frameIndex (M1.3)
-    if (!this.params.vocoder.bypass) {
+    // 1b. On-demand generalized mono Sidechain B forward FFT synchronized to exact same frameIndex (M1.3 / M3)
+    const needSc = this.sidechainRequired;
+    frame.sidechain.required = needSc;
+    frame.sidechain.connected = this.scConnected;
+    if (needSc) {
       analyzeSidechainToPolar(stft, frameStart, frame.sidechain.mag, frame.sidechain.phase);
+      this.diagnostics.sidechainFftExecutions++;
       this.scFrameIndex = this.frameIndex;
       frame.sidechain.frameIndex = this.frameIndex;
       frame.sidechain.valid = true;
-      frame.sidechain.connected = this.scConnected;
+
+      let scPeak = 0;
+      const scM = frame.sidechain.mag;
+      const scAccum = this.visScAccum;
+      for (let k = 0; k < numBins; k++) {
+        const m = scM[k];
+        if (m > scPeak) scPeak = m;
+        scAccum[k] += m;
+      }
+      this.visScAccumCount++;
+      frame.sidechain.silent = scPeak <= 1e-9;
     } else {
       frame.sidechain.valid = false;
-      frame.sidechain.connected = this.scConnected;
+      frame.sidechain.silent = true;
     }
 
     // 2. Capture Pre-FX spectrum for visualizer (stereo mean)
@@ -1297,8 +1385,10 @@ export class SpectralProcessor {
     if (this.visSampleCounter >= this.visIntervalSamples) {
       this.visSampleCounter = 0;
       const count = this.visAccumCount;
+      const scCountVis = this.visScAccumCount;
       const numBins = this.numBins;
-      const scale = count > 0 ? 1 / (count * this.fftSize * this.coherentGain * 0.5) : 0;
+      const baseScale = 1 / (this.fftSize * this.coherentGain * 0.5);
+      const scale = count > 0 ? baseScale / count : 0;
 
       if (count > 0) {
         for (let k = 0; k < numBins; k++) {
@@ -1308,6 +1398,17 @@ export class SpectralProcessor {
           this.visPostAccum[k] = 0;
         }
         this.visAccumCount = 0;
+      }
+      if (scCountVis > 0) {
+        const scScale = baseScale / scCountVis;
+        for (let k = 0; k < numBins; k++) {
+          this.visSc[k] = this.visScAccum[k] * scScale;
+          this.visScAccum[k] = 0;
+        }
+        this.visScAccumCount = 0;
+        this.visScValid = true;
+      } else {
+        this.visScValid = false;
       }
       this.visPending = true;
       return true;
@@ -1327,6 +1428,10 @@ export class SpectralProcessor {
     return {
       pre: this.visPre,
       post: this.visPost,
+      sc: this.visScValid ? this.visSc : null,
+      scValid: this.visScValid,
+      scConnected: this.scConnected,
+      scRequired: this.sidechainRequired,
       fftSize: this.fftSize,
       sampleRate: this.sampleRate,
       peakIn,

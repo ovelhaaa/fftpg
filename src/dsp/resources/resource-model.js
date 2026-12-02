@@ -74,7 +74,7 @@ export function analyzeStftResources(config) {
 
   const omegaTableBytes = numBins * F32; // shared.omega
   const bandMapBytes = numBins * (I32 + I32 + F32); // binBandLow, binBandHigh, binBandFrac
-  const visBytes = 4 * numBins * F32; // visPre, visPost, visPreAccum, visPostAccum
+  const visBytes = 6 * numBins * F32; // visPre, visPost, visSc, visPreAccum, visPostAccum, visScAccum
 
   const stftMainBytes = stereoRingsBytes + windowsBytes + fftTablesBytes + mainFftScratchBytes;
   const stftSidechainBytes = scRingBytes + scFftScratchBytes;
@@ -97,7 +97,7 @@ export function analyzeStftResources(config) {
     { name: 'stft.scInputRing (sidechain B)', category: 'persistent', scope: 'sidechain', bytes: scRingBytes },
     { name: 'stft.scFftScratch (scFftRe/Im)', category: 'scratch', scope: 'sidechain', bytes: scFftScratchBytes },
     { name: 'frame.sidechainPolar (scMag/scPhase)', category: 'scratch', scope: 'sidechain', bytes: scFrameBytes },
-    { name: 'runtime.visualizer (visPre/Post/Accum)', category: 'runtime-only', scope: 'visualizer', bytes: visBytes },
+    { name: 'runtime.visualizer (visPre/Post/Sc/Accum)', category: 'runtime-only', scope: 'visualizer', bytes: visBytes },
   ];
 
   return {
