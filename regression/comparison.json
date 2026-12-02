@@ -1,18 +1,74 @@
 {
-  "generatedAt": "2026-12-02T17:37:56.246Z",
+  "schemaVersion": "m1.1-comparison-v2",
+  "generatedAt": "2026-12-02T19:03:50.566Z",
+  "comparisonPrecision": "pcm16-fallback",
   "baselineSha256": "0456502518ce9380",
-  "currentSha256": "1e24cc42774db42e",
+  "currentSha256": "b8744b7476dd8628",
   "baselineGeneratedAt": "2026-12-02T17:22:17.913Z",
-  "currentGeneratedAt": "2026-12-02T17:37:56.031Z",
+  "currentGeneratedAt": "2026-12-02T19:00:41.254Z",
+  "baselineProvenance": {
+    "dspCommit": null,
+    "dspCoreSha256": "0456502518ce9380",
+    "harnessSha256": null,
+    "fixtureVersion": "fftpg-fixtures-v1",
+    "prngSeed": 1597463007,
+    "sampleRate": 48000,
+    "durationSec": 2,
+    "blockSize": 128,
+    "nodeVersion": null,
+    "isDirtyWorkingTree": null
+  },
+  "currentProvenance": {
+    "dspCommit": null,
+    "dspCoreSha256": "b8744b7476dd8628",
+    "harnessSha256": "5491fb600af16bd8",
+    "fixtureVersion": "fftpg-fixtures-v1",
+    "prngSeed": 1597463007,
+    "sampleRate": 48000,
+    "durationSec": 2,
+    "blockSize": 128,
+    "nodeVersion": "v22.23.5",
+    "isDirtyWorkingTree": null
+  },
   "sampleRate": 48000,
   "durationSec": 2,
   "prngSeed": 1597463007,
   "totalCases": 24,
+  "compatibilityErrors": [
+    "neutral-passthrough: Arquivo WAV ausente: regression-audio/baseline/neutral-passthrough.wav",
+    "preset-shimmering-drone: Arquivo WAV ausente: regression-audio/baseline/preset-shimmering-drone.wav",
+    "preset-dispersive-laser-delay: Arquivo WAV ausente: regression-audio/baseline/preset-dispersive-laser-delay.wav",
+    "preset-additive-ghost: Arquivo WAV ausente: regression-audio/baseline/preset-additive-ghost.wav",
+    "preset-broken-codec-lofi: Arquivo WAV ausente: regression-audio/baseline/preset-broken-codec-lofi.wav",
+    "preset-harmonic-noise-choir: Arquivo WAV ausente: regression-audio/baseline/preset-harmonic-noise-choir.wav",
+    "preset-stereo-bin-prism: Arquivo WAV ausente: regression-audio/baseline/preset-stereo-bin-prism.wav",
+    "preset-glitch-frame-crusher: Arquivo WAV ausente: regression-audio/baseline/preset-glitch-frame-crusher.wav",
+    "preset-tubular-bell-stretch: Arquivo WAV ausente: regression-audio/baseline/preset-tubular-bell-stretch.wav",
+    "preset-liquid-mirror-arp: Arquivo WAV ausente: regression-audio/baseline/preset-liquid-mirror-arp.wav",
+    "preset-daft-colono-classic: Arquivo WAV ausente: regression-audio/baseline/preset-daft-colono-classic.wav",
+    "preset-robot-giant-formants: Arquivo WAV ausente: regression-audio/baseline/preset-robot-giant-formants.wav",
+    "preset-phase-swap-hybrid: Arquivo WAV ausente: regression-audio/baseline/preset-phase-swap-hybrid.wav",
+    "mod-filter: Arquivo WAV ausente: regression-audio/baseline/mod-filter.wav",
+    "mod-quantizer: Arquivo WAV ausente: regression-audio/baseline/mod-quantizer.wav",
+    "mod-blur: Arquivo WAV ausente: regression-audio/baseline/mod-blur.wav",
+    "mod-delay: Arquivo WAV ausente: regression-audio/baseline/mod-delay.wav",
+    "mod-pitch: Arquivo WAV ausente: regression-audio/baseline/mod-pitch.wav",
+    "mod-tracer: Arquivo WAV ausente: regression-audio/baseline/mod-tracer.wav",
+    "mod-decimator: Arquivo WAV ausente: regression-audio/baseline/mod-decimator.wav",
+    "mod-phase: Arquivo WAV ausente: regression-audio/baseline/mod-phase.wav",
+    "mod-pan: Arquivo WAV ausente: regression-audio/baseline/mod-pan.wav",
+    "mod-warp: Arquivo WAV ausente: regression-audio/baseline/mod-warp.wav",
+    "mod-vocoder-stereo: Arquivo WAV ausente: regression-audio/baseline/mod-vocoder-stereo.wav"
+  ],
+  "ok": false,
   "cases": [
     {
       "id": "neutral-passthrough",
       "name": "Neutral Pass-Through (Bypass Total)",
       "category": "neutral",
+      "priority": false,
+      "status": "missing",
+      "errorMessage": "Arquivo WAV ausente: regression-audio/baseline/neutral-passthrough.wav",
       "signalId": "harmonicChords",
       "signalDescription": "Acordes harmônicos estéreo (Cm9 → Abmaj7)",
       "sidechainId": null,
@@ -56,17 +112,22 @@
       "delta": {
         "rmsDeltaDb": 0,
         "peakDeltaDb": 0,
-        "maxAbsDiff": 0,
-        "diffRms": 0,
-        "diffRmsDb": -120
+        "maxAbsDiff": null,
+        "diffRms": null,
+        "diffRmsDb": null
       },
-      "classification": "Inalterado / Ruído Numérico",
+      "float32Diff": null,
+      "comparisonPrecision": "unavailable",
+      "classification": "Erro: WAV Ausente",
       "expectedChangeNote": "Inalterado (reconstrução neutra / Dry-Wet 50%)"
     },
     {
       "id": "preset-shimmering-drone",
       "name": "Preset: Shimmering Drone",
       "category": "preset",
+      "priority": true,
+      "status": "missing",
+      "errorMessage": "Arquivo WAV ausente: regression-audio/baseline/preset-shimmering-drone.wav",
       "signalId": "harmonicChords",
       "signalDescription": "Acordes harmônicos estéreo (Cm9 → Abmaj7)",
       "sidechainId": null,
@@ -95,32 +156,37 @@
         "nanOrInfCount": 0
       },
       "currentMetrics": {
-        "peak": 0.268234,
-        "peakL": 0.195509,
-        "peakR": 0.268234,
-        "rms": 0.045716,
-        "rmsL": 0.043139,
-        "rmsR": 0.048156,
-        "rmsDb": -26.8,
-        "crestFactorDb": 15.37,
-        "spectralEnergy": 0.000224,
-        "stereoDiffRms": 0.058436,
+        "peak": 0.275152,
+        "peakL": 0.194446,
+        "peakR": 0.275152,
+        "rms": 0.045623,
+        "rmsL": 0.042844,
+        "rmsR": 0.048243,
+        "rmsDb": -26.82,
+        "crestFactorDb": 15.61,
+        "spectralEnergy": 0.000223,
+        "stereoDiffRms": 0.058522,
         "nanOrInfCount": 0
       },
       "delta": {
-        "rmsDeltaDb": -0.02,
-        "peakDeltaDb": 0.24,
-        "maxAbsDiff": 0.422681,
-        "diffRms": 0.068987,
-        "diffRmsDb": -23.22
+        "rmsDeltaDb": -0.04,
+        "peakDeltaDb": 0.46,
+        "maxAbsDiff": null,
+        "diffRms": null,
+        "diffRmsDb": null
       },
-      "classification": "Mudança Esperada por Correção de Bug / Continuidade de Fase e Estéreo",
+      "float32Diff": null,
+      "comparisonPrecision": "unavailable",
+      "classification": "Erro: WAV Ausente",
       "expectedChangeNote": "Estéreo sincronizado + suavização/continuidade em Pitch/Delay"
     },
     {
       "id": "preset-dispersive-laser-delay",
       "name": "Preset: Dispersive Laser Delay",
       "category": "preset",
+      "priority": false,
+      "status": "missing",
+      "errorMessage": "Arquivo WAV ausente: regression-audio/baseline/preset-dispersive-laser-delay.wav",
       "signalId": "syntheticPerc",
       "signalDescription": "Percussão sintética com transientes (bumbo/caixa/chimbal)",
       "sidechainId": null,
@@ -164,17 +230,22 @@
       "delta": {
         "rmsDeltaDb": -0.29,
         "peakDeltaDb": 2.55,
-        "maxAbsDiff": 0.122318,
-        "diffRms": 0.018219,
-        "diffRmsDb": -34.79
+        "maxAbsDiff": null,
+        "diffRms": null,
+        "diffRmsDb": null
       },
-      "classification": "Mudança Esperada por Correção de Bug (Limiter C1 / Estéreo Sincronizado)",
+      "float32Diff": null,
+      "comparisonPrecision": "unavailable",
+      "classification": "Erro: WAV Ausente",
       "expectedChangeNote": "Limiter radial C1 no Spectral Delay + estéreo sincronizado"
     },
     {
       "id": "preset-additive-ghost",
       "name": "Preset: Additive Ghost",
       "category": "preset",
+      "priority": false,
+      "status": "missing",
+      "errorMessage": "Arquivo WAV ausente: regression-audio/baseline/preset-additive-ghost.wav",
       "signalId": "harmonicChords",
       "signalDescription": "Acordes harmônicos estéreo (Cm9 → Abmaj7)",
       "sidechainId": null,
@@ -218,17 +289,22 @@
       "delta": {
         "rmsDeltaDb": 0,
         "peakDeltaDb": 0,
-        "maxAbsDiff": 0,
-        "diffRms": 0,
-        "diffRmsDb": -120
+        "maxAbsDiff": null,
+        "diffRms": null,
+        "diffRmsDb": null
       },
-      "classification": "Inalterado / Ruído Numérico",
+      "float32Diff": null,
+      "comparisonPrecision": "unavailable",
+      "classification": "Erro: WAV Ausente",
       "expectedChangeNote": "Estéreo sincronizado (L/R em lockstep)"
     },
     {
       "id": "preset-broken-codec-lofi",
       "name": "Preset: Broken Codec Lo-Fi",
       "category": "preset",
+      "priority": true,
+      "status": "missing",
+      "errorMessage": "Arquivo WAV ausente: regression-audio/baseline/preset-broken-codec-lofi.wav",
       "signalId": "syntheticPerc",
       "signalDescription": "Percussão sintética com transientes (bumbo/caixa/chimbal)",
       "sidechainId": null,
@@ -257,32 +333,37 @@
         "nanOrInfCount": 0
       },
       "currentMetrics": {
-        "peak": 0.813613,
-        "peakL": 0.813613,
-        "peakR": 0.813613,
-        "rms": 0.102305,
-        "rmsL": 0.102305,
-        "rmsR": 0.102305,
-        "rmsDb": -19.8,
-        "crestFactorDb": 18.01,
-        "spectralEnergy": 0.002014,
+        "peak": 0.828223,
+        "peakL": 0.828223,
+        "peakR": 0.828223,
+        "rms": 0.099849,
+        "rmsL": 0.099849,
+        "rmsR": 0.099849,
+        "rmsDb": -20.01,
+        "crestFactorDb": 18.38,
+        "spectralEnergy": 0.001922,
         "stereoDiffRms": 0,
         "nanOrInfCount": 0
       },
       "delta": {
-        "rmsDeltaDb": 0.08,
-        "peakDeltaDb": -0.94,
-        "maxAbsDiff": 1.238594,
-        "diffRms": 0.156095,
-        "diffRmsDb": -16.13
+        "rmsDeltaDb": -0.13,
+        "peakDeltaDb": -0.78,
+        "maxAbsDiff": null,
+        "diffRms": null,
+        "diffRmsDb": null
       },
-      "classification": "Mudança de Suavização / Sincronização Estéreo",
-      "expectedChangeNote": "Estéreo sincronizado + fase/pitch determinísticos"
+      "float32Diff": null,
+      "comparisonPrecision": "unavailable",
+      "classification": "Erro: WAV Ausente",
+      "expectedChangeNote": "Estéreo sincronizado + PRNG independente por módulo e fase determinística"
     },
     {
       "id": "preset-harmonic-noise-choir",
       "name": "Preset: Harmonic Noise Choir",
       "category": "preset",
+      "priority": false,
+      "status": "missing",
+      "errorMessage": "Arquivo WAV ausente: regression-audio/baseline/preset-harmonic-noise-choir.wav",
       "signalId": "pinkNoise",
       "signalDescription": "Ruído rosa determinístico (Paul Kellet)",
       "sidechainId": null,
@@ -326,17 +407,22 @@
       "delta": {
         "rmsDeltaDb": 0,
         "peakDeltaDb": -0.02,
-        "maxAbsDiff": 0.000793,
-        "diffRms": 0.000151,
-        "diffRmsDb": -76.42
+        "maxAbsDiff": null,
+        "diffRms": null,
+        "diffRmsDb": null
       },
-      "classification": "Inalterado / Ruído Numérico",
+      "float32Diff": null,
+      "comparisonPrecision": "unavailable",
+      "classification": "Erro: WAV Ausente",
       "expectedChangeNote": "Pan Drift compartilhado entre L/R + suavização por constante de tempo"
     },
     {
       "id": "preset-stereo-bin-prism",
       "name": "Preset: Stereo Bin Prism",
       "category": "preset",
+      "priority": false,
+      "status": "missing",
+      "errorMessage": "Arquivo WAV ausente: regression-audio/baseline/preset-stereo-bin-prism.wav",
       "signalId": "harmonicChords",
       "signalDescription": "Acordes harmônicos estéreo (Cm9 → Abmaj7)",
       "sidechainId": null,
@@ -380,17 +466,22 @@
       "delta": {
         "rmsDeltaDb": -0.01,
         "peakDeltaDb": 0,
-        "maxAbsDiff": 0.008606,
-        "diffRms": 0.000448,
-        "diffRmsDb": -66.97
+        "maxAbsDiff": null,
+        "diffRms": null,
+        "diffRmsDb": null
       },
-      "classification": "Mudança Esperada por Correção de Bug (Limiter C1 / Estéreo Sincronizado)",
+      "float32Diff": null,
+      "comparisonPrecision": "unavailable",
+      "classification": "Erro: WAV Ausente",
       "expectedChangeNote": "Pan + Delay estéreo sincronizado (L/R) e limiter radial C1"
     },
     {
       "id": "preset-glitch-frame-crusher",
       "name": "Preset: Glitch Frame Crusher",
       "category": "preset",
+      "priority": false,
+      "status": "missing",
+      "errorMessage": "Arquivo WAV ausente: regression-audio/baseline/preset-glitch-frame-crusher.wav",
       "signalId": "syntheticPerc",
       "signalDescription": "Percussão sintética com transientes (bumbo/caixa/chimbal)",
       "sidechainId": null,
@@ -419,32 +510,37 @@
         "nanOrInfCount": 0
       },
       "currentMetrics": {
-        "peak": 0.520517,
-        "peakL": 0.520517,
-        "peakR": 0.520517,
-        "rms": 0.046146,
-        "rmsL": 0.046146,
-        "rmsR": 0.046146,
-        "rmsDb": -26.72,
-        "crestFactorDb": 21.05,
-        "spectralEnergy": 0.000422,
+        "peak": 0.528539,
+        "peakL": 0.528539,
+        "peakR": 0.528539,
+        "rms": 0.046656,
+        "rmsL": 0.046656,
+        "rmsR": 0.046656,
+        "rmsDb": -26.62,
+        "crestFactorDb": 21.08,
+        "spectralEnergy": 0.000425,
         "stereoDiffRms": 0,
         "nanOrInfCount": 0
       },
       "delta": {
-        "rmsDeltaDb": 0,
-        "peakDeltaDb": 0,
-        "maxAbsDiff": 0,
-        "diffRms": 0,
-        "diffRmsDb": -120
+        "rmsDeltaDb": 0.1,
+        "peakDeltaDb": 0.13,
+        "maxAbsDiff": null,
+        "diffRms": null,
+        "diffRmsDb": null
       },
-      "classification": "Inalterado / Ruído Numérico",
+      "float32Diff": null,
+      "comparisonPrecision": "unavailable",
+      "classification": "Erro: WAV Ausente",
       "expectedChangeNote": "Estéreo sincronizado preservando caráter glitch do Decimator/Phase"
     },
     {
       "id": "preset-tubular-bell-stretch",
       "name": "Preset: Tubular Bell Stretch",
       "category": "preset",
+      "priority": true,
+      "status": "missing",
+      "errorMessage": "Arquivo WAV ausente: regression-audio/baseline/preset-tubular-bell-stretch.wav",
       "signalId": "harmonicChords",
       "signalDescription": "Acordes harmônicos estéreo (Cm9 → Abmaj7)",
       "sidechainId": null,
@@ -488,17 +584,22 @@
       "delta": {
         "rmsDeltaDb": 0.01,
         "peakDeltaDb": 0.02,
-        "maxAbsDiff": 0.448622,
-        "diffRms": 0.102011,
-        "diffRmsDb": -19.83
+        "maxAbsDiff": null,
+        "diffRms": null,
+        "diffRmsDb": null
       },
-      "classification": "Mudança Esperada por Correção de Bug / Continuidade de Fase e Estéreo",
+      "float32Diff": null,
+      "comparisonPrecision": "unavailable",
+      "classification": "Erro: WAV Ausente",
       "expectedChangeNote": "Warp LFO sincronizado L/R + cold-start de fase corrigido"
     },
     {
       "id": "preset-liquid-mirror-arp",
       "name": "Preset: Liquid Mirror Arp",
       "category": "preset",
+      "priority": true,
+      "status": "missing",
+      "errorMessage": "Arquivo WAV ausente: regression-audio/baseline/preset-liquid-mirror-arp.wav",
       "signalId": "harmonicChords",
       "signalDescription": "Acordes harmônicos estéreo (Cm9 → Abmaj7)",
       "sidechainId": null,
@@ -542,17 +643,22 @@
       "delta": {
         "rmsDeltaDb": 0.02,
         "peakDeltaDb": 0,
-        "maxAbsDiff": 1.989441,
-        "diffRms": 0.480972,
-        "diffRmsDb": -6.36
+        "maxAbsDiff": null,
+        "diffRms": null,
+        "diffRmsDb": null
       },
-      "classification": "Mudança Esperada por Correção de Bug / Continuidade de Fase e Estéreo",
+      "float32Diff": null,
+      "comparisonPrecision": "unavailable",
+      "classification": "Erro: WAV Ausente",
       "expectedChangeNote": "Warp + Pan Drift sincronizados em lockstep L/R"
     },
     {
       "id": "preset-daft-colono-classic",
       "name": "Preset: Daft Colono Classic",
       "category": "preset",
+      "priority": false,
+      "status": "missing",
+      "errorMessage": "Arquivo WAV ausente: regression-audio/baseline/preset-daft-colono-classic.wav",
       "signalId": "syntheticPerc",
       "signalDescription": "Percussão sintética com transientes (bumbo/caixa/chimbal)",
       "sidechainId": "sidechainCarrier",
@@ -581,32 +687,37 @@
         "nanOrInfCount": 0
       },
       "currentMetrics": {
-        "peak": 0.106447,
-        "peakL": 0.106447,
-        "peakR": 0.106447,
-        "rms": 0.015224,
-        "rmsL": 0.015224,
-        "rmsR": 0.015224,
-        "rmsDb": -36.35,
-        "crestFactorDb": 16.89,
+        "peak": 0.126015,
+        "peakL": 0.126015,
+        "peakR": 0.126015,
+        "rms": 0.015202,
+        "rmsL": 0.015202,
+        "rmsR": 0.015202,
+        "rmsDb": -36.36,
+        "crestFactorDb": 18.37,
         "spectralEnergy": 0.000044,
         "stereoDiffRms": 0,
         "nanOrInfCount": 0
       },
       "delta": {
-        "rmsDeltaDb": 0,
-        "peakDeltaDb": 0,
-        "maxAbsDiff": 0,
-        "diffRms": 0,
-        "diffRmsDb": -120
+        "rmsDeltaDb": -0.01,
+        "peakDeltaDb": 1.47,
+        "maxAbsDiff": null,
+        "diffRms": null,
+        "diffRmsDb": null
       },
-      "classification": "Inalterado / Ruído Numérico",
+      "float32Diff": null,
+      "comparisonPrecision": "unavailable",
+      "classification": "Erro: WAV Ausente",
       "expectedChangeNote": "Vocoder estéreo-linkado + limiter radial C1 + sidechain sincronizado"
     },
     {
       "id": "preset-robot-giant-formants",
       "name": "Preset: Robot Giant Formants",
       "category": "preset",
+      "priority": false,
+      "status": "missing",
+      "errorMessage": "Arquivo WAV ausente: regression-audio/baseline/preset-robot-giant-formants.wav",
       "signalId": "decorrelatedStereo",
       "signalDescription": "Sinal estéreo descorrelacionado (L/R independentes)",
       "sidechainId": "sidechainCarrier",
@@ -650,17 +761,22 @@
       "delta": {
         "rmsDeltaDb": -0.71,
         "peakDeltaDb": 0.15,
-        "maxAbsDiff": 0.071261,
-        "diffRms": 0.017478,
-        "diffRmsDb": -35.15
+        "maxAbsDiff": null,
+        "diffRms": null,
+        "diffRmsDb": null
       },
-      "classification": "Mudança Esperada por Correção de Bug (Sidechain/Vocoder Stereo Linked)",
+      "float32Diff": null,
+      "comparisonPrecision": "unavailable",
+      "classification": "Erro: WAV Ausente",
       "expectedChangeNote": "Correção de envelope Stereo Linked (L+R) no Vocoder + Pan sincronizado"
     },
     {
       "id": "preset-phase-swap-hybrid",
       "name": "Preset: Phase Swap Hybrid",
       "category": "preset",
+      "priority": false,
+      "status": "missing",
+      "errorMessage": "Arquivo WAV ausente: regression-audio/baseline/preset-phase-swap-hybrid.wav",
       "signalId": "harmonicChords",
       "signalDescription": "Acordes harmônicos estéreo (Cm9 → Abmaj7)",
       "sidechainId": "sidechainModulator",
@@ -704,17 +820,22 @@
       "delta": {
         "rmsDeltaDb": 0,
         "peakDeltaDb": 0,
-        "maxAbsDiff": 0,
-        "diffRms": 0,
-        "diffRmsDb": -120
+        "maxAbsDiff": null,
+        "diffRms": null,
+        "diffRmsDb": null
       },
-      "classification": "Inalterado / Ruído Numérico",
+      "float32Diff": null,
+      "comparisonPrecision": "unavailable",
+      "classification": "Erro: WAV Ausente",
       "expectedChangeNote": "Sidechain sincronizado por frameIndex + limiter radial C1"
     },
     {
       "id": "mod-filter",
       "name": "Módulo Isolado: Filter EQ",
       "category": "module",
+      "priority": false,
+      "status": "missing",
+      "errorMessage": "Arquivo WAV ausente: regression-audio/baseline/mod-filter.wav",
       "signalId": "pinkNoise",
       "signalDescription": "Ruído rosa determinístico (Paul Kellet)",
       "sidechainId": null,
@@ -758,17 +879,22 @@
       "delta": {
         "rmsDeltaDb": 0,
         "peakDeltaDb": 0,
-        "maxAbsDiff": 0,
-        "diffRms": 0,
-        "diffRmsDb": -120
+        "maxAbsDiff": null,
+        "diffRms": null,
+        "diffRmsDb": null
       },
-      "classification": "Inalterado / Ruído Numérico",
+      "float32Diff": null,
+      "comparisonPrecision": "unavailable",
+      "classification": "Erro: WAV Ausente",
       "expectedChangeNote": "Inalterado (curva estática de filtro)"
     },
     {
       "id": "mod-quantizer",
       "name": "Módulo Isolado: Spectral Quantizer",
       "category": "module",
+      "priority": false,
+      "status": "missing",
+      "errorMessage": "Arquivo WAV ausente: regression-audio/baseline/mod-quantizer.wav",
       "signalId": "pinkNoise",
       "signalDescription": "Ruído rosa determinístico (Paul Kellet)",
       "sidechainId": null,
@@ -812,17 +938,22 @@
       "delta": {
         "rmsDeltaDb": 0,
         "peakDeltaDb": 0,
-        "maxAbsDiff": 0,
-        "diffRms": 0,
-        "diffRmsDb": -120
+        "maxAbsDiff": null,
+        "diffRms": null,
+        "diffRmsDb": null
       },
-      "classification": "Inalterado / Ruído Numérico",
+      "float32Diff": null,
+      "comparisonPrecision": "unavailable",
+      "classification": "Erro: WAV Ausente",
       "expectedChangeNote": "Inalterado (tabela de ganho estática)"
     },
     {
       "id": "mod-blur",
       "name": "Módulo Isolado: Blur & Freeze",
       "category": "module",
+      "priority": true,
+      "status": "missing",
+      "errorMessage": "Arquivo WAV ausente: regression-audio/baseline/mod-blur.wav",
       "signalId": "syntheticPerc",
       "signalDescription": "Percussão sintética com transientes (bumbo/caixa/chimbal)",
       "sidechainId": null,
@@ -866,17 +997,22 @@
       "delta": {
         "rmsDeltaDb": 0,
         "peakDeltaDb": 0,
-        "maxAbsDiff": 0,
-        "diffRms": 0,
-        "diffRmsDb": -120
+        "maxAbsDiff": null,
+        "diffRms": null,
+        "diffRmsDb": null
       },
-      "classification": "Inalterado / Ruído Numérico",
+      "float32Diff": null,
+      "comparisonPrecision": "unavailable",
+      "classification": "Erro: WAV Ausente",
       "expectedChangeNote": "Estéreo sincronizado + cold-start consistente"
     },
     {
       "id": "mod-delay",
       "name": "Módulo Isolado: Spectral Delay",
       "category": "module",
+      "priority": true,
+      "status": "missing",
+      "errorMessage": "Arquivo WAV ausente: regression-audio/baseline/mod-delay.wav",
       "signalId": "syntheticPerc",
       "signalDescription": "Percussão sintética com transientes (bumbo/caixa/chimbal)",
       "sidechainId": null,
@@ -920,17 +1056,22 @@
       "delta": {
         "rmsDeltaDb": 0,
         "peakDeltaDb": 0,
-        "maxAbsDiff": 0,
-        "diffRms": 0,
-        "diffRmsDb": -120
+        "maxAbsDiff": null,
+        "diffRms": null,
+        "diffRmsDb": null
       },
-      "classification": "Inalterado / Ruído Numérico",
-      "expectedChangeNote": "Limiter radial C1 contínuo + gerenciamento de epoch"
+      "float32Diff": null,
+      "comparisonPrecision": "unavailable",
+      "classification": "Erro: WAV Ausente",
+      "expectedChangeNote": "Limiter radial C1 contínuo + invalidação O(1) de epoch"
     },
     {
       "id": "mod-pitch",
       "name": "Módulo Isolado: Pitch & Freq Shifter",
       "category": "module",
+      "priority": true,
+      "status": "missing",
+      "errorMessage": "Arquivo WAV ausente: regression-audio/baseline/mod-pitch.wav",
       "signalId": "multitone",
       "signalDescription": "Multitom harmônico (110 Hz–7040 Hz)",
       "sidechainId": null,
@@ -974,17 +1115,22 @@
       "delta": {
         "rmsDeltaDb": 0.01,
         "peakDeltaDb": 1,
-        "maxAbsDiff": 0.983032,
-        "diffRms": 0.303644,
-        "diffRmsDb": -10.35
+        "maxAbsDiff": null,
+        "diffRms": null,
+        "diffRmsDb": null
       },
-      "classification": "Mudança Esperada por Correção de Bug / Continuidade de Fase e Estéreo",
+      "float32Diff": null,
+      "comparisonPrecision": "unavailable",
+      "classification": "Erro: WAV Ausente",
       "expectedChangeNote": "Correção de cold-start de fase (hasPrevPitchPhase)"
     },
     {
       "id": "mod-tracer",
       "name": "Módulo Isolado: Tracer Top-N",
       "category": "module",
+      "priority": false,
+      "status": "missing",
+      "errorMessage": "Arquivo WAV ausente: regression-audio/baseline/mod-tracer.wav",
       "signalId": "harmonicChords",
       "signalDescription": "Acordes harmônicos estéreo (Cm9 → Abmaj7)",
       "sidechainId": null,
@@ -1028,17 +1174,22 @@
       "delta": {
         "rmsDeltaDb": 0,
         "peakDeltaDb": 0,
-        "maxAbsDiff": 0,
-        "diffRms": 0,
-        "diffRmsDb": -120
+        "maxAbsDiff": null,
+        "diffRms": null,
+        "diffRmsDb": null
       },
-      "classification": "Inalterado / Ruído Numérico",
+      "float32Diff": null,
+      "comparisonPrecision": "unavailable",
+      "classification": "Erro: WAV Ausente",
       "expectedChangeNote": "Inalterado (processamento sem estado temporal)"
     },
     {
       "id": "mod-decimator",
       "name": "Módulo Isolado: Gate & Decimator",
       "category": "module",
+      "priority": false,
+      "status": "missing",
+      "errorMessage": "Arquivo WAV ausente: regression-audio/baseline/mod-decimator.wav",
       "signalId": "syntheticPerc",
       "signalDescription": "Percussão sintética com transientes (bumbo/caixa/chimbal)",
       "sidechainId": null,
@@ -1082,17 +1233,22 @@
       "delta": {
         "rmsDeltaDb": 0,
         "peakDeltaDb": 0,
-        "maxAbsDiff": 0,
-        "diffRms": 0,
-        "diffRmsDb": -120
+        "maxAbsDiff": null,
+        "diffRms": null,
+        "diffRmsDb": null
       },
-      "classification": "Inalterado / Ruído Numérico",
+      "float32Diff": null,
+      "comparisonPrecision": "unavailable",
+      "classification": "Erro: WAV Ausente",
       "expectedChangeNote": "Estéreo sincronizado (preservando caráter glitch)"
     },
     {
       "id": "mod-phase",
       "name": "Módulo Isolado: Phase Mangler",
       "category": "module",
+      "priority": false,
+      "status": "missing",
+      "errorMessage": "Arquivo WAV ausente: regression-audio/baseline/mod-phase.wav",
       "signalId": "multitone",
       "signalDescription": "Multitom harmônico (110 Hz–7040 Hz)",
       "sidechainId": null,
@@ -1121,32 +1277,37 @@
         "nanOrInfCount": 0
       },
       "currentMetrics": {
-        "peak": 0.558545,
-        "peakL": 0.558545,
-        "peakR": 0.558545,
-        "rms": 0.183869,
-        "rmsL": 0.183869,
-        "rmsR": 0.183869,
-        "rmsDb": -14.71,
-        "crestFactorDb": 9.65,
-        "spectralEnergy": 0.006373,
+        "peak": 0.541879,
+        "peakL": 0.541879,
+        "peakR": 0.541879,
+        "rms": 0.184354,
+        "rmsL": 0.184354,
+        "rmsR": 0.184354,
+        "rmsDb": -14.69,
+        "crestFactorDb": 9.37,
+        "spectralEnergy": 0.006402,
         "stereoDiffRms": 0,
         "nanOrInfCount": 0
       },
       "delta": {
-        "rmsDeltaDb": 0,
-        "peakDeltaDb": 0,
-        "maxAbsDiff": 0,
-        "diffRms": 0,
-        "diffRmsDb": -120
+        "rmsDeltaDb": 0.02,
+        "peakDeltaDb": -0.26,
+        "maxAbsDiff": null,
+        "diffRms": null,
+        "diffRmsDb": null
       },
-      "classification": "Inalterado / Ruído Numérico",
-      "expectedChangeNote": "Ordem de chamadas RNG estéreo sincronizada por frame"
+      "float32Diff": null,
+      "comparisonPrecision": "unavailable",
+      "classification": "Erro: WAV Ausente",
+      "expectedChangeNote": "PRNG dedicado de Phase Mangler sincronizado por frame L/R"
     },
     {
       "id": "mod-pan",
       "name": "Módulo Isolado: Spectral Pan (Stereo)",
       "category": "module",
+      "priority": true,
+      "status": "missing",
+      "errorMessage": "Arquivo WAV ausente: regression-audio/baseline/mod-pan.wav",
       "signalId": "multitone",
       "signalDescription": "Multitom harmônico (110 Hz–7040 Hz)",
       "sidechainId": null,
@@ -1190,17 +1351,22 @@
       "delta": {
         "rmsDeltaDb": -0.02,
         "peakDeltaDb": -1.07,
-        "maxAbsDiff": 0.081698,
-        "diffRms": 0.003018,
-        "diffRmsDb": -50.41
+        "maxAbsDiff": null,
+        "diffRms": null,
+        "diffRmsDb": null
       },
-      "classification": "Mudança Esperada por Correção de Bug / Continuidade de Fase e Estéreo",
+      "float32Diff": null,
+      "comparisonPrecision": "unavailable",
+      "classification": "Erro: WAV Ausente",
       "expectedChangeNote": "Suavização por constante de tempo + relógio estéreo sincronizado"
     },
     {
       "id": "mod-warp",
       "name": "Módulo Isolado: Stretch & Warp",
       "category": "module",
+      "priority": true,
+      "status": "missing",
+      "errorMessage": "Arquivo WAV ausente: regression-audio/baseline/mod-warp.wav",
       "signalId": "multitone",
       "signalDescription": "Multitom harmônico (110 Hz–7040 Hz)",
       "sidechainId": null,
@@ -1244,17 +1410,22 @@
       "delta": {
         "rmsDeltaDb": 0.02,
         "peakDeltaDb": -1.1,
-        "maxAbsDiff": 1.087832,
-        "diffRms": 0.222913,
-        "diffRmsDb": -13.04
+        "maxAbsDiff": null,
+        "diffRms": null,
+        "diffRmsDb": null
       },
-      "classification": "Mudança Esperada por Correção de Bug / Continuidade de Fase e Estéreo",
+      "float32Diff": null,
+      "comparisonPrecision": "unavailable",
+      "classification": "Erro: WAV Ausente",
       "expectedChangeNote": "LFO compartilhado L/R + correção cold-start de fase (hasPrevWarpPhase)"
     },
     {
       "id": "mod-vocoder-stereo",
       "name": "Módulo Isolado: Vocoder Stereo Mod (R-Only)",
       "category": "module",
+      "priority": true,
+      "status": "missing",
+      "errorMessage": "Arquivo WAV ausente: regression-audio/baseline/mod-vocoder-stereo.wav",
       "signalId": "rightOnly",
       "signalDescription": "Estéreo apenas no canal Direito (L mudo, R ativo)",
       "sidechainId": "sidechainCarrier",
@@ -1297,13 +1468,137 @@
       },
       "delta": {
         "rmsDeltaDb": 88.16,
-        "peakDeltaDb": 0,
-        "maxAbsDiff": 0.079714,
-        "diffRms": 0.025596,
-        "diffRmsDb": -31.84
+        "peakDeltaDb": null,
+        "maxAbsDiff": null,
+        "diffRms": null,
+        "diffRmsDb": null
       },
-      "classification": "Mudança Esperada por Correção de Bug (Sidechain/Vocoder Stereo Linked)",
-      "expectedChangeNote": "CORREÇÃO ESPERADA: Baseline ficava mudo com modulador apenas em R; M1 usa energia Stereo Linked L+R"
+      "float32Diff": null,
+      "comparisonPrecision": "unavailable",
+      "classification": "Erro: WAV Ausente",
+      "expectedChangeNote": "CORREÇÃO ESPERADA: Baseline ficava mudo com modulador apenas em R; M1/M1.1 usa energia Stereo Linked L+R"
+    }
+  ],
+  "transitionCases": [
+    {
+      "id": "transition-stft-512-to-4096",
+      "name": "Transição M1.1: STFT 512 → 4096 ao vivo (t=0.8s)",
+      "category": "transition",
+      "priority": true,
+      "status": "ok",
+      "signalId": "harmonicChords",
+      "signalDescription": "Acordes harmônicos estéreo (Cm9 → Abmaj7)",
+      "sidechainId": null,
+      "config": {
+        "sampleRate": 48000,
+        "fftSize": 512,
+        "overlap": 4,
+        "windowType": "hann",
+        "dryWet": 1,
+        "latencySamples": 511
+      },
+      "baselineWavPath": null,
+      "currentWavPath": "regression-audio/transitions/transition-stft-512-to-4096.wav",
+      "originalWavPath": "regression-audio/original/harmonicChords.wav",
+      "baselineMetrics": null,
+      "currentMetrics": {
+        "peak": 0.521039,
+        "peakL": 0.521039,
+        "peakR": 0.519166,
+        "rms": 0.134046,
+        "rmsL": 0.132983,
+        "rmsR": 0.135101,
+        "rmsDb": -17.45,
+        "crestFactorDb": 11.79,
+        "spectralEnergy": 0.00203,
+        "stereoDiffRms": 0.168711,
+        "nanOrInfCount": 0
+      },
+      "delta": null,
+      "float32Diff": null,
+      "comparisonPrecision": "transition-only",
+      "classification": "Caso de Transição M1.1 (Audição Direta)",
+      "expectedChangeNote": "Máquina de estados por relógio de amostras (FADE_OUT 10ms -> APPLY -> WARM_UP 4095 smp -> FADE_IN 12ms) sem clique nem pré-transiente."
+    },
+    {
+      "id": "transition-delay-short-bypass",
+      "name": "Transição M1.1: Delay Bypass Curto (50ms) sem eco residual",
+      "category": "transition",
+      "priority": true,
+      "status": "ok",
+      "signalId": "syntheticPerc",
+      "signalDescription": "Percussão sintética com transientes (bumbo/caixa/chimbal)",
+      "sidechainId": null,
+      "config": {
+        "sampleRate": 48000,
+        "fftSize": 2048,
+        "overlap": 4,
+        "windowType": "hann",
+        "dryWet": 1,
+        "latencySamples": 2047
+      },
+      "baselineWavPath": null,
+      "currentWavPath": "regression-audio/transitions/transition-delay-short-bypass.wav",
+      "originalWavPath": "regression-audio/original/syntheticPerc.wav",
+      "baselineMetrics": null,
+      "currentMetrics": {
+        "peak": 0.423743,
+        "peakL": 0.423743,
+        "peakR": 0.423743,
+        "rms": 0.044416,
+        "rmsL": 0.044416,
+        "rmsR": 0.044416,
+        "rmsDb": -27.05,
+        "crestFactorDb": 19.59,
+        "spectralEnergy": 0.000363,
+        "stereoDiffRms": 0,
+        "nanOrInfCount": 0
+      },
+      "delta": null,
+      "float32Diff": null,
+      "comparisonPrecision": "transition-only",
+      "classification": "Caso de Transição M1.1 (Audição Direta)",
+      "expectedChangeNote": "Bypass do Spectral Delay por apenas 50ms invalida imediatamente o histórico via epoch O(1), impedindo retorno de ecos antigos ao religar."
+    },
+    {
+      "id": "transition-preset-recall-same-stft",
+      "name": "Transição M1.1: Troca de Preset (mesmo STFT, t=0.9s)",
+      "category": "transition",
+      "priority": true,
+      "status": "ok",
+      "signalId": "harmonicChords",
+      "signalDescription": "Acordes harmônicos estéreo (Cm9 → Abmaj7)",
+      "sidechainId": null,
+      "config": {
+        "sampleRate": 48000,
+        "fftSize": 2048,
+        "overlap": 4,
+        "windowType": "hann",
+        "dryWet": 0.85,
+        "latencySamples": 2047
+      },
+      "baselineWavPath": null,
+      "currentWavPath": "regression-audio/transitions/transition-preset-recall-same-stft.wav",
+      "originalWavPath": "regression-audio/original/harmonicChords.wav",
+      "baselineMetrics": null,
+      "currentMetrics": {
+        "peak": 0.36222,
+        "peakL": 0.263229,
+        "peakR": 0.36222,
+        "rms": 0.069751,
+        "rmsL": 0.059811,
+        "rmsR": 0.07844,
+        "rmsDb": -23.13,
+        "crestFactorDb": 14.31,
+        "spectralEnergy": 0.00068,
+        "stereoDiffRms": 0.069682,
+        "nanOrInfCount": 0
+      },
+      "delta": null,
+      "float32Diff": null,
+      "comparisonPrecision": "transition-only",
+      "classification": "Caso de Transição M1.1 (Audição Direta)",
+      "expectedChangeNote": "Troca de Shimmering Drone → Stereo Bin Prism com mesmo STFT (2048/4x/hann) usando micro-fade anti-clique (6ms/8ms) e latência zero extra."
     }
   ]
 }

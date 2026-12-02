@@ -1,0 +1,40 @@
+name: CI — Spectral Lab (FFTPG)
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  qualify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies (reproducible lockfile)
+        run: npm ci --legacy-peer-deps
+
+      - name: Typecheck / Lint
+        run: npm run lint
+
+      - name: Run DSP & AudioEngine Test Suites
+        run: npm test
+
+      - name: Build production multi-page bundle
+        run: npm run build
+
+      - name: Verify production artifacts (index.html + audition.html)
+        run: |
+          test -f dist/index.html
+          test -f dist/audition.html
+          echo "Verified dist/index.html and dist/audition.html"

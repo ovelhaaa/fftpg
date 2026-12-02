@@ -1090,6 +1090,14 @@ export function compareManifests(options: {
       if (!fs.existsSync(currWavFile)) missingFiles.push(curr.wavPath);
       const errMsg = `Arquivo WAV ausente: ${missingFiles.join(', ')}`;
       compatibilityErrors.push(`${curr.id}: ${errMsg}`);
+      const rmsDeltaDb =
+        base.metrics && curr.metrics
+          ? Number((curr.metrics.rmsDb - base.metrics.rmsDb).toFixed(2))
+          : null;
+      const peakDeltaDb =
+        base.metrics && curr.metrics && curr.metrics.peak > 1e-12 && base.metrics.peak > 1e-12
+          ? Number((20 * Math.log10(curr.metrics.peak / base.metrics.peak)).toFixed(2))
+          : null;
       comparisons.push({
         id: curr.id,
         name: curr.name,
@@ -1106,7 +1114,7 @@ export function compareManifests(options: {
         originalWavPath: curr.originalWavPath,
         baselineMetrics: base.metrics,
         currentMetrics: curr.metrics,
-        delta: { rmsDeltaDb: null, peakDeltaDb: null, maxAbsDiff: null, diffRms: null, diffRmsDb: null },
+        delta: { rmsDeltaDb, peakDeltaDb, maxAbsDiff: null, diffRms: null, diffRmsDb: null },
         float32Diff: null,
         comparisonPrecision: 'unavailable',
         classification: 'Erro: WAV Ausente',

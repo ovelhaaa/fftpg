@@ -289,16 +289,27 @@ class AuditionApp {
     const warnings = [];
     const errors = [];
 
-    if (Array.isArray(this.comparison.compatibilityErrors) && this.comparison.compatibilityErrors.length > 0) {
-      errors.push(...this.comparison.compatibilityErrors);
-    }
+    const rawErrors = Array.isArray(this.comparison.compatibilityErrors)
+      ? this.comparison.compatibilityErrors
+      : [];
     const missingCount = this.cases.filter((c) => c.status === 'missing').length;
-    if (missingCount > 0) {
-      errors.push(`${missingCount} caso(s) com arquivo de áudio ausente.`);
-    }
     const mismatchCount = this.cases.filter((c) => c.status === 'incompatible').length;
+
+    if (missingCount > 0) {
+      errors.push(`${missingCount} caso(s) com WAV de baseline ausente neste ambiente (sem diff numérico fabricado)`);
+    }
     if (mismatchCount > 0) {
-      errors.push(`${mismatchCount} caso(s) com incompatibilidade de configuração/comprimento.`);
+      errors.push(`${mismatchCount} caso(s) com incompatibilidade de configuração/comprimento`);
+    }
+    if (rawErrors.length > 0 && missingCount === 0 && mismatchCount === 0) {
+      errors.push(...rawErrors.slice(0, 2));
+      if (rawErrors.length > 2) {
+        errors.push(`+${rawErrors.length - 2} erro(s) adicional(is)`);
+      }
+    } else if (rawErrors.length > 0) {
+      const sample = rawErrors.slice(0, 2).join('; ');
+      const rest = rawErrors.length > 2 ? ` (+${rawErrors.length - 2} no inspetor)` : '';
+      errors.push(`Ex.: ${sample}${rest}`);
     }
     if (this.comparison.comparisonPrecision === 'pcm16-fallback') {
       warnings.push(
@@ -309,7 +320,7 @@ class AuditionApp {
     if (errors.length > 0) {
       this.elMismatchBanner.hidden = false;
       this.elMismatchBanner.className = 'aud-mismatch-banner is-error';
-      this.elMismatchBanner.textContent = `Incompatibilidade / Erro de Integridade: ${errors.join(' · ')}`;
+      this.elMismatchBanner.textContent = `Incompatibilidade / Integridade: ${errors.join(' · ')}. Em um clone git, execute npm run regression:all para regenerar Baseline + Atual.`;
     } else if (warnings.length > 0) {
       this.elMismatchBanner.hidden = false;
       this.elMismatchBanner.className = 'aud-mismatch-banner';
@@ -376,6 +387,7 @@ class AuditionApp {
   applyFilters() {
     this.filteredCases = this.cases.filter((c) => {
       if (this.filterCategory === 'priority') {
+        if (c.category === 'transition') return false;
         if (!PRIORITY_CASE_IDS.has(c.id) && !c.priority) return false;
       } else if (this.filterCategory !== 'all' && c.category !== this.filterCategory) {
         return false;
@@ -812,13 +824,31 @@ class AuditionApp {
     this.elBtnPlay.disabled = true;
     this.elInspAudioStatus.textContent = 'Carregando WAVs...';
 
+    const baselineBtn = this.abButtons.find((b) => b.dataset.source === 'baseline');
+
     try {
+      const fetchOptional = async (relPath) => {
+        if (!relPath) return null;
+        try {
+          return await this.fetchAndDecode(relPath);
+        } catch {
+          return null;
+        }
+      };
+
       const [original, baseline, current] = await Promise.all([
-        this.fetchAndDecode(c.originalWavPath),
-        c.baselineWavPath ? this.fetchAndDecode(c.baselineWavPath) : Promise.resolve(null),
-        this.fetchAndDecode(c.currentWavPath),
+        fetchOptional(c.originalWavPath),
+        fetchOptional(c.baselineWavPath),
+        fetchOptional(c.currentWavPath),
       ]);
       if (gen !== this.loadGen) return;
+
+      if (baselineBtn) {
+        baselineBtn.disabled = !baseline;
+        if (!baseline && this.activeSource === 'baseline') {
+          this.activeSource = current ? 'current' : 'original';
+        }
+      }
 
       const available = [original, baseline, current].filter(Boolean);
       if (available.length === 0) {
@@ -836,7 +866,9 @@ class AuditionApp {
       this.elScrub.value = '0';
       this.updateTimeReadout(0);
       this.elBtnPlay.disabled = false;
-      this.elInspAudioStatus.textContent = `${available.length} WAVs prontos (${this.durationSec.toFixed(2)}s)`;
+      this.elInspAudioStatus.textContent = baseline
+        ? `3 WAVs prontos (${this.durationSec.toFixed(2)}s)`
+        : `${available.length} WAVs prontos (Baseline ausente neste ambiente)`;
     } catch (err) {
       if (gen !== this.loadGen) return;
       this.elInspAudioStatus.textContent = `Erro WAV: ${err.message}`;

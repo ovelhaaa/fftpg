@@ -285,9 +285,10 @@ test('M1.1 Sec 5: Spectral Delay short-bypass matrix (50ms..2s x 1-frame..100ms 
       engine.setModuleParam('delay', 'feedback', 0.9);
       engine.setModuleParam('delay', 'mix', 1.0);
       engine.setModuleParam('delay', 'spread', 0.25);
-      // Non-uniform curve centered around dSec
+      // Non-uniform normalized curve [0..1] (maps to 0..2s) centered around dSec/2
+      const baseNorm = dSec / 2.0;
       const curve = Array.from({ length: 64 }, (_, i) =>
-        Math.min(1.9, Math.max(0.03, dSec * (0.7 + 0.6 * (i / 63))))
+        Math.min(0.98, Math.max(0.02, baseNorm * (0.7 + 0.6 * (i / 63))))
       );
       engine.setModuleParam('delay', 'curve', curve);
 
@@ -313,10 +314,10 @@ test('M1.1 Sec 5: Spectral Delay short-bypass matrix (50ms..2s x 1-frame..100ms 
         engine.processBlock([zeroBlock, zeroBlock], [outL, outR]);
       }
 
-      const epochBefore = engine.channels[0].delayEpoch;
+      const epochBefore = engine.channels![0].delayEpoch;
       // Enter bypass -> MUST invalidate epoch immediately (O(1))
       engine.setModuleParam('delay', 'bypass', true);
-      assert.equal(engine.channels[0].delayEpoch, epochBefore + 1, 'Bypassing delay must increment delayEpoch immediately');
+      assert.equal(engine.channels![0].delayEpoch, epochBefore + 1, 'Bypassing delay must increment delayEpoch immediately');
       // Curve and parameters MUST be preserved
       assert.equal(engine.params.delay.feedback, 0.9);
       assert.ok(Math.abs(engine.params.delay.curve[0] - curve[0]) < 1e-6);
@@ -356,16 +357,16 @@ test('M1.1 Sec 5: SPILLOVER state policy is explicitly reserved/unimplemented an
 
   const engine = new SpectralProcessor(48000, { fftSize: 1024, overlap: 4 });
   const beforeInvalid = engine.getDiagnostics().invalidParamEvents;
-  const epochBefore = engine.channels[0].delayEpoch;
+  const epochBefore = engine.channels![0].delayEpoch;
 
-  engine.resetModuleState('delay', STATE_POLICIES.SPILLOVER);
+  engine.resetModuleState('delay', STATE_POLICIES.SPILLOVER as any);
 
   assert.equal(
     engine.getDiagnostics().invalidParamEvents,
     beforeInvalid + 1,
     'SPILLOVER must be logged as unimplemented policy via invalidParamEvents'
   );
-  assert.equal(engine.channels[0].delayEpoch, epochBefore + 1, 'SPILLOVER must safely fall back to RESET epoch invalidation');
+  assert.equal(engine.channels![0].delayEpoch, epochBefore + 1, 'SPILLOVER must safely fall back to RESET epoch invalidation');
 });
 
 // ============================================================================
@@ -513,29 +514,29 @@ test('M1.1 Sec 11: Vocoder resets internal envelope/sibilance memory on routing,
   engine.setModuleParam('vocoder', 'bypass', false);
 
   // Seed vocoder envelope memory with non-zero values
-  engine.vocBandEnv.fill(0.75);
-  engine.vocBandRaw.fill(0.5);
+  engine.vocBandEnv!.fill(0.75);
+  engine.vocBandRaw!.fill(0.5);
   engine.vocSibGain = 0.6;
 
   // Routing change -> must clear envelopes
   engine.setModuleParam('vocoder', 'routing', 'sidechainMod');
-  assert.equal(engine.vocBandEnv[0], 0);
+  assert.equal(engine.vocBandEnv![0], 0);
   assert.equal(engine.vocSibGain, 0);
 
   // Mode change -> must clear envelopes
-  engine.vocBandEnv.fill(0.8);
+  engine.vocBandEnv!.fill(0.8);
   engine.setModuleParam('vocoder', 'mode', 'raw');
-  assert.equal(engine.vocBandEnv[0], 0);
+  assert.equal(engine.vocBandEnv![0], 0);
 
   // Bands change -> must clear envelopes
-  engine.vocBandEnv.fill(0.8);
+  engine.vocBandEnv!.fill(0.8);
   engine.setModuleParam('vocoder', 'bands', 32);
-  assert.equal(engine.vocBandEnv[0], 0);
+  assert.equal(engine.vocBandEnv![0], 0);
 
   // Bypass false -> true -> must clear envelopes
-  engine.vocBandEnv.fill(0.8);
+  engine.vocBandEnv!.fill(0.8);
   engine.setModuleParam('vocoder', 'bypass', true);
-  assert.equal(engine.vocBandEnv[0], 0);
+  assert.equal(engine.vocBandEnv![0], 0);
 });
 
 // ============================================================================

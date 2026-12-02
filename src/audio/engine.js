@@ -929,7 +929,13 @@ export class SpectralAudioEngine {
     });
   }
 
-  configureStft(fftSize, overlap, windowType) {
+  configureStft(fftSizeOrObj, overlap, windowType) {
+    let fftSize = fftSizeOrObj;
+    if (fftSizeOrObj && typeof fftSizeOrObj === 'object') {
+      fftSize = fftSizeOrObj.fftSize ?? this.requestedState.global.fftSize;
+      overlap = fftSizeOrObj.overlap ?? this.requestedState.global.overlap;
+      windowType = fftSizeOrObj.windowType ?? this.requestedState.global.windowType;
+    }
     // 1. Update canonical requestedState immediately (preserving all modules & chainOrder!)
     this.requestedState.global.fftSize = fftSize;
     this.requestedState.global.overlap = overlap;
