@@ -22,7 +22,7 @@ import crypto from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import { execFileSync } from 'node:child_process';
 import { createDspBundle } from '../src/dsp/dsp-core.js';
-import { buildWorkletSource } from '../src/dsp/worklet-loader.js';
+import { createSpectralLabWorkletProcessorClass } from '../src/dsp/worklet-loader.js';
 import { FACTORY_PRESETS, createDefaultState, cloneState } from '../src/dsp/presets.js';
 import { DEFAULT_PRNG_SEED, generateReferenceSignal } from '../src/dsp/fixtures.js';
 
@@ -619,19 +619,16 @@ function renderCaseWithBundle(rc: RenderCase, bundle: { Radix2FFT: any; Spectral
 }
 
 function instantiateWorkletProcessor(initialConfig: any) {
-  let RegisteredCtor: any = null;
   class MockAudioWorkletProcessor {
     port = {
       onmessage: null as any,
       postMessage: (_m: any) => {},
     };
   }
-  const registerProcessor = (_name: string, ctor: any) => {
-    RegisteredCtor = ctor;
-  };
-  const src = buildWorkletSource();
-  const factory = new Function('AudioWorkletProcessor', 'registerProcessor', 'sampleRate', src);
-  factory(MockAudioWorkletProcessor, registerProcessor, SAMPLE_RATE);
+  const RegisteredCtor = createSpectralLabWorkletProcessorClass(
+    MockAudioWorkletProcessor,
+    () => SAMPLE_RATE
+  );
   return new RegisteredCtor({ processorOptions: { initialConfig } });
 }
 

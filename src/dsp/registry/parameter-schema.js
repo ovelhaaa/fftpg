@@ -1,0 +1,937 @@
+/**
+ * Consolidated Parameter Schema — Single Source of Truth (M2 Sec 16)
+ *
+ * Centralizes parameter definitions, types, bounds, enums, defaults, units,
+ * mutability, smoothing hints, topological flags, and validation helpers across:
+ * - DSP Runtime (SpectralProcessor)
+ * - Module Registry & 11 Spectral Modules
+ * - Presets & Legacy Preset Migration
+ * - Spectral IR Validator & Serializer
+ * - AudioEngine & AudioWorklet Protocol
+ * - UI Rack Controls
+ */
+
+import { NUM_BANDS, clamp } from '../core/math.js';
+
+export const VALID_MODULE_IDS = Object.freeze([
+  'filter',
+  'quantizer',
+  'blur',
+  'delay',
+  'pitch',
+  'tracer',
+  'decimator',
+  'phase',
+  'pan',
+  'warp',
+  'vocoder',
+]);
+
+export const STATEFUL_MODULE_IDS = Object.freeze([
+  'blur',
+  'delay',
+  'pitch',
+  'decimator',
+  'pan',
+  'warp',
+  'vocoder',
+]);
+
+export const QUANTIZER_SCALES = Object.freeze({
+  minorPentatonic: Object.freeze([0, 3, 5, 7, 10]),
+  majorPentatonic: Object.freeze([0, 2, 4, 7, 9]),
+  naturalMinor: Object.freeze([0, 2, 3, 5, 7, 8, 10]),
+  major: Object.freeze([0, 2, 4, 5, 7, 9, 11]),
+  dorian: Object.freeze([0, 2, 3, 5, 7, 9, 10]),
+  minor9: Object.freeze([0, 2, 3, 7, 10]),
+  wholeTone: Object.freeze([0, 2, 4, 6, 8, 10]),
+  fifthOctave: Object.freeze([0, 7]),
+});
+
+export const PARAM_MUTABILITY = Object.freeze({
+  REALTIME: 'realtime',
+  STRUCTURAL: 'structural',
+  TOPOLOGICAL: 'topological',
+});
+
+export const GLOBAL_PARAM_SPECS = Object.freeze({
+  fftSize: Object.freeze({
+    type: 'enum',
+    values: Object.freeze([512, 1024, 2048, 4096]),
+    default: 2048,
+    unit: 'samples',
+    mutability: PARAM_MUTABILITY.STRUCTURAL,
+    smoothing: null,
+    affectsResources: true,
+    requiresReset: true,
+    isTopological: false,
+  }),
+  overlap: Object.freeze({
+    type: 'enum',
+    values: Object.freeze([2, 4, 8]),
+    default: 4,
+    unit: 'x',
+    mutability: PARAM_MUTABILITY.STRUCTURAL,
+    smoothing: null,
+    affectsResources: true,
+    requiresReset: true,
+    isTopological: false,
+  }),
+  windowType: Object.freeze({
+    type: 'enum',
+    values: Object.freeze(['hann', 'blackman', 'rectangular']),
+    default: 'hann',
+    unit: null,
+    mutability: PARAM_MUTABILITY.STRUCTURAL,
+    smoothing: null,
+    affectsResources: false,
+    requiresReset: true,
+    isTopological: false,
+  }),
+  dryWet: Object.freeze({
+    type: 'number',
+    min: 0,
+    max: 1,
+    default: 1.0,
+    unit: 'ratio',
+    mutability: PARAM_MUTABILITY.REALTIME,
+    smoothing: { kind: 'sample-exponential', tauMs: 10 },
+    affectsResources: false,
+    requiresReset: false,
+    isTopological: false,
+  }),
+});
+
+export const MODULE_PARAM_SPECS = Object.freeze({
+  filter: Object.freeze({
+    bypass: Object.freeze({
+      type: 'boolean',
+      default: false,
+      unit: null,
+      mutability: PARAM_MUTABILITY.TOPOLOGICAL,
+      smoothing: null,
+      affectsResources: false,
+      requiresReset: false,
+      isTopological: true,
+    }),
+    curveDb: Object.freeze({
+      type: 'array',
+      length: NUM_BANDS,
+      min: -60,
+      max: 6,
+      default: 0,
+      unit: 'dB',
+      mutability: PARAM_MUTABILITY.REALTIME,
+      smoothing: { kind: 'frame-exponential', tauMs: 18 },
+      affectsResources: false,
+      requiresReset: false,
+      isTopological: false,
+    }),
+  }),
+  quantizer: Object.freeze({
+    bypass: Object.freeze({
+      type: 'boolean',
+      default: true,
+      unit: null,
+      mutability: PARAM_MUTABILITY.TOPOLOGICAL,
+      smoothing: null,
+      affectsResources: false,
+      requiresReset: false,
+      isTopological: true,
+    }),
+    root: Object.freeze({
+      type: 'int',
+      min: 0,
+      max: 11,
+      default: 0,
+      unit: 'semitones',
+      mutability: PARAM_MUTABILITY.REALTIME,
+      smoothing: null,
+      affectsResources: false,
+      requiresReset: false,
+      isTopological: false,
+    }),
+    scale: Object.freeze({
+      type: 'enum',
+      values: Object.freeze(Object.keys(QUANTIZER_SCALES)),
+      default: 'minor9',
+      unit: null,
+      mutability: PARAM_MUTABILITY.REALTIME,
+      smoothing: null,
+      affectsResources: false,
+      requiresReset: false,
+      isTopological: false,
+    }),
+    depth: Object.freeze({
+      type: 'number',
+      min: 0,
+      max: 1,
+      default: 0.85,
+      unit: 'ratio',
+      mutability: PARAM_MUTABILITY.REALTIME,
+      smoothing: null,
+      affectsResources: false,
+      requiresReset: false,
+      isTopological: false,
+    }),
+    sharpness: Object.freeze({
+      type: 'number',
+      min: 0.1,
+      max: 1.0,
+      default: 0.65,
+      unit: 'ratio',
+      mutability: PARAM_MUTABILITY.REALTIME,
+      smoothing: null,
+      affectsResources: false,
+      requiresReset: false,
+      isTopological: false,
+    }),
+  }),
+  blur: Object.freeze({
+    bypass: Object.freeze({
+      type: 'boolean',
+      default: true,
+      unit: null,
+      mutability: PARAM_MUTABILITY.TOPOLOGICAL,
+      smoothing: null,
+      affectsResources: false,
+      requiresReset: false,
+      isTopological: true,
+    }),
+    attack: Object.freeze({
+      type: 'number',
+      min: 0,
+      max: 3,
+      default: 0.05,
+      unit: 's',
+      mutability: PARAM_MUTABILITY.REALTIME,
+      smoothing: null,
+      affectsResources: false,
+      requiresReset: false,
+      isTopological: false,
+    }),
+    release: Object.freeze({
+      type: 'number',
+      min: 0,
+      max: 3,
+      default: 0.35,
+      unit: 's',
+      mutability: PARAM_MUTABILITY.REALTIME,
+      smoothing: null,
+      affectsResources: false,
+      requiresReset: false,
+      isTopological: false,
+    }),
+    freeze: Object.freeze({
+      type: 'boolean',
+      default: false,
+      unit: null,
+      mutability: PARAM_MUTABILITY.REALTIME,
+      smoothing: { kind: 'frame-crossfade', frames: 3 },
+      affectsResources: false,
+      requiresReset: false,
+      isTopological: false,
+    }),
+    phaseMode: Object.freeze({
+      type: 'enum',
+      values: Object.freeze(['random', 'propagate']),
+      default: 'random',
+      unit: null,
+      mutability: PARAM_MUTABILITY.REALTIME,
+      smoothing: null,
+      affectsResources: false,
+      requiresReset: false,
+      isTopological: false,
+    }),
+  }),
+  delay: Object.freeze({
+    bypass: Object.freeze({
+      type: 'boolean',
+      default: true,
+      unit: null,
+      mutability: PARAM_MUTABILITY.TOPOLOGICAL,
+      smoothing: null,
+      affectsResources: false,
+      requiresReset: true,
+      isTopological: true,
+    }),
+    curve: Object.freeze({
+      type: 'array',
+      length: NUM_BANDS,
+      min: 0,
+      max: 1,
+      default: 0.25,
+      unit: 'norm_2s',
+      mutability: PARAM_MUTABILITY.REALTIME,
+      smoothing: null,
+      affectsResources: false,
+      requiresReset: false,
+      isTopological: false,
+    }),
+    feedback: Object.freeze({
+      type: 'number',
+      min: 0,
+      max: 0.92,
+      default: 0.45,
+      unit: 'ratio',
+      mutability: PARAM_MUTABILITY.REALTIME,
+      smoothing: { kind: 'frame-exponential', tauMs: 18 },
+      affectsResources: false,
+      requiresReset: false,
+      isTopological: false,
+    }),
+    spread: Object.freeze({
+      type: 'number',
+      min: -1,
+      max: 1,
+      default: 0.0,
+      unit: 'ratio',
+      mutability: PARAM_MUTABILITY.REALTIME,
+      smoothing: null,
+      affectsResources: false,
+      requiresReset: false,
+      isTopological: false,
+    }),
+    mix: Object.freeze({
+      type: 'number',
+      min: 0,
+      max: 1,
+      default: 0.6,
+      unit: 'ratio',
+      mutability: PARAM_MUTABILITY.REALTIME,
+      smoothing: { kind: 'frame-exponential', tauMs: 18 },
+      affectsResources: false,
+      requiresReset: false,
+      isTopological: false,
+    }),
+  }),
+  pitch: Object.freeze({
+    bypass: Object.freeze({
+      type: 'boolean',
+      default: true,
+      unit: null,
+      mutability: PARAM_MUTABILITY.TOPOLOGICAL,
+      smoothing: null,
+      affectsResources: false,
+      requiresReset: false,
+      isTopological: true,
+    }),
+    pitchSemitones: Object.freeze({
+      type: 'number',
+      min: -12,
+      max: 12,
+      default: 0,
+      unit: 'semitones',
+      mutability: PARAM_MUTABILITY.REALTIME,
+      smoothing: { kind: 'frame-exponential', tauMs: 18 },
+      affectsResources: false,
+      requiresReset: false,
+      isTopological: false,
+    }),
+    freqShiftHz: Object.freeze({
+      type: 'number',
+      min: -500,
+      max: 500,
+      default: 0,
+      unit: 'Hz',
+      mutability: PARAM_MUTABILITY.REALTIME,
+      smoothing: { kind: 'frame-exponential', tauMs: 18 },
+      affectsResources: false,
+      requiresReset: false,
+      isTopological: false,
+    }),
+    phaseLock: Object.freeze({
+      type: 'boolean',
+      default: true,
+      unit: null,
+      mutability: PARAM_MUTABILITY.REALTIME,
+      smoothing: null,
+      affectsResources: false,
+      requiresReset: false,
+      isTopological: false,
+    }),
+  }),
+  tracer: Object.freeze({
+    bypass: Object.freeze({
+      type: 'boolean',
+      default: true,
+      unit: null,
+      mutability: PARAM_MUTABILITY.TOPOLOGICAL,
+      smoothing: null,
+      affectsResources: false,
+      requiresReset: false,
+      isTopological: true,
+    }),
+    topN: Object.freeze({
+      type: 'int',
+      min: 1,
+      max: 128,
+      default: 24,
+      unit: 'bins',
+      mutability: PARAM_MUTABILITY.REALTIME,
+      smoothing: null,
+      affectsResources: false,
+      requiresReset: false,
+      isTopological: false,
+    }),
+    invert: Object.freeze({
+      type: 'boolean',
+      default: false,
+      unit: null,
+      mutability: PARAM_MUTABILITY.REALTIME,
+      smoothing: null,
+      affectsResources: false,
+      requiresReset: false,
+      isTopological: false,
+    }),
+    contrast: Object.freeze({
+      type: 'number',
+      min: -1,
+      max: 1,
+      default: 0.0,
+      unit: 'ratio',
+      mutability: PARAM_MUTABILITY.REALTIME,
+      smoothing: null,
+      affectsResources: false,
+      requiresReset: false,
+      isTopological: false,
+    }),
+  }),
+  decimator: Object.freeze({
+    bypass: Object.freeze({
+      type: 'boolean',
+      default: true,
+      unit: null,
+      mutability: PARAM_MUTABILITY.TOPOLOGICAL,
+      smoothing: null,
+      affectsResources: false,
+      requiresReset: false,
+      isTopological: true,
+    }),
+    gateThresh: Object.freeze({
+      type: 'number',
+      min: 0,
+      max: 1,
+      default: 0.0,
+      unit: 'ratio',
+      mutability: PARAM_MUTABILITY.REALTIME,
+      smoothing: null,
+      affectsResources: false,
+      requiresReset: false,
+      isTopological: false,
+    }),
+    gateSmooth: Object.freeze({
+      type: 'number',
+      min: 0,
+      max: 1,
+      default: 0.5,
+      unit: 'ratio',
+      mutability: PARAM_MUTABILITY.REALTIME,
+      smoothing: null,
+      affectsResources: false,
+      requiresReset: false,
+      isTopological: false,
+    }),
+    binGroup: Object.freeze({
+      type: 'int',
+      min: 1,
+      max: 16,
+      default: 1,
+      unit: 'bins',
+      mutability: PARAM_MUTABILITY.REALTIME,
+      smoothing: null,
+      affectsResources: false,
+      requiresReset: false,
+      isTopological: false,
+    }),
+    frameHold: Object.freeze({
+      type: 'int',
+      min: 1,
+      max: 32,
+      default: 1,
+      unit: 'frames',
+      mutability: PARAM_MUTABILITY.REALTIME,
+      smoothing: null,
+      affectsResources: false,
+      requiresReset: false,
+      isTopological: false,
+    }),
+  }),
+  phase: Object.freeze({
+    bypass: Object.freeze({
+      type: 'boolean',
+      default: true,
+      unit: null,
+      mutability: PARAM_MUTABILITY.TOPOLOGICAL,
+      smoothing: null,
+      affectsResources: false,
+      requiresReset: false,
+      isTopological: true,
+    }),
+    jitter: Object.freeze({
+      type: 'number',
+      min: 0,
+      max: 1,
+      default: 0.0,
+      unit: 'ratio',
+      mutability: PARAM_MUTABILITY.REALTIME,
+      smoothing: null,
+      affectsResources: false,
+      requiresReset: false,
+      isTopological: false,
+    }),
+    crush: Object.freeze({
+      type: 'int',
+      min: 0,
+      max: 16,
+      default: 0,
+      unit: 'steps',
+      mutability: PARAM_MUTABILITY.REALTIME,
+      smoothing: null,
+      affectsResources: false,
+      requiresReset: false,
+      isTopological: false,
+    }),
+    zeroPhase: Object.freeze({
+      type: 'boolean',
+      default: false,
+      unit: null,
+      mutability: PARAM_MUTABILITY.REALTIME,
+      smoothing: null,
+      affectsResources: false,
+      requiresReset: false,
+      isTopological: false,
+    }),
+  }),
+  pan: Object.freeze({
+    bypass: Object.freeze({
+      type: 'boolean',
+      default: true,
+      unit: null,
+      mutability: PARAM_MUTABILITY.TOPOLOGICAL,
+      smoothing: null,
+      affectsResources: false,
+      requiresReset: false,
+      isTopological: true,
+    }),
+    mode: Object.freeze({
+      type: 'enum',
+      values: Object.freeze(['curve', 'alternate', 'drift']),
+      default: 'curve',
+      unit: null,
+      mutability: PARAM_MUTABILITY.TOPOLOGICAL,
+      smoothing: null,
+      affectsResources: false,
+      requiresReset: false,
+      isTopological: true,
+    }),
+    width: Object.freeze({
+      type: 'number',
+      min: 0,
+      max: 1,
+      default: 0.85,
+      unit: 'ratio',
+      mutability: PARAM_MUTABILITY.REALTIME,
+      smoothing: { kind: 'frame-exponential', tauMs: 25 },
+      affectsResources: false,
+      requiresReset: false,
+      isTopological: false,
+    }),
+    rate: Object.freeze({
+      type: 'number',
+      min: 0.05,
+      max: 2.0,
+      default: 0.25,
+      unit: 'Hz',
+      mutability: PARAM_MUTABILITY.REALTIME,
+      smoothing: null,
+      affectsResources: false,
+      requiresReset: false,
+      isTopological: false,
+    }),
+    curvePan: Object.freeze({
+      type: 'array',
+      length: NUM_BANDS,
+      min: -1,
+      max: 1,
+      default: 0,
+      unit: 'pan',
+      mutability: PARAM_MUTABILITY.REALTIME,
+      smoothing: { kind: 'frame-exponential', tauMs: 25 },
+      affectsResources: false,
+      requiresReset: false,
+      isTopological: false,
+    }),
+  }),
+  warp: Object.freeze({
+    bypass: Object.freeze({
+      type: 'boolean',
+      default: true,
+      unit: null,
+      mutability: PARAM_MUTABILITY.TOPOLOGICAL,
+      smoothing: null,
+      affectsResources: false,
+      requiresReset: false,
+      isTopological: true,
+    }),
+    mode: Object.freeze({
+      type: 'enum',
+      values: Object.freeze(['stretch', 'wave', 'mirror']),
+      default: 'stretch',
+      unit: null,
+      mutability: PARAM_MUTABILITY.TOPOLOGICAL,
+      smoothing: null,
+      affectsResources: false,
+      requiresReset: false,
+      isTopological: true,
+    }),
+    amount: Object.freeze({
+      type: 'number',
+      min: -1,
+      max: 1,
+      default: 0.0,
+      unit: 'ratio',
+      mutability: PARAM_MUTABILITY.REALTIME,
+      smoothing: { kind: 'frame-exponential', tauMs: 18 },
+      affectsResources: false,
+      requiresReset: false,
+      isTopological: false,
+    }),
+    pivotHz: Object.freeze({
+      type: 'number',
+      min: 80,
+      max: 4000,
+      default: 440,
+      unit: 'Hz',
+      mutability: PARAM_MUTABILITY.REALTIME,
+      smoothing: null,
+      affectsResources: false,
+      requiresReset: false,
+      isTopological: false,
+    }),
+    lfoRate: Object.freeze({
+      type: 'number',
+      min: 0,
+      max: 2.0,
+      default: 0.0,
+      unit: 'Hz',
+      mutability: PARAM_MUTABILITY.REALTIME,
+      smoothing: null,
+      affectsResources: false,
+      requiresReset: false,
+      isTopological: false,
+    }),
+    mix: Object.freeze({
+      type: 'number',
+      min: 0,
+      max: 1,
+      default: 1.0,
+      unit: 'ratio',
+      mutability: PARAM_MUTABILITY.REALTIME,
+      smoothing: null,
+      affectsResources: false,
+      requiresReset: false,
+      isTopological: false,
+    }),
+    phaseMode: Object.freeze({
+      type: 'enum',
+      values: Object.freeze(['vocoder', 'raw']),
+      default: 'vocoder',
+      unit: null,
+      mutability: PARAM_MUTABILITY.REALTIME,
+      smoothing: null,
+      affectsResources: false,
+      requiresReset: false,
+      isTopological: false,
+    }),
+  }),
+  vocoder: Object.freeze({
+    bypass: Object.freeze({
+      type: 'boolean',
+      default: true,
+      unit: null,
+      mutability: PARAM_MUTABILITY.TOPOLOGICAL,
+      smoothing: null,
+      affectsResources: false,
+      requiresReset: true,
+      isTopological: true,
+    }),
+    mode: Object.freeze({
+      type: 'enum',
+      values: Object.freeze(['classic', 'raw', 'phaseSwap']),
+      default: 'classic',
+      unit: null,
+      mutability: PARAM_MUTABILITY.TOPOLOGICAL,
+      smoothing: null,
+      affectsResources: false,
+      requiresReset: true,
+      isTopological: true,
+    }),
+    routing: Object.freeze({
+      type: 'enum',
+      values: Object.freeze(['mainMod', 'sidechainMod']),
+      default: 'mainMod',
+      unit: null,
+      mutability: PARAM_MUTABILITY.TOPOLOGICAL,
+      smoothing: null,
+      affectsResources: false,
+      requiresReset: true,
+      isTopological: true,
+    }),
+    bands: Object.freeze({
+      type: 'enum',
+      values: Object.freeze([8, 16, 24, 32, 48]),
+      default: 24,
+      unit: 'bands',
+      mutability: PARAM_MUTABILITY.REALTIME,
+      smoothing: null,
+      affectsResources: false,
+      requiresReset: true,
+      isTopological: false,
+    }),
+    formantShift: Object.freeze({
+      type: 'number',
+      min: -12,
+      max: 12,
+      default: 0.0,
+      unit: 'semitones',
+      mutability: PARAM_MUTABILITY.REALTIME,
+      smoothing: null,
+      affectsResources: false,
+      requiresReset: false,
+      isTopological: false,
+    }),
+    release: Object.freeze({
+      type: 'number',
+      min: 0.005,
+      max: 0.5,
+      default: 0.035,
+      unit: 's',
+      mutability: PARAM_MUTABILITY.REALTIME,
+      smoothing: null,
+      affectsResources: false,
+      requiresReset: false,
+      isTopological: false,
+    }),
+    sibilance: Object.freeze({
+      type: 'number',
+      min: 0,
+      max: 1,
+      default: 0.4,
+      unit: 'ratio',
+      mutability: PARAM_MUTABILITY.REALTIME,
+      smoothing: null,
+      affectsResources: false,
+      requiresReset: false,
+      isTopological: false,
+    }),
+    mix: Object.freeze({
+      type: 'number',
+      min: 0,
+      max: 1,
+      default: 1.0,
+      unit: 'ratio',
+      mutability: PARAM_MUTABILITY.REALTIME,
+      smoothing: { kind: 'frame-exponential', tauMs: 18 },
+      affectsResources: false,
+      requiresReset: false,
+      isTopological: false,
+    }),
+  }),
+});
+
+export const PARAM_SPECS = Object.freeze({
+  global: GLOBAL_PARAM_SPECS,
+  ...MODULE_PARAM_SPECS,
+});
+
+export function isTopologicalParameter(moduleId, key) {
+  if (key === 'bypass') return true;
+  const modSpecs = MODULE_PARAM_SPECS[moduleId];
+  if (!modSpecs || !Object.prototype.hasOwnProperty.call(modSpecs, key)) return false;
+  return Boolean(modSpecs[key].isTopological);
+}
+
+export function validateStftConfig(fftSize, overlap, windowType) {
+  if (typeof fftSize !== 'number' || !Number.isInteger(fftSize) || !GLOBAL_PARAM_SPECS.fftSize.values.includes(fftSize)) {
+    return { valid: false, reason: `fftSize inválido: ${String(fftSize)}` };
+  }
+  if (typeof overlap !== 'number' || !Number.isInteger(overlap) || !GLOBAL_PARAM_SPECS.overlap.values.includes(overlap)) {
+    return { valid: false, reason: `overlap inválido: ${String(overlap)}` };
+  }
+  if (typeof windowType !== 'string' || !GLOBAL_PARAM_SPECS.windowType.values.includes(windowType)) {
+    return { valid: false, reason: `windowType inválido: ${String(windowType)}` };
+  }
+  return { valid: true, reason: null };
+}
+
+export function validateParamValue(moduleId, key, value) {
+  const modSpecs = moduleId === 'global' ? GLOBAL_PARAM_SPECS : MODULE_PARAM_SPECS[moduleId];
+  if (!modSpecs || !Object.prototype.hasOwnProperty.call(modSpecs, key)) {
+    return { valid: false, clamped: false, value: undefined, reason: `Parâmetro desconhecido: ${moduleId}.${key}` };
+  }
+  const spec = modSpecs[key];
+
+  if (spec.type === 'boolean') {
+    if (typeof value !== 'boolean') {
+      return { valid: false, clamped: false, value: undefined, reason: `${moduleId}.${key} requer boolean` };
+    }
+    return { valid: true, clamped: false, value };
+  }
+
+  if (spec.type === 'enum') {
+    if (!spec.values.includes(value)) {
+      return { valid: false, clamped: false, value: undefined, reason: `${moduleId}.${key} fora do enum permitido` };
+    }
+    return { valid: true, clamped: false, value };
+  }
+
+  if (spec.type === 'number' || spec.type === 'int') {
+    if (typeof value !== 'number' || !Number.isFinite(value)) {
+      return { valid: false, clamped: false, value: undefined, reason: `${moduleId}.${key} requer número finito` };
+    }
+    const normalized = spec.type === 'int' ? Math.round(value) : value;
+    const clampedVal = clamp(normalized, spec.min, spec.max);
+    return { valid: true, clamped: clampedVal !== normalized, value: clampedVal };
+  }
+
+  if (spec.type === 'array') {
+    if (!value || (!Array.isArray(value) && !ArrayBuffer.isView(value))) {
+      return { valid: false, clamped: false, value: undefined, reason: `${moduleId}.${key} requer array de ${spec.length} números` };
+    }
+    if (value.length !== spec.length) {
+      return { valid: false, clamped: false, value: undefined, reason: `${moduleId}.${key} requer exatamente ${spec.length} itens` };
+    }
+    const out = new Array(spec.length);
+    let anyClamped = false;
+    for (let i = 0; i < spec.length; i++) {
+      const raw = value[i];
+      if (typeof raw !== 'number' || !Number.isFinite(raw)) {
+        return { valid: false, clamped: false, value: undefined, reason: `${moduleId}.${key}[${i}] não é número finito` };
+      }
+      const c = clamp(raw, spec.min, spec.max);
+      if (c !== raw) anyClamped = true;
+      out[i] = c;
+    }
+    return { valid: true, clamped: anyClamped, value: out };
+  }
+
+  return { valid: false, clamped: false, value: undefined, reason: `Tipo de parâmetro não suportado` };
+}
+
+/**
+ * @param {string} moduleId
+ * @param {{ typedArrays?: boolean }} [options]
+ * @returns {Record<string, any> | null}
+ */
+export function createDefaultModuleParams(moduleId, { typedArrays = false } = {}) {
+  const modSpecs = MODULE_PARAM_SPECS[moduleId];
+  if (!modSpecs) return null;
+  /** @type {Record<string, any>} */
+  const out = {};
+  const keys = Object.keys(modSpecs);
+  for (let i = 0; i < keys.length; i++) {
+    const key = keys[i];
+    const spec = modSpecs[key];
+    if (spec.type === 'array') {
+      out[key] = typedArrays
+        ? new Float32Array(spec.length).fill(spec.default)
+        : new Array(spec.length).fill(spec.default);
+    } else {
+      out[key] = spec.default;
+    }
+  }
+  return out;
+}
+
+/**
+ * @returns {{ fftSize: number, overlap: number, windowType: string, dryWet: number }}
+ */
+export function createDefaultGlobalConfig() {
+  return {
+    fftSize: GLOBAL_PARAM_SPECS.fftSize.default,
+    overlap: GLOBAL_PARAM_SPECS.overlap.default,
+    windowType: GLOBAL_PARAM_SPECS.windowType.default,
+    dryWet: GLOBAL_PARAM_SPECS.dryWet.default,
+  };
+}
+
+/**
+ * @param {{ typedArrays?: boolean }} [options]
+ * @returns {{ presetName: string, global: { fftSize: number, overlap: number, windowType: string, dryWet: number }, chainOrder: string[], modules: Record<string, any> }}
+ */
+export function createDefaultState({ typedArrays = false } = {}) {
+  /** @type {Record<string, any>} */
+  const modules = {};
+  for (let i = 0; i < VALID_MODULE_IDS.length; i++) {
+    const id = VALID_MODULE_IDS[i];
+    modules[id] = createDefaultModuleParams(id, { typedArrays });
+  }
+  return {
+    presetName: 'Default / Bypass',
+    global: createDefaultGlobalConfig(),
+    chainOrder: VALID_MODULE_IDS.slice(),
+    modules,
+  };
+}
+
+export function normalizeChainOrder(order) {
+  const deduped = [];
+  let invalidCount = 0;
+  if (Array.isArray(order)) {
+    for (let i = 0; i < order.length; i++) {
+      const id = order[i];
+      if (typeof id === 'string' && VALID_MODULE_IDS.includes(id)) {
+        if (!deduped.includes(id)) {
+          deduped.push(id);
+        } else {
+          invalidCount++;
+        }
+      } else {
+        invalidCount++;
+      }
+    }
+  } else {
+    invalidCount++;
+  }
+  for (let i = 0; i < VALID_MODULE_IDS.length; i++) {
+    const id = VALID_MODULE_IDS[i];
+    if (!deduped.includes(id)) deduped.push(id);
+  }
+  return { chainOrder: deduped, invalidCount };
+}
+
+/**
+ * @param {any} state
+ * @returns {Record<string, any>}
+ */
+export function cloneState(state) {
+  if (!state || typeof state !== 'object') return createDefaultState();
+  /** @type {Record<string, any>} */
+  const out = {};
+  if (state.presetName !== undefined) out.presetName = state.presetName;
+  if (state.global && typeof state.global === 'object') {
+    out.global = { ...state.global };
+  }
+  if (Array.isArray(state.chainOrder)) {
+    out.chainOrder = state.chainOrder.slice();
+  }
+  if (state.modules && typeof state.modules === 'object') {
+    out.modules = {};
+    const ids = Object.keys(state.modules);
+    for (let i = 0; i < ids.length; i++) {
+      const id = ids[i];
+      const src = state.modules[id];
+      if (!src || typeof src !== 'object') continue;
+      const dst = {};
+      const keys = Object.keys(src);
+      for (let k = 0; k < keys.length; k++) {
+        const key = keys[k];
+        const v = src[key];
+        dst[key] = v instanceof Float32Array ? Array.from(v) : Array.isArray(v) ? v.slice() : v;
+      }
+      out.modules[id] = dst;
+    }
+  }
+  return out;
+}

@@ -9,7 +9,7 @@ import {
   serializePresetJson,
   smoothCurve,
 } from './presets.js';
-import { buildWorkletSource } from './worklet-loader.js';
+import { createSpectralLabWorkletProcessorClass, getWorkletModuleUrl } from './worklet-loader.js';
 
 const { Radix2FFT, createWindowPair, SpectralProcessor, softClip } = createDspBundle();
 
@@ -443,11 +443,15 @@ test('Blur/Freeze cold-start in propagate mode yields coherent, finite phase pro
   assert.ok(frozenPeak > 0.15 && frozenPeak < 0.6, `Expected coherent sustained freeze level, got ${frozenPeak}`);
 });
 
-test('Worklet source code compiles cleanly as valid JS and presets serialize/validate safely', () => {
-  const src = buildWorkletSource();
-  assert.ok(src.includes("registerProcessor('spectral-lab-processor'"));
-  // Syntax check using Function constructor
-  assert.doesNotThrow(() => new Function(src));
+test('Modular AudioWorklet processor instantiates cleanly and presets serialize/validate safely', () => {
+  const workletUrl = getWorkletModuleUrl();
+  assert.ok(typeof workletUrl === 'string' && workletUrl.includes('processor.js'));
+  class MockBase {
+    port = { onmessage: null as any, postMessage: (_m: any) => {} };
+  }
+  const WorkletCtor = createSpectralLabWorkletProcessorClass(MockBase, () => 48000);
+  const proc = new WorkletCtor({ processorOptions: { initialConfig: { fftSize: 1024, overlap: 4, windowType: 'hann' } } });
+  assert.equal(proc.engine.fftSize, 1024);
 
   // Filter curve helpers
   const inv = invertFilterCurve([0, -60, -30]);

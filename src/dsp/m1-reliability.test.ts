@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createDspBundle } from './dsp-core.js';
 import { createDefaultState, cloneState, FACTORY_PRESETS } from './presets.js';
 import { createSeededRng, generateReferenceSignal } from './fixtures.js';
-import { buildWorkletSource } from './worklet-loader.js';
+import { createSpectralLabWorkletProcessorClass } from './worklet-loader.js';
 import { SpectralAudioEngine } from '../audio/engine.js';
 
 const {
@@ -575,8 +575,7 @@ test('M1.7: Parameter bounds unified (delay.feedback <= 0.92), chainOrder dedupl
 // --- M1.8: Transactional AudioWorklet Reconfiguration Protocol ---
 
 test('M1.8: Worklet processor executes transactional configure/fullState/batchParams/resetState and engine ignores stale transactionIds', () => {
-  // Instantiate real compiled worklet class in a mock AudioWorklet environment
-  let RegisteredCtor: any = null;
+  // Instantiate real modular worklet class in a mock AudioWorklet environment
   const posted: any[] = [];
   class MockAudioWorkletProcessor {
     port = {
@@ -584,13 +583,8 @@ test('M1.8: Worklet processor executes transactional configure/fullState/batchPa
       postMessage: (m: any) => posted.push(m),
     };
   }
-  const registerProcessor = (_name: string, ctor: any) => {
-    RegisteredCtor = ctor;
-  };
-  const src = buildWorkletSource();
-  const factory = new Function('AudioWorkletProcessor', 'registerProcessor', 'sampleRate', src);
-  factory(MockAudioWorkletProcessor, registerProcessor, 48000);
-  assert.ok(RegisteredCtor, 'Worklet processor should register cleanly');
+  const RegisteredCtor = createSpectralLabWorkletProcessorClass(MockAudioWorkletProcessor, () => 48000);
+  assert.ok(RegisteredCtor, 'Worklet processor should instantiate cleanly');
 
   const proc = new RegisteredCtor({ processorOptions: { initialConfig: { fftSize: 1024, overlap: 4, windowType: 'hann' } } });
 

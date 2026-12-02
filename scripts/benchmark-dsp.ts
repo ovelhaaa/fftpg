@@ -15,7 +15,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { performance } from 'node:perf_hooks';
 import { createDspBundle } from '../src/dsp/dsp-core.js';
-import { buildWorkletSource } from '../src/dsp/worklet-loader.js';
+import { createSpectralLabWorkletProcessorClass } from '../src/dsp/worklet-loader.js';
 import { FACTORY_PRESETS, createDefaultState, cloneState } from '../src/dsp/presets.js';
 import { DEFAULT_PRNG_SEED, generateReferenceSignal } from '../src/dsp/fixtures.js';
 
@@ -243,18 +243,10 @@ function measureReconfigOverhead(runs: number) {
 }
 
 function measureWorkletTransitionOverhead() {
-  let RegisteredCtor: any = null;
   class MockAudioWorkletProcessor {
     port = { onmessage: null as any, postMessage: (_m: any) => {} };
   }
-  const src = buildWorkletSource();
-  new Function('AudioWorkletProcessor', 'registerProcessor', 'sampleRate', src)(
-    MockAudioWorkletProcessor,
-    (_n: string, ctor: any) => {
-      RegisteredCtor = ctor;
-    },
-    48000
-  );
+  const RegisteredCtor = createSpectralLabWorkletProcessorClass(MockAudioWorkletProcessor, () => 48000);
 
   const proc = new RegisteredCtor({
     processorOptions: { initialConfig: { fftSize: 2048, overlap: 4, windowType: 'hann' } },
@@ -309,11 +301,34 @@ function measureWorkletTransitionOverhead() {
   };
 }
 
+function hashDspSourceTree(rootDir: string): string {
+  const files: string[] = [];
+  function walk(dir: string) {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        walk(full);
+      } else if (entry.isFile() && entry.name.endsWith('.js')) {
+        files.push(full);
+      }
+    }
+  }
+  walk(rootDir);
+  files.sort();
+  const h = crypto.createHash('sha256');
+  for (const f of files) {
+    h.update(path.relative(rootDir, f).replace(/\\/g, '/'));
+    h.update('\0');
+    h.update(fs.readFileSync(f));
+    h.update('\0');
+  }
+  return h.digest('hex').slice(0, 16);
+}
+
 function main() {
   const label = getArg('label', 'm1-1');
   const runs = Math.max(1, parseInt(getArg('runs', '5'), 10) || 5);
-  const coreBuf = fs.readFileSync(path.resolve('src/dsp/dsp-core.js'));
-  const dspCoreSha256 = crypto.createHash('sha256').update(coreBuf).digest('hex').slice(0, 16);
+  const dspCoreSha256 = hashDspSourceTree(path.resolve('src/dsp'));
 
   const scenarios: BenchScenario[] = [
     { id: 'neutral-44k', name: 'Neutral Chain (44.1 kHz, N=2048, ov=4)', sampleRate: 44100, fftSize: 2048, overlap: 4, useSidechain: false, setup: buildIsolated('neutral') },

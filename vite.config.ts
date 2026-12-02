@@ -1,5 +1,6 @@
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
+import esbuild from 'esbuild';
 import fs from 'fs';
 import path from 'path';
 import {defineConfig} from 'vite';
@@ -18,6 +19,32 @@ export default defineConfig(() => {
     plugins: [
       react(),
       tailwindcss(),
+      // Bundles the real modular ES AudioWorkletProcessor (src/audio/worklet/processor.js)
+      // and all its modular DSP imports into a standalone ESM asset for production builds,
+      // compatible with base: './' and zero Function.toString() Blob stringification.
+      {
+        name: 'bundle-modular-audioworklet',
+        apply: 'build',
+        async generateBundle() {
+          const result = await esbuild.build({
+            entryPoints: [path.resolve(__dirname, 'src/audio/worklet/processor.js')],
+            bundle: true,
+            format: 'esm',
+            target: 'es2020',
+            minify: true,
+            write: false,
+          });
+          const output = result.outputFiles && result.outputFiles[0];
+          if (!output) {
+            throw new Error('Failed to bundle modular AudioWorklet processor');
+          }
+          this.emitFile({
+            type: 'asset',
+            fileName: 'assets/spectral-lab-worklet.js',
+            source: output.text,
+          });
+        },
+      },
       // Copies src/assets into dist/ so root-relative URLs like
       // "/src/assets/images/..." (e.g. generate_image output) still resolve
       // in production builds. Do not remove.

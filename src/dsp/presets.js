@@ -3,41 +3,39 @@
  * Maintains full backwards compatibility with v1 (6-module) JSON presets.
  */
 
-export const NUM_BANDS = 64;
-export const MODULE_IDS = [
-  'filter',
-  'quantizer',
-  'blur',
-  'delay',
-  'pitch',
-  'tracer',
-  'decimator',
-  'phase',
-  'pan',
-  'warp',
-  'vocoder',
-];
+import { NUM_BANDS, clamp } from './core/math.js';
+import {
+  VALID_MODULE_IDS,
+  QUANTIZER_SCALES as SCHEMA_QUANTIZER_SCALES,
+  GLOBAL_PARAM_SPECS,
+  MODULE_PARAM_SPECS,
+  createDefaultState as createSchemaDefaultState,
+  normalizeChainOrder,
+  validateParamValue,
+  cloneState as schemaCloneState,
+} from './registry/parameter-schema.js';
+
+export { NUM_BANDS };
+export const MODULE_IDS = VALID_MODULE_IDS.slice();
 
 export const NOTE_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
 
-export const QUANTIZER_SCALES = [
-  { id: 'minorPentatonic', name: 'Pentatônica Menor', intervals: [0, 3, 5, 7, 10] },
-  { id: 'majorPentatonic', name: 'Pentatônica Maior', intervals: [0, 2, 4, 7, 9] },
-  { id: 'naturalMinor', name: 'Menor Natural', intervals: [0, 2, 3, 5, 7, 8, 10] },
-  { id: 'major', name: 'Maior (Jônio)', intervals: [0, 2, 4, 5, 7, 9, 11] },
-  { id: 'dorian', name: 'Dórico', intervals: [0, 2, 3, 5, 7, 9, 10] },
-  { id: 'minor9', name: 'Acorde Menor 9 (m9)', intervals: [0, 2, 3, 7, 10] },
-  { id: 'wholeTone', name: 'Tons Inteiros', intervals: [0, 2, 4, 6, 8, 10] },
-  { id: 'fifthOctave', name: 'Quintas + Oitavas', intervals: [0, 7] },
-];
+const SCALE_DISPLAY_NAMES = Object.freeze({
+  minorPentatonic: 'Pentatônica Menor',
+  majorPentatonic: 'Pentatônica Maior',
+  naturalMinor: 'Menor Natural',
+  major: 'Maior (Jônio)',
+  dorian: 'Dórico',
+  minor9: 'Acorde Menor 9 (m9)',
+  wholeTone: 'Tons Inteiros',
+  fifthOctave: 'Quintas + Oitavas',
+});
 
-const VALID_SCALE_IDS = QUANTIZER_SCALES.map((s) => s.id);
-const VALID_PAN_MODES = ['curve', 'alternate', 'drift'];
-const VALID_WARP_MODES = ['stretch', 'wave', 'mirror'];
-const VALID_WARP_PHASE_MODES = ['vocoder', 'raw'];
-const VALID_VOCODER_MODES = ['classic', 'raw', 'phaseSwap'];
-const VALID_VOCODER_ROUTINGS = ['mainMod', 'sidechainMod'];
-const VALID_VOCODER_BANDS = [8, 16, 24, 32, 48];
+export const QUANTIZER_SCALES = Object.keys(SCHEMA_QUANTIZER_SCALES).map((id) => ({
+  id,
+  name: SCALE_DISPLAY_NAMES[id] || id,
+  intervals: SCHEMA_QUANTIZER_SCALES[id].slice(),
+}));
 
 export const MODULE_META = {
   filter: {
@@ -162,94 +160,13 @@ export function invertFilterCurve(arr) {
 }
 
 export function createDefaultState() {
+  const base = createSchemaDefaultState({ typedArrays: false });
   return {
     version: 2,
     presetName: 'Neutro (Init)',
-    global: {
-      fftSize: 2048,
-      overlap: 4,
-      windowType: 'hann',
-      dryWet: 1.0,
-    },
-    chainOrder: MODULE_IDS.slice(),
-    modules: {
-      filter: {
-        bypass: false,
-        curveDb: createFlatFilterCurve(0),
-      },
-      quantizer: {
-        bypass: true,
-        root: 0,
-        scale: 'minor9',
-        depth: 0.85,
-        sharpness: 0.65,
-      },
-      blur: {
-        bypass: true,
-        attack: 0.05,
-        release: 0.45,
-        freeze: false,
-        phaseMode: 'random',
-      },
-      delay: {
-        bypass: true,
-        curve: createFlatDelayCurve(0.25),
-        feedback: 0.45,
-        spread: 0.0,
-        mix: 0.65,
-      },
-      pitch: {
-        bypass: true,
-        pitchSemitones: 0,
-        freqShiftHz: 0,
-        phaseLock: true,
-      },
-      tracer: {
-        bypass: true,
-        topN: 24,
-        invert: false,
-        contrast: 0.0,
-      },
-      decimator: {
-        bypass: true,
-        gateThresh: 0.0,
-        gateSmooth: 0.5,
-        binGroup: 1,
-        frameHold: 1,
-      },
-      phase: {
-        bypass: true,
-        jitter: 0.0,
-        crush: 0,
-        zeroPhase: false,
-      },
-      pan: {
-        bypass: true,
-        mode: 'curve',
-        width: 0.85,
-        rate: 0.25,
-        curvePan: createFlatPanCurve(0),
-      },
-      warp: {
-        bypass: true,
-        mode: 'stretch',
-        amount: 0.0,
-        pivotHz: 440,
-        lfoRate: 0.0,
-        mix: 1.0,
-        phaseMode: 'vocoder',
-      },
-      vocoder: {
-        bypass: true,
-        mode: 'classic',
-        routing: 'mainMod',
-        bands: 24,
-        formantShift: 0.0,
-        release: 0.035,
-        sibilance: 0.40,
-        mix: 1.0,
-      },
-    },
+    global: base.global,
+    chainOrder: base.chainOrder,
+    modules: base.modules,
   };
 }
 
@@ -847,11 +764,99 @@ export const FACTORY_PRESETS = [
 ];
 
 export function cloneState(state) {
-  return JSON.parse(JSON.stringify(state));
+  const cloned = schemaCloneState(state);
+  if (state && typeof state === 'object' && state.version !== undefined) {
+    cloned.version = state.version;
+  }
+  return cloned;
 }
 
 export function serializePresetJson(state) {
   return JSON.stringify(state, null, 2);
+}
+
+/**
+ * Normalizes and migrates a parsed preset object (v1 6-module, 9-module,
+ * 10-module, or v2 11-module) against the consolidated parameter schema.
+ */
+export function migrateLegacyPresetState(parsed) {
+  if (!parsed || typeof parsed !== 'object' || !parsed.modules || !parsed.global) {
+    throw new Error('Formato incompatível: faltam blocos "global" ou "modules".');
+  }
+
+  const base = createDefaultState();
+
+  base.presetName =
+    typeof parsed.presetName === 'string' && parsed.presetName.trim()
+      ? parsed.presetName.trim().slice(0, 64)
+      : 'Preset Importado';
+
+  // Global parameters validated against GLOBAL_PARAM_SPECS
+  const g = parsed.global;
+  const fftNum = Number(g.fftSize);
+  if (GLOBAL_PARAM_SPECS.fftSize.values.includes(fftNum)) {
+    base.global.fftSize = fftNum;
+  }
+  const ovNum = Number(g.overlap);
+  if (GLOBAL_PARAM_SPECS.overlap.values.includes(ovNum)) {
+    base.global.overlap = ovNum;
+  }
+  if (GLOBAL_PARAM_SPECS.windowType.values.includes(g.windowType)) {
+    base.global.windowType = g.windowType;
+  }
+  const dwNum = Number(g.dryWet);
+  if (Number.isFinite(dwNum)) {
+    base.global.dryWet = clamp(dwNum, GLOBAL_PARAM_SPECS.dryWet.min, GLOBAL_PARAM_SPECS.dryWet.max);
+  }
+
+  // Backwards-compatible chainOrder: preserves existing order and appends missing IDs
+  if (Array.isArray(parsed.chainOrder)) {
+    base.chainOrder = normalizeChainOrder(parsed.chainOrder).chainOrder;
+  }
+
+  // Module parameters validated against MODULE_PARAM_SPECS
+  for (let m = 0; m < VALID_MODULE_IDS.length; m++) {
+    const modId = VALID_MODULE_IDS[m];
+    const srcMod = parsed.modules[modId];
+    if (!srcMod || typeof srcMod !== 'object') continue;
+
+    const specs = MODULE_PARAM_SPECS[modId];
+    const keys = Object.keys(specs);
+    for (let k = 0; k < keys.length; k++) {
+      const key = keys[k];
+      if (!Object.prototype.hasOwnProperty.call(srcMod, key)) continue;
+      const spec = specs[key];
+      const raw = srcMod[key];
+
+      if (spec.type === 'boolean') {
+        base.modules[modId][key] = key === 'phaseLock' ? raw !== false : Boolean(raw);
+      } else if (spec.type === 'enum') {
+        const coerced = typeof spec.values[0] === 'number' ? Math.round(Number(raw)) : raw;
+        const check = validateParamValue(modId, key, coerced);
+        if (check.valid) {
+          base.modules[modId][key] = check.value;
+        }
+      } else if (spec.type === 'int' || spec.type === 'number') {
+        const num = Number(raw);
+        if (!Number.isFinite(num)) continue;
+        // Preserve legacy modulo-12 wrapping for quantizer.root
+        const adjusted = modId === 'quantizer' && key === 'root' ? ((Math.round(num) % 12) + 12) % 12 : num;
+        const check = validateParamValue(modId, key, adjusted);
+        if (check.valid) {
+          base.modules[modId][key] = check.value;
+        }
+      } else if (spec.type === 'array') {
+        if (Array.isArray(raw) && raw.length === spec.length) {
+          base.modules[modId][key] = raw.map((v) => {
+            const num = Number(v);
+            return clamp(Number.isFinite(num) ? num : spec.default, spec.min, spec.max);
+          });
+        }
+      }
+    }
+  }
+
+  return base;
 }
 
 /**
@@ -869,237 +874,5 @@ export function parseAndValidatePresetJson(jsonText) {
   } catch {
     throw new Error('JSON inválido: verifique a sintaxe do arquivo.');
   }
-  if (!parsed || typeof parsed !== 'object' || !parsed.modules || !parsed.global) {
-    throw new Error('Formato incompatível: faltam blocos "global" ou "modules".');
-  }
-
-  const base = createDefaultState();
-
-  const validFft = [512, 1024, 2048, 4096];
-  const validOverlap = [2, 4, 8];
-  const validWin = ['hann', 'blackman', 'rectangular'];
-
-  base.presetName = typeof parsed.presetName === 'string' && parsed.presetName.trim()
-    ? parsed.presetName.trim().slice(0, 64)
-    : 'Preset Importado';
-
-  if (validFft.includes(Number(parsed.global.fftSize))) {
-    base.global.fftSize = Number(parsed.global.fftSize);
-  }
-  if (validOverlap.includes(Number(parsed.global.overlap))) {
-    base.global.overlap = Number(parsed.global.overlap);
-  }
-  if (validWin.includes(parsed.global.windowType)) {
-    base.global.windowType = parsed.global.windowType;
-  }
-  if (Number.isFinite(Number(parsed.global.dryWet))) {
-    base.global.dryWet = Math.max(0, Math.min(1, Number(parsed.global.dryWet)));
-  }
-
-  // Backwards-compatible chainOrder: preserves existing order and appends missing v2 IDs
-  if (Array.isArray(parsed.chainOrder)) {
-    const clean = [];
-    for (const id of parsed.chainOrder) {
-      if (MODULE_IDS.includes(id) && !clean.includes(id)) {
-        clean.push(id);
-      }
-    }
-    for (const id of MODULE_IDS) {
-      if (!clean.includes(id)) clean.push(id);
-    }
-    base.chainOrder = clean;
-  }
-
-  // Filter
-  const pf = parsed.modules.filter;
-  if (pf && typeof pf === 'object') {
-    base.modules.filter.bypass = Boolean(pf.bypass);
-    if (Array.isArray(pf.curveDb) && pf.curveDb.length === NUM_BANDS) {
-      base.modules.filter.curveDb = pf.curveDb.map((v) =>
-        Math.max(-60, Math.min(6, Number.isFinite(Number(v)) ? Number(v) : 0))
-      );
-    }
-  }
-
-  // Quantizer (optional in v1 JSON -> remains bypass: true with safe defaults)
-  const pq = parsed.modules.quantizer;
-  if (pq && typeof pq === 'object') {
-    base.modules.quantizer.bypass = Boolean(pq.bypass);
-    if (Number.isFinite(Number(pq.root))) {
-      base.modules.quantizer.root = ((Math.round(Number(pq.root)) % 12) + 12) % 12;
-    }
-    if (VALID_SCALE_IDS.includes(pq.scale)) {
-      base.modules.quantizer.scale = pq.scale;
-    }
-    if (Number.isFinite(Number(pq.depth))) {
-      base.modules.quantizer.depth = Math.max(0, Math.min(1, Number(pq.depth)));
-    }
-    if (Number.isFinite(Number(pq.sharpness))) {
-      base.modules.quantizer.sharpness = Math.max(0.1, Math.min(1.0, Number(pq.sharpness)));
-    }
-  }
-
-  // Blur
-  const pb = parsed.modules.blur;
-  if (pb && typeof pb === 'object') {
-    base.modules.blur.bypass = Boolean(pb.bypass);
-    if (Number.isFinite(Number(pb.attack))) {
-      base.modules.blur.attack = Math.max(0, Math.min(3, Number(pb.attack)));
-    }
-    if (Number.isFinite(Number(pb.release))) {
-      base.modules.blur.release = Math.max(0, Math.min(3, Number(pb.release)));
-    }
-    base.modules.blur.freeze = Boolean(pb.freeze);
-    base.modules.blur.phaseMode = pb.phaseMode === 'propagate' ? 'propagate' : 'random';
-  }
-
-  // Delay
-  const pd = parsed.modules.delay;
-  if (pd && typeof pd === 'object') {
-    base.modules.delay.bypass = Boolean(pd.bypass);
-    if (Array.isArray(pd.curve) && pd.curve.length === NUM_BANDS) {
-      base.modules.delay.curve = pd.curve.map((v) =>
-        Math.max(0, Math.min(1, Number.isFinite(Number(v)) ? Number(v) : 0.25))
-      );
-    }
-    if (Number.isFinite(Number(pd.feedback))) {
-      base.modules.delay.feedback = Math.max(0, Math.min(0.92, Number(pd.feedback)));
-    }
-    if (Number.isFinite(Number(pd.spread))) {
-      base.modules.delay.spread = Math.max(-1, Math.min(1, Number(pd.spread)));
-    }
-    if (Number.isFinite(Number(pd.mix))) {
-      base.modules.delay.mix = Math.max(0, Math.min(1, Number(pd.mix)));
-    }
-  }
-
-  // Pitch
-  const pp = parsed.modules.pitch;
-  if (pp && typeof pp === 'object') {
-    base.modules.pitch.bypass = Boolean(pp.bypass);
-    if (Number.isFinite(Number(pp.pitchSemitones))) {
-      base.modules.pitch.pitchSemitones = Math.max(-12, Math.min(12, Number(pp.pitchSemitones)));
-    }
-    if (Number.isFinite(Number(pp.freqShiftHz))) {
-      base.modules.pitch.freqShiftHz = Math.max(-500, Math.min(500, Number(pp.freqShiftHz)));
-    }
-    base.modules.pitch.phaseLock = pp.phaseLock !== false;
-  }
-
-  // Tracer
-  const pt = parsed.modules.tracer;
-  if (pt && typeof pt === 'object') {
-    base.modules.tracer.bypass = Boolean(pt.bypass);
-    if (Number.isFinite(Number(pt.topN))) {
-      base.modules.tracer.topN = Math.round(Math.max(1, Math.min(128, Number(pt.topN))));
-    }
-    base.modules.tracer.invert = Boolean(pt.invert);
-    if (Number.isFinite(Number(pt.contrast))) {
-      base.modules.tracer.contrast = Math.max(-1, Math.min(1, Number(pt.contrast)));
-    }
-  }
-
-  // Decimator (optional in v1 JSON -> remains bypass: true)
-  const pdec = parsed.modules.decimator;
-  if (pdec && typeof pdec === 'object') {
-    base.modules.decimator.bypass = Boolean(pdec.bypass);
-    if (Number.isFinite(Number(pdec.gateThresh))) {
-      base.modules.decimator.gateThresh = Math.max(0, Math.min(1, Number(pdec.gateThresh)));
-    }
-    if (Number.isFinite(Number(pdec.gateSmooth))) {
-      base.modules.decimator.gateSmooth = Math.max(0, Math.min(1, Number(pdec.gateSmooth)));
-    }
-    if (Number.isFinite(Number(pdec.binGroup))) {
-      base.modules.decimator.binGroup = Math.round(Math.max(1, Math.min(16, Number(pdec.binGroup))));
-    }
-    if (Number.isFinite(Number(pdec.frameHold))) {
-      base.modules.decimator.frameHold = Math.round(Math.max(1, Math.min(32, Number(pdec.frameHold))));
-    }
-  }
-
-  // Phase
-  const ph = parsed.modules.phase;
-  if (ph && typeof ph === 'object') {
-    base.modules.phase.bypass = Boolean(ph.bypass);
-    if (Number.isFinite(Number(ph.jitter))) {
-      base.modules.phase.jitter = Math.max(0, Math.min(1, Number(ph.jitter)));
-    }
-    if (Number.isFinite(Number(ph.crush))) {
-      base.modules.phase.crush = Math.round(Math.max(0, Math.min(16, Number(ph.crush))));
-    }
-    base.modules.phase.zeroPhase = Boolean(ph.zeroPhase);
-  }
-
-  // Pan (optional in v1 JSON -> remains bypass: true)
-  const ppan = parsed.modules.pan;
-  if (ppan && typeof ppan === 'object') {
-    base.modules.pan.bypass = Boolean(ppan.bypass);
-    if (VALID_PAN_MODES.includes(ppan.mode)) {
-      base.modules.pan.mode = ppan.mode;
-    }
-    if (Number.isFinite(Number(ppan.width))) {
-      base.modules.pan.width = Math.max(0, Math.min(1, Number(ppan.width)));
-    }
-    if (Number.isFinite(Number(ppan.rate))) {
-      base.modules.pan.rate = Math.max(0.05, Math.min(2.0, Number(ppan.rate)));
-    }
-    if (Array.isArray(ppan.curvePan) && ppan.curvePan.length === NUM_BANDS) {
-      base.modules.pan.curvePan = ppan.curvePan.map((v) =>
-        Math.max(-1, Math.min(1, Number.isFinite(Number(v)) ? Number(v) : 0))
-      );
-    }
-  }
-
-  // Warp (optional in pre-warp JSON -> remains bypass: true with safe defaults)
-  const pwarp = parsed.modules.warp;
-  if (pwarp && typeof pwarp === 'object') {
-    base.modules.warp.bypass = Boolean(pwarp.bypass);
-    if (VALID_WARP_MODES.includes(pwarp.mode)) {
-      base.modules.warp.mode = pwarp.mode;
-    }
-    if (Number.isFinite(Number(pwarp.amount))) {
-      base.modules.warp.amount = Math.max(-1, Math.min(1, Number(pwarp.amount)));
-    }
-    if (Number.isFinite(Number(pwarp.pivotHz))) {
-      base.modules.warp.pivotHz = Math.max(80, Math.min(4000, Number(pwarp.pivotHz)));
-    }
-    if (Number.isFinite(Number(pwarp.lfoRate))) {
-      base.modules.warp.lfoRate = Math.max(0, Math.min(2, Number(pwarp.lfoRate)));
-    }
-    if (Number.isFinite(Number(pwarp.mix))) {
-      base.modules.warp.mix = Math.max(0, Math.min(1, Number(pwarp.mix)));
-    }
-    if (VALID_WARP_PHASE_MODES.includes(pwarp.phaseMode)) {
-      base.modules.warp.phaseMode = pwarp.phaseMode;
-    }
-  }
-
-  // Vocoder (optional in pre-vocoder JSON -> remains bypass: true with safe defaults)
-  const pvoc = parsed.modules.vocoder;
-  if (pvoc && typeof pvoc === 'object') {
-    base.modules.vocoder.bypass = Boolean(pvoc.bypass);
-    if (VALID_VOCODER_MODES.includes(pvoc.mode)) {
-      base.modules.vocoder.mode = pvoc.mode;
-    }
-    if (VALID_VOCODER_ROUTINGS.includes(pvoc.routing)) {
-      base.modules.vocoder.routing = pvoc.routing;
-    }
-    if (VALID_VOCODER_BANDS.includes(Math.round(Number(pvoc.bands)))) {
-      base.modules.vocoder.bands = Math.round(Number(pvoc.bands));
-    }
-    if (Number.isFinite(Number(pvoc.formantShift))) {
-      base.modules.vocoder.formantShift = Math.max(-12, Math.min(12, Number(pvoc.formantShift)));
-    }
-    if (Number.isFinite(Number(pvoc.release))) {
-      base.modules.vocoder.release = Math.max(0.005, Math.min(0.5, Number(pvoc.release)));
-    }
-    if (Number.isFinite(Number(pvoc.sibilance))) {
-      base.modules.vocoder.sibilance = Math.max(0, Math.min(1, Number(pvoc.sibilance)));
-    }
-    if (Number.isFinite(Number(pvoc.mix))) {
-      base.modules.vocoder.mix = Math.max(0, Math.min(1, Number(pvoc.mix)));
-    }
-  }
-
-  return base;
+  return migrateLegacyPresetState(parsed);
 }

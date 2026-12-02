@@ -19,6 +19,10 @@ import {
 } from './dsp/presets.js';
 import { ModularRackUI } from './ui/rack.js';
 import { SpectrumCanvas } from './ui/spectrum-canvas.js';
+import {
+  analyzeChainResources,
+  formatResourceBytes,
+} from './dsp/resources/resource-model.js';
 
 function formatClock(sec) {
   const s = Math.max(0, Math.floor(sec || 0));
@@ -134,6 +138,8 @@ class SpectralLabApp {
       specLatency: document.getElementById('spec-latency'),
       specBinRes: document.getElementById('spec-bin-res'),
       specHop: document.getElementById('spec-hop'),
+      specMemActive: document.getElementById('spec-mem-active'),
+      specChainDeps: document.getElementById('spec-chain-deps'),
 
       // Canvas & toolbar
       canvas: document.getElementById('spectrum-canvas'),
@@ -244,6 +250,7 @@ class SpectralLabApp {
           this.state.modules.delay.bypass = false;
           this.engine.setModuleParam('delay', 'bypass', false);
           this.rackUI.syncState(this.state, this.canvasEditMode === 'view' ? null : this.canvasEditMode);
+          this.updateStftSpecs();
         }
         this.engine.setModuleParam('delay', 'curve', curve);
       },
@@ -262,6 +269,7 @@ class SpectralLabApp {
         }
         if (needSync) {
           this.rackUI.syncState(this.state, this.canvasEditMode === 'view' ? null : this.canvasEditMode);
+          this.updateStftSpecs();
         }
         this.engine.setModuleParam('pan', 'curvePan', curvePan);
       },
@@ -272,6 +280,7 @@ class SpectralLabApp {
         this.state.chainOrder = newOrder;
         this.engine.setChainOrder(newOrder);
         this.rackUI.render(this.state, this.canvasEditMode === 'view' ? null : this.canvasEditMode);
+        this.updateStftSpecs();
       },
       onParamChange: (moduleId, key, value) => {
         this.state.modules[moduleId][key] = value;
@@ -291,6 +300,9 @@ class SpectralLabApp {
           (moduleId === 'warp' && key === 'amount')
         ) {
           this.rackUI.syncState(this.state, this.canvasEditMode === 'view' ? null : this.canvasEditMode);
+          if (key === 'bypass') {
+            this.updateStftSpecs();
+          }
         }
       },
       onToggleCanvasEdit: (moduleId) => {
@@ -1041,16 +1053,27 @@ class SpectralLabApp {
   }
 
   updateStftSpecs() {
-    const { fftSize, overlap } = this.state.global;
     const sr = this.sampleRate || 48000;
-    const hop = fftSize / overlap;
-    const latencyMs = ((fftSize - 1) / sr) * 1000;
-    const binHz = sr / fftSize;
+    const report = analyzeChainResources({ sampleRate: sr }, this.state);
+    const { stft, memory, dependencies } = report;
 
     this.dom.srReadout.textContent = `${(sr / 1000).toFixed(1)} kHz`;
-    this.dom.specLatency.textContent = `${latencyMs.toFixed(1)} ms`;
-    this.dom.specBinRes.textContent = `${binHz.toFixed(1)} Hz`;
-    this.dom.specHop.textContent = `${hop} smp`;
+    this.dom.specLatency.textContent = `${stft.latencyMs.toFixed(1)} ms · ${stft.latencySamples}`;
+    this.dom.specBinRes.textContent = `${stft.binResolutionHz.toFixed(1)} Hz`;
+    this.dom.specHop.textContent = `${stft.hopSize} smp · ${stft.framesPerSecond.toFixed(1)} fps`;
+
+    if (this.dom.specMemActive) {
+      this.dom.specMemActive.textContent = `${formatResourceBytes(memory.activeAlgorithmBytes)} / ${formatResourceBytes(memory.runtimeAllocatedBytes)}`;
+      this.dom.specMemActive.title = `Ativa (algoritmo): ${formatResourceBytes(memory.activeAlgorithmBytes)} · Especializada est.: ${formatResourceBytes(memory.estimatedSpecializedBytes)} · Runtime total (11 módulos): ${formatResourceBytes(memory.runtimeAllocatedBytes)}`;
+    }
+    if (this.dom.specChainDeps) {
+      const tags = [];
+      if (dependencies.usesSidechain) tags.push('SC');
+      if (dependencies.usesPhaseVocoder) tags.push('PV');
+      if (dependencies.usesStochastic) tags.push('RNG');
+      this.dom.specChainDeps.textContent = `${dependencies.activeCount}/11 · ${tags.length > 0 ? tags.join('·') : 'Linear'}`;
+      this.dom.specChainDeps.title = `Módulos ativos (${dependencies.activeCount}/11): ${dependencies.activeModules.join(', ') || 'nenhum'}`;
+    }
   }
 
   handleSpectrumMessage(msg) {

@@ -16,7 +16,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createDspBundle } from './dsp-core.js';
-import { buildWorkletSource, WORKLET_TRANSITION_STATES, WORKLET_TIMING_MS } from './worklet-loader.js';
+import { createSpectralLabWorkletProcessorClass, WORKLET_TRANSITION_STATES, WORKLET_TIMING_MS } from './worklet-loader.js';
 import { createDefaultState, FACTORY_PRESETS, cloneState } from './presets.js';
 import { generateReferenceSignal } from './fixtures.js';
 import {
@@ -28,7 +28,6 @@ import {
 const { SpectralProcessor, STATE_POLICIES, IMPLEMENTED_STATE_POLICIES, RESERVED_STATE_POLICIES } = createDspBundle();
 
 function createTestWorklet(sampleRate = 48000, initialConfig: any = { fftSize: 512, overlap: 4, windowType: 'hann', dryWet: 1.0 }) {
-  let RegisteredCtor: any = null;
   const posted: any[] = [];
   class MockAudioWorkletProcessor {
     port = {
@@ -36,14 +35,7 @@ function createTestWorklet(sampleRate = 48000, initialConfig: any = { fftSize: 5
       postMessage: (m: any) => posted.push(m),
     };
   }
-  const src = buildWorkletSource();
-  new Function('AudioWorkletProcessor', 'registerProcessor', 'sampleRate', src)(
-    MockAudioWorkletProcessor,
-    (_name: string, ctor: any) => {
-      RegisteredCtor = ctor;
-    },
-    sampleRate
-  );
+  const RegisteredCtor = createSpectralLabWorkletProcessorClass(MockAudioWorkletProcessor, () => sampleRate);
   const proc = new RegisteredCtor({ processorOptions: { initialConfig } });
   return { proc, posted };
 }
@@ -628,3 +620,217 @@ test('M1.1 Sec 8: compareManifests fails explicitly on missing WAV (never return
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+// ============================================================================
+// M2.0 SECTION 6: Pending WARM_UP Preservation & Event Semantics
+// ============================================================================
+
+test('M2.0 Sec 6: Same-STFT preset arriving during WARM_UP preserves remaining warm-up samples, defers audioReady, and emits transitionComplete after FADE_IN', () => {
+  const sr = 48000;
+  const { proc, posted } = createTestWorklet(sr, { fftSize: 1024, overlap: 4, windowType: 'hann', dryWet: 1.0 });
+  bypassAll(proc.engine);
+
+  const total = sr; // 1 second
+  const inL = new Float32Array(total);
+  const inR = new Float32Array(total);
+  for (let i = 0; i < total; i++) {
+    inL[i] = 0.45 * Math.sin((2 * Math.PI * 300 * i) / sr);
+    inR[i] = 0.45 * Math.sin((2 * Math.PI * 300 * i) / sr + 0.2);
+  }
+
+  const preset4096 = cloneState(createDefaultState());
+  preset4096.global.fftSize = 4096;
+  preset4096.global.overlap = 4;
+  preset4096.global.windowType = 'hann';
+  preset4096.modules.filter.bypass = false;
+  preset4096.modules.delay.feedback = 0.65;
+
+  const triggerSample = 4096;
+  const expectedFadeOut = Math.round((sr * WORKLET_TIMING_MS.stftFadeOutMs) / 1000); // 480
+  const expectedWarmup = 4096 - 1; // 4095
+  const expectedFadeIn = Math.round((sr * WORKLET_TIMING_MS.stftFadeInMs) / 1000); // 576
+
+  let sentPresetMidWarmup = false;
+  let warmupRemainingBeforePreset = 0;
+  let warmupRemainingAfterPreset = 0;
+  let stateAfterPreset = '';
+  let audioReadyAtSample = -1;
+  let settledAtSample = -1;
+
+  const { outL, outR } = feedWorklet(proc, inL, inR, 128, (sampleOffset) => {
+    if (sampleOffset === triggerSample) {
+      proc.port.onmessage({
+        data: {
+          type: 'configure',
+          transactionId: 10,
+          revision: 1,
+          config: { fftSize: 4096, overlap: 4, windowType: 'hann' },
+        },
+      });
+    }
+
+    // Halfway through WARM_UP (~2000 samples left), load a same-STFT 4096 preset AND toggle bypass
+    if (!sentPresetMidWarmup && proc.transitionState === WORKLET_TRANSITION_STATES.WARM_UP && proc.warmupRemaining < 3000) {
+      sentPresetMidWarmup = true;
+      warmupRemainingBeforePreset = proc.warmupRemaining;
+      proc.port.onmessage({
+        data: {
+          type: 'fullState',
+          transactionId: 11,
+          revision: 2,
+          state: preset4096,
+          statePolicy: 'RESET',
+        },
+      });
+      // Also send a topology bypass op while still in WARM_UP
+      proc.port.onmessage({
+        data: {
+          type: 'param',
+          revision: 3,
+          moduleId: 'blur',
+          key: 'bypass',
+          value: false,
+        },
+      });
+      stateAfterPreset = proc.transitionState;
+      warmupRemainingAfterPreset = proc.warmupRemaining;
+    }
+
+    if (audioReadyAtSample < 0 && posted.some((m) => m.type === 'audioReady' && m.transactionId === 11)) {
+      audioReadyAtSample = sampleOffset;
+    }
+    if (settledAtSample < 0 && posted.some((m) => m.type === 'transitionComplete' && m.transactionId === 11)) {
+      settledAtSample = sampleOffset;
+    }
+  });
+
+  assert.equal(sentPresetMidWarmup, true, 'Same-STFT preset must fire mid-WARM_UP');
+  assert.equal(stateAfterPreset, WORKLET_TRANSITION_STATES.WARM_UP, 'Same-STFT preset mid-WARM_UP MUST stay in WARM_UP');
+  assert.equal(
+    warmupRemainingAfterPreset,
+    warmupRemainingBeforePreset,
+    'Remaining WARM_UP samples must be preserved exactly without truncation'
+  );
+
+  // audioReady must NOT fire until full 4095-sample warm-up elapsed
+  assert.ok(
+    audioReadyAtSample >= triggerSample + expectedFadeOut + expectedWarmup,
+    `audioReady fired prematurely during WARM_UP: at=${audioReadyAtSample}, expected>=${triggerSample + expectedFadeOut + expectedWarmup}`
+  );
+  // transitionComplete (settled) must fire only after FADE_IN finishes
+  assert.ok(
+    settledAtSample >= audioReadyAtSample + expectedFadeIn - 128,
+    `transitionComplete must follow audioReady + FADE_IN: ready=${audioReadyAtSample}, settled=${settledAtSample}`
+  );
+  assert.equal(proc.transitionState, WORKLET_TRANSITION_STATES.RUNNING);
+  assert.equal(proc.transitionGain, 1.0);
+  assert.equal(proc.engine.params.delay.feedback, 0.65);
+  assert.equal(proc.engine.params.blur.bypass, false);
+
+  // Entire warm-up window must remain strictly silent
+  const wStart = triggerSample + expectedFadeOut + 1;
+  const wEnd = triggerSample + expectedFadeOut + expectedWarmup - 1;
+  let maxWarmup = 0;
+  for (let i = wStart; i < wEnd; i++) {
+    maxWarmup = Math.max(maxWarmup, Math.abs(outL[i]), Math.abs(outR[i]));
+  }
+  assert.equal(maxWarmup, 0, 'Warm-up silence must remain unbroken after same-STFT preset');
+});
+
+// ============================================================================
+// M2.0 SECTION 7: Causal Preservation of Topological Ops Across Configure
+// ============================================================================
+
+test('M2.0 Sec 7: Configure during FADE_OUT never drops pending chainOrder, bypass, mode, or preset operations', () => {
+  const sr = 48000;
+  const zIn = [new Float32Array(128), new Float32Array(128)];
+  const zOut = [new Float32Array(128), new Float32Array(128)];
+
+  const pump = (proc: any, blocks = 60) => {
+    for (let i = 0; i < blocks; i++) proc.process([zIn], [zOut]);
+  };
+
+  // Case 1: chainOrder -> configure (while FADE_OUT from chainOrder is active)
+  {
+    const { proc } = createTestWorklet(sr, { fftSize: 1024, overlap: 4, windowType: 'hann' });
+    pump(proc, 4);
+    const reversed = proc.engine.chainOrder.slice().reverse();
+    proc.port.onmessage({ data: { type: 'chainOrder', revision: 1, order: reversed } });
+    assert.equal(proc.transitionState, WORKLET_TRANSITION_STATES.FADE_OUT);
+    proc.port.onmessage({
+      data: { type: 'configure', transactionId: 1, revision: 2, config: { fftSize: 2048, overlap: 4, windowType: 'blackman' } },
+    });
+    pump(proc, 50);
+    assert.deepEqual(proc.engine.chainOrder, reversed, 'chainOrder -> configure must preserve chainOrder');
+    assert.equal(proc.engine.fftSize, 2048);
+    assert.equal(proc.engine.windowType, 'blackman');
+  }
+
+  // Case 2: bypass -> configure
+  {
+    const { proc } = createTestWorklet(sr, { fftSize: 1024, overlap: 4, windowType: 'hann' });
+    pump(proc, 4);
+    proc.port.onmessage({ data: { type: 'param', revision: 1, moduleId: 'delay', key: 'bypass', value: false } });
+    assert.equal(proc.transitionState, WORKLET_TRANSITION_STATES.FADE_OUT);
+    proc.port.onmessage({
+      data: { type: 'configure', transactionId: 2, revision: 2, config: { fftSize: 512, overlap: 8, windowType: 'hann' } },
+    });
+    pump(proc, 40);
+    assert.equal(proc.engine.params.delay.bypass, false, 'bypass -> configure must preserve bypass');
+    assert.equal(proc.engine.fftSize, 512);
+    assert.equal(proc.engine.overlap, 8);
+  }
+
+  // Case 3: mode -> configure
+  {
+    const { proc } = createTestWorklet(sr, { fftSize: 1024, overlap: 4, windowType: 'hann' });
+    pump(proc, 4);
+    proc.port.onmessage({ data: { type: 'param', revision: 1, moduleId: 'warp', key: 'mode', value: 'mirror' } });
+    assert.equal(proc.transitionState, WORKLET_TRANSITION_STATES.FADE_OUT);
+    proc.port.onmessage({
+      data: { type: 'configure', transactionId: 3, revision: 2, config: { fftSize: 2048, overlap: 2, windowType: 'hann' } },
+    });
+    pump(proc, 50);
+    assert.equal(proc.engine.params.warp.mode, 'mirror', 'mode -> configure must preserve mode');
+    assert.equal(proc.engine.fftSize, 2048);
+    assert.equal(proc.engine.overlap, 2);
+  }
+
+  // Case 4: configure -> chainOrder -> configure
+  {
+    const { proc } = createTestWorklet(sr, { fftSize: 1024, overlap: 4, windowType: 'hann' });
+    pump(proc, 4);
+    const customOrder = proc.engine.chainOrder.slice().reverse();
+    proc.port.onmessage({
+      data: { type: 'configure', transactionId: 4, revision: 1, config: { fftSize: 512, overlap: 4, windowType: 'hann' } },
+    });
+    proc.port.onmessage({ data: { type: 'chainOrder', revision: 2, order: customOrder } });
+    proc.port.onmessage({
+      data: { type: 'configure', transactionId: 5, revision: 3, config: { fftSize: 4096, overlap: 4, windowType: 'blackman' } },
+    });
+    pump(proc, 70);
+    assert.deepEqual(proc.engine.chainOrder, customOrder, 'configure -> chainOrder -> configure must preserve chainOrder');
+    assert.equal(proc.engine.fftSize, 4096);
+    assert.equal(proc.engine.windowType, 'blackman');
+  }
+
+  // Case 5: preset -> param -> configure AND preset -> chainOrder -> configure
+  {
+    const { proc } = createTestWorklet(sr, { fftSize: 2048, overlap: 4, windowType: 'hann' });
+    pump(proc, 4);
+    const preset = FACTORY_PRESETS[2];
+    const customOrder = preset.state.chainOrder.slice().reverse();
+    proc.port.onmessage({ data: { type: 'fullState', transactionId: 6, revision: 1, state: cloneState(preset.state) } });
+    proc.port.onmessage({ data: { type: 'param', revision: 2, moduleId: 'pitch', key: 'pitchSemitones', value: 11 } });
+    proc.port.onmessage({ data: { type: 'chainOrder', revision: 3, order: customOrder } });
+    proc.port.onmessage({
+      data: { type: 'configure', transactionId: 7, revision: 4, config: { fftSize: 1024, overlap: 8, windowType: 'hann' } },
+    });
+    pump(proc, 50);
+    assert.equal(proc.engine.params.pitch.pitchSemitones, 11);
+    assert.deepEqual(proc.engine.chainOrder, customOrder);
+    assert.equal(proc.engine.fftSize, 1024);
+    assert.equal(proc.engine.overlap, 8);
+  }
+});
+

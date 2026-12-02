@@ -9,7 +9,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { SpectralAudioEngine, ENGINE_STATES } from './engine.js';
-import { buildWorkletSource } from '../dsp/worklet-loader.js';
+import { createSpectralLabWorkletProcessorClass } from '../dsp/worklet-loader.js';
 import { FACTORY_PRESETS, cloneState, createDefaultState } from '../dsp/presets.js';
 
 function createMockWebAudioHarness(options: {
@@ -24,21 +24,16 @@ function createMockWebAudioHarness(options: {
   const createdNodes: any[] = [];
   const createdContexts: any[] = [];
 
-  // Compile real SpectralLabWorkletProcessor class
-  let RegisteredProcessorCtor: any = null;
+  // Instantiate real modular SpectralLabWorkletProcessor class
   class BaseWorkletProcessor {
     port = {
       onmessage: null as any,
       postMessage: (_msg: any) => {},
     };
   }
-  const src = buildWorkletSource();
-  new Function('AudioWorkletProcessor', 'registerProcessor', 'sampleRate', src)(
+  const RegisteredProcessorCtor = createSpectralLabWorkletProcessorClass(
     BaseWorkletProcessor,
-    (_name: string, ctor: any) => {
-      RegisteredProcessorCtor = ctor;
-    },
-    sampleRate
+    () => sampleRate
   );
 
   class MockAudioParam {
@@ -505,3 +500,114 @@ test('M1.1 Sec 7: addModule / node creation failures enter FAILED cleanly, and s
   assert.equal(openContexts.length, 1, 'Aborted start() context must be closed; only 1 open AudioContext should remain');
   assert.equal(openContexts[0].state, 'suspended', 'Remaining AudioContext cleanly suspended on stop()');
 });
+
+// ============================================================================
+// M2.0 SECTIONS 5, 7, 8: 3-Way State Sync, Causal Topology+Configure, STFT Validation
+// ============================================================================
+
+test('M2.0 Sec 5: requestedState, effectiveState, effectiveRevision and real DSP converge across param, dryWet, chainOrder, configure, preset, and out-of-range sanitization', async () => {
+  const harness = createMockWebAudioHarness();
+  const stateSyncEvents: any[] = [];
+  const settledEvents: any[] = [];
+  const engine = new SpectralAudioEngine({
+    AudioContextClass: harness.AudioContextClass,
+    AudioWorkletNodeClass: harness.AudioWorkletNodeClass,
+    createWorkletBlobUrl: harness.createWorkletBlobUrl,
+    onStateSync: (ev: any) => stateSyncEvents.push(ev),
+    onTransitionComplete: (ev: any) => settledEvents.push(ev),
+  });
+
+  try {
+    await engine.start();
+    const node = harness.createdNodes[0];
+    node.pumpBlocks(16);
+
+    // 1. Continuous module param edit -> updates effectiveState & effectiveRevision via stateAck
+    engine.setModuleParam('delay', 'feedback', 0.57);
+    engine.flushPendingParams();
+    assert.equal(engine.effectiveRevision, engine.stateRevision);
+    assert.ok(Math.abs(engine.effectiveState.modules.delay.feedback - 0.57) < 1e-6);
+    assert.ok(Math.abs(node.processor.engine.params.delay.feedback - 0.57) < 1e-6);
+
+    // 2. dryWet edit -> converges across all 3 views
+    engine.setDryWet(0.65);
+    engine.flushPendingParams();
+    assert.equal(engine.effectiveRevision, engine.stateRevision);
+    assert.ok(Math.abs(engine.effectiveState.global.dryWet - 0.65) < 1e-6);
+    assert.ok(Math.abs(node.processor.engine.dryWet - 0.65) < 1e-6);
+
+    // 3. Out-of-range param -> DSP clamps to valid max (delay.feedback max = 0.96), effectiveState reflects real DSP!
+    engine.setModuleParam('delay', 'feedback', 99.0);
+    engine.flushPendingParams();
+    assert.ok(
+      Math.abs(engine.effectiveState.modules.delay.feedback - node.processor.engine.params.delay.feedback) < 1e-6,
+      'effectiveState must mirror exact DSP-sanitized value'
+    );
+    assert.ok(engine.effectiveState.modules.delay.feedback <= 0.96);
+
+    // 4. Topological chainOrder -> configureStft while fading out -> all 3 converge after settle
+    const customOrder = engine.requestedState.chainOrder.slice().reverse();
+    engine.setChainOrder(customOrder);
+    assert.equal(engine.configureStft(1024, 8, 'blackman'), true);
+    node.pumpBlocks(60);
+
+    assert.equal(engine.effectiveRevision, engine.stateRevision);
+    assert.equal(engine.effectiveState.global.fftSize, 1024);
+    assert.equal(engine.effectiveState.global.overlap, 8);
+    assert.equal(engine.effectiveState.global.windowType, 'blackman');
+    assert.deepEqual(engine.effectiveState.chainOrder, customOrder);
+    assert.deepEqual(node.processor.engine.chainOrder, customOrder);
+    assert.equal(node.processor.engine.fftSize, 1024);
+    assert.ok(settledEvents.length >= 1, 'transitionComplete must fire when FADE_IN finishes');
+    assert.ok(stateSyncEvents.length >= 2, 'onStateSync must receive control-rate stateAcks');
+
+    // 5. Full preset recall -> converges cleanly
+    const preset = FACTORY_PRESETS.find((p) => p.id === 'shimmering-drone')!;
+    engine.applyFullState(cloneState(preset.state));
+    node.pumpBlocks(70);
+    assert.equal(engine.effectiveRevision, engine.stateRevision);
+    assert.equal(engine.effectiveState.global.fftSize, preset.state.global.fftSize);
+    assert.equal(engine.effectiveState.modules.blur.bypass, preset.state.modules.blur.bypass);
+    assert.equal(node.processor.engine.params.blur.bypass, preset.state.modules.blur.bypass);
+  } finally {
+    await engine.stop();
+  }
+});
+
+test('M2.0 Sec 8: configureStft rejects invalid fftSize, overlap, and windowType before mutating requestedState or posting to worklet', async () => {
+  const harness = createMockWebAudioHarness();
+  const invalidEvents: any[] = [];
+  const engine = new SpectralAudioEngine({
+    AudioContextClass: harness.AudioContextClass,
+    AudioWorkletNodeClass: harness.AudioWorkletNodeClass,
+    createWorkletBlobUrl: harness.createWorkletBlobUrl,
+    onInvalidConfig: (ev: any) => invalidEvents.push(ev),
+  });
+
+  try {
+    await engine.start();
+    const node = harness.createdNodes[0];
+    node.pumpBlocks(16);
+
+    const revBefore = engine.stateRevision;
+    const reqBefore = cloneState(engine.requestedState);
+    const txBefore = engine.activeTxId;
+
+    assert.equal(engine.configureStft(123, 4, 'hann'), false);
+    assert.equal(engine.configureStft(2048, 3, 'hann'), false);
+    assert.equal(engine.configureStft(2048, 4, 'hamming'), false);
+    assert.equal(engine.configureStft({ fftSize: NaN, overlap: 4, windowType: 'hann' }), false);
+    assert.equal(engine.configureStft({ fftSize: 2048, overlap: 16, windowType: 'hann' }), false);
+    assert.equal(engine.configureStft({ fftSize: 2048, overlap: 4, windowType: '' }), false);
+    assert.equal(engine.configureStft(null as any, 4, 'hann'), false);
+
+    assert.equal(engine.stateRevision, revBefore, 'Invalid configureStft must NOT increment stateRevision');
+    assert.equal(engine.activeTxId, txBefore, 'Invalid configureStft must NOT create a transaction');
+    assert.deepEqual(engine.requestedState.global, reqBefore.global, 'Invalid configureStft must NOT mutate requestedState');
+    assert.equal(node.processor.engine.fftSize, reqBefore.global.fftSize);
+    assert.equal(invalidEvents.length, 7, 'Each invalid call must report via onInvalidConfig');
+  } finally {
+    await engine.stop();
+  }
+});
+

@@ -1,0 +1,338 @@
+/**
+ * Analytical Resource Model for Spectral Lab (M2 Sec 24–27)
+ *
+ * Computes deterministic, architecture-independent analytical estimates of:
+ * - STFT latency, hop rate, frequency bin resolution, and frame cadence
+ * - Typed-array memory footprint across STFT rings, windows, FFT tables,
+ *   SpectralFrameContext, visualization buffers, and all 11 modules
+ * - Clean separation between:
+ *   1. runtimeAllocatedBytes   — full 11-module JS playground allocation
+ *   2. activeAlgorithmBytes    — shared STFT/frame + only active (non-bypassed) modules
+ *   3. estimatedSpecializedBytes — hypothetical specialized serial chain (omits inactive
+ *      modules, visualization accumulators, unused sidechain buffers, and reuses scratch
+ *      memory across sequential modules)
+ *
+ * Strict integrity rule (M2 Sec 4 & Sec 26):
+ * - NEVER fabricates ARM Cortex cycles, MCU SRAM/Flash budgets, or real-time CPU %.
+ * - Unmodeled operation counts are explicitly reported as `null`.
+ */
+
+import { NUM_BANDS } from '../core/math.js';
+import {
+  VALID_MODULE_IDS,
+  createDefaultState,
+  validateStftConfig,
+} from '../registry/parameter-schema.js';
+import { MODULE_REGISTRY } from '../registry/module-registry.js';
+
+const F32 = Float32Array.BYTES_PER_ELEMENT; // 4
+const I32 = Int32Array.BYTES_PER_ELEMENT; // 4
+const U32 = Uint32Array.BYTES_PER_ELEMENT; // 4
+
+function normalizeStftInput(config) {
+  const sampleRate =
+    config && typeof config.sampleRate === 'number' && Number.isFinite(config.sampleRate) && config.sampleRate > 0
+      ? config.sampleRate
+      : 48000;
+  const fftSize = config && config.fftSize !== undefined ? config.fftSize : 2048;
+  const overlap = config && config.overlap !== undefined ? config.overlap : 4;
+  const windowType = config && config.windowType !== undefined ? config.windowType : 'hann';
+
+  const check = validateStftConfig(fftSize, overlap, windowType);
+  if (!check.valid) {
+    throw new Error(`Invalid STFT config for resource analysis: ${check.reason}`);
+  }
+  return { sampleRate, fftSize, overlap, windowType };
+}
+
+/**
+ * Computes exact analytical STFT metrics and shared buffer inventory.
+ */
+export function analyzeStftResources(config) {
+  const { sampleRate, fftSize, overlap, windowType } = normalizeStftInput(config);
+
+  const hopSize = fftSize / overlap;
+  const numBins = (fftSize >> 1) + 1;
+  const ringSize = fftSize * 2;
+  const latencySamples = fftSize - 1;
+  const latencyMs = (latencySamples / sampleRate) * 1000;
+  const binResolutionHz = sampleRate / fftSize;
+  const framesPerSecond = sampleRate / hopSize;
+  const hopDurationMs = (hopSize / sampleRate) * 1000;
+
+  // Exact shared typed-array inventory matching src/dsp/core/{stft,fft,spectral-frame}.js
+  const stereoRingsBytes = 2 * 3 * ringSize * F32; // inputRing, outputRing, dryDelayRing (L+R)
+  const windowsBytes = 2 * fftSize * F32; // winA, winS
+  const fftTablesBytes = fftSize * U32 + 2 * (fftSize >> 1) * F32; // bitRev, cosTable, sinTable
+  const mainFftScratchBytes = 2 * fftSize * F32; // fftRe, fftIm
+
+  const scRingBytes = ringSize * F32; // scInputRing
+  const scFftScratchBytes = 2 * fftSize * F32; // scFftRe, scFftIm
+
+  const mainFrameBytes = 4 * numBins * F32; // magL, phaseL, magR, phaseR
+  const scFrameBytes = 2 * numBins * F32; // scMag, scPhase
+
+  const omegaTableBytes = numBins * F32; // shared.omega
+  const bandMapBytes = numBins * (I32 + I32 + F32); // binBandLow, binBandHigh, binBandFrac
+  const visBytes = 4 * numBins * F32; // visPre, visPost, visPreAccum, visPostAccum
+
+  const stftMainBytes = stereoRingsBytes + windowsBytes + fftTablesBytes + mainFftScratchBytes;
+  const stftSidechainBytes = scRingBytes + scFftScratchBytes;
+  const stftCoreBytes = stftMainBytes + stftSidechainBytes;
+
+  const frameContextBytes = mainFrameBytes + scFrameBytes;
+  const sharedTablesBytes = omegaTableBytes + bandMapBytes;
+
+  const totalSharedRuntimeBytes =
+    stftCoreBytes + frameContextBytes + sharedTablesBytes + visBytes;
+
+  const sharedBuffers = [
+    { name: 'stft.stereoRings (in/out/dry L+R)', category: 'persistent', scope: 'main', bytes: stereoRingsBytes },
+    { name: 'stft.windows (winA, winS)', category: 'coefficients', scope: 'main', bytes: windowsBytes },
+    { name: 'fft.tables (bitRev, cos, sin)', category: 'coefficients', scope: 'main', bytes: fftTablesBytes },
+    { name: 'stft.fftScratch (fftRe, fftIm)', category: 'scratch', scope: 'main', bytes: mainFftScratchBytes },
+    { name: 'frame.mainPolar (mag/phase L+R)', category: 'scratch', scope: 'main', bytes: mainFrameBytes },
+    { name: 'shared.omega (expected phase advance)', category: 'coefficients', scope: 'main', bytes: omegaTableBytes },
+    { name: 'shared.logBandMap (64-band LUT)', category: 'coefficients', scope: 'main', bytes: bandMapBytes },
+    { name: 'stft.scInputRing (sidechain B)', category: 'persistent', scope: 'sidechain', bytes: scRingBytes },
+    { name: 'stft.scFftScratch (scFftRe/Im)', category: 'scratch', scope: 'sidechain', bytes: scFftScratchBytes },
+    { name: 'frame.sidechainPolar (scMag/scPhase)', category: 'scratch', scope: 'sidechain', bytes: scFrameBytes },
+    { name: 'runtime.visualizer (visPre/Post/Accum)', category: 'runtime-only', scope: 'visualizer', bytes: visBytes },
+  ];
+
+  return {
+    sampleRate,
+    fftSize,
+    overlap,
+    windowType,
+    hopSize,
+    numBins,
+    ringSize,
+    latencySamples,
+    latencyMs,
+    binResolutionHz,
+    framesPerSecond,
+    hopDurationMs,
+    breakdown: {
+      stftMainBytes,
+      stftSidechainBytes,
+      stftCoreBytes,
+      mainFrameBytes,
+      scFrameBytes,
+      frameContextBytes,
+      sharedTablesBytes,
+      visBytes,
+      totalSharedRuntimeBytes,
+    },
+    sharedBuffers,
+  };
+}
+
+function extractNormalizedChainInput(configArg, stateOrIR) {
+  const defaults = createDefaultState({ typedArrays: false });
+
+  // Support Spectral IR directly
+  if (stateOrIR && typeof stateOrIR === 'object' && stateOrIR.kind === 'fftpg.spectral-ir') {
+    const cfg = normalizeStftInput({
+      sampleRate: configArg && configArg.sampleRate ? configArg.sampleRate : 48000,
+      fftSize: stateOrIR.stft.fftSize,
+      overlap: stateOrIR.stft.overlap,
+      windowType: stateOrIR.stft.windowType,
+    });
+    const modulesParams = {};
+    for (let i = 0; i < VALID_MODULE_IDS.length; i++) {
+      const id = VALID_MODULE_IDS[i];
+      modulesParams[id] = { ...defaults.modules[id], bypass: true };
+    }
+    const chainOrder = [];
+    for (let i = 0; i < stateOrIR.chain.length; i++) {
+      const node = stateOrIR.chain[i];
+      chainOrder.push(node.id);
+      modulesParams[node.id] = {
+        ...modulesParams[node.id],
+        ...node.parameters,
+        bypass: !node.enabled,
+      };
+    }
+    for (let i = 0; i < VALID_MODULE_IDS.length; i++) {
+      const id = VALID_MODULE_IDS[i];
+      if (!chainOrder.includes(id)) chainOrder.push(id);
+    }
+    return { config: cfg, chainOrder, modulesParams };
+  }
+
+  // Runtime or preset state
+  const st = stateOrIR && typeof stateOrIR === 'object' ? stateOrIR : defaults;
+  const g = st.global && typeof st.global === 'object' ? st.global : defaults.global;
+  const cfg = normalizeStftInput({
+    sampleRate: (configArg && configArg.sampleRate) || (st.sampleRate) || 48000,
+    fftSize: (configArg && configArg.fftSize) !== undefined ? configArg.fftSize : g.fftSize,
+    overlap: (configArg && configArg.overlap) !== undefined ? configArg.overlap : g.overlap,
+    windowType: (configArg && configArg.windowType) !== undefined ? configArg.windowType : g.windowType,
+  });
+
+  const chainOrder = Array.isArray(st.chainOrder) ? st.chainOrder.slice() : VALID_MODULE_IDS.slice();
+  const modulesParams = {};
+  for (let i = 0; i < VALID_MODULE_IDS.length; i++) {
+    const id = VALID_MODULE_IDS[i];
+    modulesParams[id] = {
+      ...defaults.modules[id],
+      ...(st.modules && st.modules[id] ? st.modules[id] : {}),
+    };
+  }
+  return { config: cfg, chainOrder, modulesParams };
+}
+
+/**
+ * Analyzes full-chain analytical resources with explicit shared-buffer deduplication
+ * and separation of runtime vs active vs hypothetical specialized footprints.
+ */
+export function analyzeChainResources(configOrSampleRate, stateOrIR) {
+  const { config, chainOrder, modulesParams } = extractNormalizedChainInput(
+    configOrSampleRate,
+    stateOrIR
+  );
+
+  const stft = analyzeStftResources(config);
+  const deps = MODULE_REGISTRY.inspectChainDependencies(chainOrder, modulesParams);
+
+  /** @type {Record<string, any>} */
+  const perModule = {};
+  const orderedModuleReports = [];
+
+  let allModulesPersistentBytes = 0;
+  let allModulesScratchBytes = 0;
+  let allModulesCoeffBytes = 0;
+
+  let activeModulesPersistentBytes = 0;
+  let activeModulesScratchBytes = 0;
+  let activeModulesCoeffBytes = 0;
+  let maxActiveModuleScratchBytes = 0;
+
+  // Parameter curve storage in JS runtime (filter.curveDb, delay.curve, pan.curvePan = 3 * 64 * 4 B)
+  const paramCurvesRuntimeBytes = 3 * NUM_BANDS * F32;
+
+  for (let i = 0; i < VALID_MODULE_IDS.length; i++) {
+    const id = VALID_MODULE_IDS[i];
+    const modDef = MODULE_REGISTRY.get(id);
+    const params = modulesParams[id];
+    const active = !params.bypass;
+    const est = modDef.estimateResources(config, params);
+
+    const persistentBytes = est.persistentBytes || 0;
+    const scratchBytes = est.scratchBytes || 0;
+    const coefficientBytes = est.coefficientBytes || 0;
+    const totalBytes = persistentBytes + scratchBytes + coefficientBytes;
+
+    allModulesPersistentBytes += persistentBytes;
+    allModulesScratchBytes += scratchBytes;
+    allModulesCoeffBytes += coefficientBytes;
+
+    if (active) {
+      activeModulesPersistentBytes += persistentBytes;
+      activeModulesScratchBytes += scratchBytes;
+      activeModulesCoeffBytes += coefficientBytes;
+      if (scratchBytes > maxActiveModuleScratchBytes) {
+        maxActiveModuleScratchBytes = scratchBytes;
+      }
+    }
+
+    const details = { ...(est.details || {}) };
+    if (est.maxDelayFrames !== undefined) details.maxDelayFrames = est.maxDelayFrames;
+    if (est.buffers !== undefined) details.buffers = est.buffers;
+    if (est.complexityClass !== undefined) details.complexityClass = est.complexityClass;
+
+    const report = {
+      id,
+      name: modDef.descriptor.name,
+      active,
+      stateful: modDef.descriptor.stateful,
+      stochastic: modDef.descriptor.stochastic,
+      usesSidechain: modDef.descriptor.usesSidechain,
+      persistentBytes,
+      scratchBytes,
+      coefficientBytes,
+      totalBytes,
+      // Explicitly null: no fabricated ARM cycle or CPU % estimates
+      opsPerFrameEstimate: null,
+      details,
+    };
+    perModule[id] = report;
+    orderedModuleReports.push(report);
+  }
+
+  const allModulesTotalBytes =
+    allModulesPersistentBytes + allModulesScratchBytes + allModulesCoeffBytes;
+  const activeModulesTotalBytes =
+    activeModulesPersistentBytes + activeModulesScratchBytes + activeModulesCoeffBytes;
+
+  // 1. Full JS playground runtime allocation (all 11 modules + STFT + sidechain + vis + param curves)
+  const runtimeAllocatedBytes =
+    stft.breakdown.totalSharedRuntimeBytes + allModulesTotalBytes + paramCurvesRuntimeBytes;
+
+  // 2. Active algorithm footprint (shared STFT/frame/tables + sidechain only if used + active modules only)
+  const sharedActiveBytes =
+    stft.breakdown.stftMainBytes +
+    stft.breakdown.mainFrameBytes +
+    stft.breakdown.sharedTablesBytes +
+    (deps.usesSidechain ? stft.breakdown.stftSidechainBytes + stft.breakdown.scFrameBytes : 0);
+
+  const activeAlgorithmBytes = sharedActiveBytes + activeModulesTotalBytes;
+
+  // 3. Hypothetical specialized serial chain:
+  //    Omits inactive modules, visualization buffers, unused sidechain buffers,
+  //    and reuses a single scratch pool sized to the largest active module scratch.
+  const estimatedSpecializedBytes =
+    sharedActiveBytes +
+    activeModulesPersistentBytes +
+    activeModulesCoeffBytes +
+    maxActiveModuleScratchBytes;
+
+  return {
+    config,
+    stft,
+    dependencies: deps,
+    memory: {
+      runtimeAllocatedBytes,
+      activeAlgorithmBytes,
+      estimatedSpecializedBytes,
+      sharedRuntimeBytes: stft.breakdown.totalSharedRuntimeBytes,
+      sharedActiveBytes,
+      paramCurvesRuntimeBytes,
+      allModules: {
+        persistentBytes: allModulesPersistentBytes,
+        scratchBytes: allModulesScratchBytes,
+        coefficientBytes: allModulesCoeffBytes,
+        totalBytes: allModulesTotalBytes,
+      },
+      activeModules: {
+        persistentBytes: activeModulesPersistentBytes,
+        scratchBytes: activeModulesScratchBytes,
+        coefficientBytes: activeModulesCoeffBytes,
+        maxScratchBytes: maxActiveModuleScratchBytes,
+        totalBytes: activeModulesTotalBytes,
+      },
+      sharedBuffersDeduplicated: true,
+    },
+    modules: perModule,
+    orderedModules: orderedModuleReports,
+    // Strictly null per M2 Sec 4 & Sec 26 (never fabricate cycles or CPU %)
+    opsPerFrameEstimate: null,
+    notes: [
+      'Analytical typed-array memory estimate; excludes JS engine object headers and GC overhead.',
+      'Shared STFT, FFT, SpectralFrameContext, omega, and logBandMap buffers are deduplicated and never double-counted per module.',
+      'opsPerFrameEstimate is intentionally null; no ARM cycle counts or CPU percentages are fabricated.',
+    ],
+  };
+}
+
+export function formatResourceBytes(bytes) {
+  if (typeof bytes !== 'number' || !Number.isFinite(bytes) || bytes < 0) return '0 B';
+  if (bytes >= 1024 * 1024) {
+    return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+  }
+  if (bytes >= 1024) {
+    return `${(bytes / 1024).toFixed(1)} KB`;
+  }
+  return `${Math.round(bytes)} B`;
+}

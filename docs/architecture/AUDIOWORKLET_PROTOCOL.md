@@ -1,45 +1,39 @@
-# Arquitetura — Protocolo Transacional Main Thread ↔ AudioWorklet
+# Arquitetura — Protocolo Transacional Main Thread ↔ AudioWorklet (M1.1 + M2)
 
-## 1. Modelo Canônico de Estado na Main Thread (`src/audio/engine.js`)
+## 1. Runtime AudioWorklet Modular em ES Modules (M2)
+
+Na M2 foi eliminada a geração de código via `createDspBundle.toString()` + `Blob URL`. O AudioWorklet agora executa módulos ES reais:
+
+- `src/audio/worklet/protocol.js`: constantes de mensagens, estados de transição (`WORKLET_TRANSITION_STATES`), tempos em ms (`WORKLET_TIMING_MS`) e helpers control-rate (`cloneControlValue`, `snapshotParamsOnly`, `buildAppliedPayload`).
+- `src/audio/worklet/transitions.js`: `WorkletTransitionController` — máquina de estados controlada por amostras (`RUNNING -> FADE_OUT -> APPLY_CONFIGURATION -> WARM_UP -> FADE_IN -> RUNNING`) usando `isTopologicalParameter()` de `src/dsp/registry/parameter-schema.js`.
+- `src/audio/worklet/processor.js`: entrypoint ES real que importa diretamente `SpectralProcessor` e `WorkletTransitionController`, auto-registrando `'spectral-lab-processor'` no navegador e exportando `createSpectralLabWorkletProcessorClass` para testes determinísticos em Node.js (zero `eval`/`new Function`).
+- `src/dsp/worklet-loader.js`: resolve `src/audio/worklet/processor.js` em Vite Dev e `./spectral-lab-worklet.js` (bundle ESM autocontido emitido em `dist/assets/` pelo plugin `bundle-modular-audioworklet` no `vite.config.ts`) em produção (`base: './'`).
+
+## 2. Modelo Canônico de Estado e Sincronização 3-Way (M2.0 Sec 5 & Sec 8)
+
 O `SpectralAudioEngine` mantém a fonte única de verdade da sessão:
-- `requestedState`: snapshot completo e imutável do estado desejado pela UI/usuário (global STFT, `dryWet`, `chainOrder`, todos os 11 módulos).
-- `effectiveState`: último estado confirmado pelo AudioWorklet.
+- `requestedState`: snapshot completo e imutável do estado desejado pela UI/usuário.
+- `effectiveState`: último estado confirmado pelo AudioWorklet, atualizado tanto em `configured` quanto em `stateAck` control-rate.
 - `stateRevision` / `effectiveRevision`: contadores monotônicos de revisão.
-- `reconfigTxCounter` / `activeTxId`: identificadores monotônicos de transação.
-- `pendingTransactions`: mapa `transactionId -> { revision, snapshot, applied, ready }`.
+- **Validação estrita antes de mutação**: `configureStft()` valida `(fftSize, overlap, windowType)` via `validateStftConfig()` de `parameter-schema.js` **antes** de mutar `requestedState` ou incrementar `stateRevision`. Entradas inválidas disparam `onInvalidConfig` e retornam `false` sem poluir o estado canônico.
 
-Nenhuma mutação posterior na UI pode corromper uma mensagem já enviada: toda mensagem transacional envia um clone imutável (`cloneState()`).
+## 3. Ordenação Causal Única & Preservação de `WARM_UP` (M2.0 Sec 6 & Sec 7)
 
-## 2. Ordenação Causal Semântica
-Na M1.1 foi removida a heurística frágil de `setTimeout(11ms)` e `queuedReconfigBuilder`.
-- **Antes de enviar `configure` ou `chainOrder` ou `resetState`**: `flushPendingParams()` descarrega imediatamente qualquer edição pendente de slider em `pendingParamUpdates`.
-- **Antes de enviar `fullState`**: `_clearPendingParamQueue()` descarta atualizações obsoletas anteriores ao novo preset, pois o snapshot completo de `fullState` já representa o novo estado canônico.
-- **Durante `FADE_OUT` no Worklet**: mensagens `param`, `batchParams`, `dryWet`, `chainOrder` e `configure` que chegam enquanto uma transição anterior ainda está em fade-out são enfileiradas em `postTransitionOps` e executadas **imediatamente após** a transição pendente aplicar sua configuração; um `fullState` mais recente substitui a transição pendente e limpa `postTransitionOps`.
+- **Fila causal única (`pendingOps`)**: durante `FADE_OUT`, todas as operações (`configure`, `chainOrder`, `param`, `batchParams`, `dryWet`, `resetState`) são preservadas em ordem estrita de chegada na mesma fila causal; um `configure` posterior nunca descarta `chainOrder`, `bypass`, `mode` ou `param` pendentes. Um `fullState` mais recente substitui a fila anterior.
+- **Preservação de `WARM_UP`**: se um `fullState` same-STFT ou troca topológica chegar enquanto o motor ainda está em `WARM_UP` (ex.: após FFT `1024 -> 4096`), `warmupRemaining` é **preservado integralmente** e `audioReady` é adiado até o término real do warm-up.
 
-## 3. Confirmação em Duas Fases (Applied vs Audio Ready)
-O protocolo distingue claramente quando uma configuração foi aplicada no motor DSP e quando o áudio válido já atravessou o warm-up STFT:
+## 4. Confirmações Distintas do Protocolo
 
 | Mensagem Worklet → Main | Campos Principais | Semântica |
 | --- | --- | --- |
-| `configured` | `{ transactionId, status: 'applied', config, latencySamples, transitionType }` | Configuração/preset aplicada no `SpectralProcessor`; em mudanças STFT o áudio ainda está mudo em `WARM_UP`. |
-| `audioReady` | `{ transactionId, status: 'ready', config, latencySamples, transitionType }` | `WARM_UP` concluído (`>= latencySamples` amostras processadas) e `FADE_IN` iniciado (áudio válido saindo). |
-| `diagnostics` | `{ transactionId, diagnostics, transition }` | Snapshot sob demanda de diagnósticos DSP e estado atual da máquina de transição. |
-| `spectrum` | `{ pre, post, peakIn, peakOut, peakSc }` | Telemetria visual ~30 Hz (zero alocações no caminho de áudio). |
+| `configured` | `{ transactionId, revision, status: 'applied', config, latencySamples, transitionType, applied }` | Configuração/preset aplicada estruturalmente no `SpectralProcessor` (com snapshot/deltas sanitizados em `applied`); em mudanças STFT o áudio ainda permanece mudo em `WARM_UP`. |
+| `audioReady` | `{ transactionId, revision, status: 'ready', config, latencySamples, warmupSamples, fadeInSamples, transitionType }` | `WARM_UP` concluído (`>= latencySamples` amostras processadas) e saída válida iniciando `FADE_IN`. |
+| `transitionComplete` | `{ transactionId, revision, status: 'settled', config, latencySamples, transitionType }` | Rampa de `FADE_IN` concluída e ganho de transição estabilizado em `1.0` (`RUNNING`). |
+| `stateAck` | `{ revision, applied }` | Confirmação control-rate para mutações não transacionais (`param`, `batchParams`, `dryWet`, `chainOrder`) mantendo `effectiveState` e `effectiveRevision` sincronizados com valores sanitizados/clampados pelo DSP. |
+| `diagnostics` | `{ transactionId, diagnostics }` | Snapshot sob demanda de contadores diagnósticos do DSP. |
+| `spectrum` | `{ pre, post, fftSize, sampleRate, peakIn, peakOut, peakSc }` | Telemetria visual ~30 Hz (zero alocações no caminho de áudio). |
 
-### Regras de Descarte e Watchdog
-- Mensagens com `transactionId < activeTxId` são **estritamente ignoradas** (proteção contra confirmações obsoletas fora de ordem).
-- Um watchdog limitado (`transactionTimeoutMs`, padrão `2500 ms`) monitora a transação ativa e invoca `onTransactionTimeout` caso o worklet deixe de responder durante `RUNNING`/`RECOVERING`, sem travar a UI.
+## 5. Ciclo de Vida do Motor & Recuperação Real de Falhas
 
-## 4. Ciclo de Vida do Motor & Recuperação Real de Falhas
-Estados explícitos exportados em `ENGINE_STATES`:
-- `IDLE` → `STARTING` → `RUNNING` → `STOPPING` → `IDLE`
-- `FAILED` (em falha de `addModule`, criação de `AudioWorkletNode`, ou `onprocessorerror`)
-- `RECOVERING` (durante substituição controlada do nó ou reconstrução completa do grafo)
-
-### Política de Recuperação (`_handleWorkletFailure` / `recoverWorklet`)
-1. Ao receber `onprocessorerror`, o nó quebrado é imediatamente silenciado, desconectado e seus handlers (`onmessage`, `onprocessorerror`) são limpos (`_detachAndDisposeWorkletNode()`).
-2. O motor tenta **no máximo 1 recuperação automática** (`autoRecoveryAttempted`), evitando loops infinitos em caso de falha persistente.
-3. Prefere substituição leve do `AudioWorkletNode` sobre o `AudioContext` saudável (preservando `MediaStream` / arquivos decodificados sem duplicação), com fallback para reconstrução completa do contexto.
-4. O estado canônico completo (`requestedState`) é restaurado com `forceWarmup: true`.
-5. Se ocorrer uma segunda falha, o motor permanece em `FAILED` e a UI exibe o botão explícito **Recuperar Motor DSP** para tentativa manual.
-6. Corridas de `start()` / `stop()` usam `lifecycleGen` e `startInFlightGen` para cancelar inicializações obsoletas e fechar contextos abortados sem nós fantasmas.
+Estados explícitos em `ENGINE_STATES`: `IDLE`, `STARTING`, `RUNNING`, `STOPPING`, `FAILED`, `RECOVERING`.
+- `onprocessorerror` desconecta e descarta o nó quebrado imediatamente (`_detachAndDisposeWorkletNode()`), executa **no máximo 1 tentativa automática** (`autoRecoveryAttempted`), prefere substituição leve do `AudioWorkletNode` preservando `MediaStream`/buffers decodificados, restaura `requestedState` com `forceWarmup: true` e oferece botão manual **Recuperar Motor DSP** em caso de falha persistente.

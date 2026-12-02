@@ -14,8 +14,12 @@
  *   without duplicate nodes, listeners, timers, or leaked MediaStreams
  */
 
-import { createWorkletBlobUrl } from '../dsp/worklet-loader.js';
+import { getWorkletModuleUrl } from '../dsp/worklet-loader.js';
 import { cloneState, createDefaultState } from '../dsp/presets.js';
+import {
+  GLOBAL_PARAM_SPECS,
+  validateStftConfig,
+} from '../dsp/registry/parameter-schema.js';
 
 export const ENGINE_STATES = Object.freeze({
   IDLE: 'IDLE',
@@ -25,6 +29,12 @@ export const ENGINE_STATES = Object.freeze({
   FAILED: 'FAILED',
   RECOVERING: 'RECOVERING',
 });
+
+export const VALID_STFT_FFT_SIZES = GLOBAL_PARAM_SPECS.fftSize.values;
+export const VALID_STFT_OVERLAPS = GLOBAL_PARAM_SPECS.overlap.values;
+export const VALID_STFT_WINDOW_TYPES = GLOBAL_PARAM_SPECS.windowType.values;
+
+export { validateStftConfig };
 
 function safeSetTimeout(fn, ms) {
   return globalThis.setTimeout(fn, ms);
@@ -43,7 +53,8 @@ export class SpectralAudioEngine {
     // Optional DI overrides for deterministic Node.js integration tests
     this._AudioContextClass = callbacks.AudioContextClass || null;
     this._AudioWorkletNodeClass = callbacks.AudioWorkletNodeClass || null;
-    this._createWorkletBlobUrl = callbacks.createWorkletBlobUrl || createWorkletBlobUrl;
+    this._createWorkletBlobUrl =
+      callbacks.getWorkletModuleUrl || callbacks.createWorkletBlobUrl || getWorkletModuleUrl;
     this._txTimeoutMs = typeof callbacks.transactionTimeoutMs === 'number'
       ? callbacks.transactionTimeoutMs
       : 2500;
@@ -140,7 +151,8 @@ export class SpectralAudioEngine {
     this.activeTxId = 0;
     this.lastAppliedTxId = 0;
     this.lastAudioReadyTxId = 0;
-    this.pendingTransactions = new Map(); // txId -> { revision, snapshot, applied, ready }
+    this.lastTransitionCompleteTxId = 0;
+    this.pendingTransactions = new Map(); // txId -> { revision, snapshot, applied, ready, settled }
     this.txTimeoutTimer = null;
 
     // Lifecycle & async race protection generation counters (M1.9 / M1.1 Sec 7)
@@ -151,9 +163,10 @@ export class SpectralAudioEngine {
     this.fileDecodeGen = 0;
     this.scFileDecodeGen = 0;
 
-    // Coalesced high-rate parameter update queue (M1.9 / M1.1 Sec 4)
+    // Coalesced high-rate parameter update queue (M1.9 / M1.1 Sec 4 / M2.0 Sec 5)
     this.pendingParamUpdates = new Map(); // `${moduleId}:${key}` -> { moduleId, key, value }
     this.pendingDryWet = null;
+    this.pendingParamRevision = 0;
     this.paramFlushScheduled = false;
     this.paramFlushHandle = null;
     this.paramFlushUsesRaf = false;
@@ -247,6 +260,7 @@ export class SpectralAudioEngine {
     this._cancelParamFlushSchedule();
     this.pendingParamUpdates.clear();
     this.pendingDryWet = null;
+    this.pendingParamRevision = 0;
   }
 
   clearReconfigTimers() {
@@ -373,6 +387,10 @@ export class SpectralAudioEngine {
         this.handleWorkletConfigured(msg);
       } else if (msg.type === 'audioReady') {
         this.handleWorkletAudioReady(msg);
+      } else if (msg.type === 'transitionComplete') {
+        this.handleWorkletTransitionComplete(msg);
+      } else if (msg.type === 'stateAck') {
+        this.handleWorkletStateAck(msg);
       } else if (msg.type === 'diagnostics' && this.callbacks.onDiagnostics) {
         this.callbacks.onDiagnostics(msg);
       }
@@ -395,14 +413,19 @@ export class SpectralAudioEngine {
     this.ctx = freshCtx;
     this.workletModuleLoaded = false;
 
-    const blobUrl = this._createWorkletBlobUrl();
+    const workletUrl = this._createWorkletBlobUrl();
     try {
       try {
-        await freshCtx.audioWorklet.addModule(blobUrl);
+        await freshCtx.audioWorklet.addModule(workletUrl);
       } finally {
-        if (typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function' && typeof blobUrl === 'string') {
+        if (
+          typeof URL !== 'undefined' &&
+          typeof URL.revokeObjectURL === 'function' &&
+          typeof workletUrl === 'string' &&
+          workletUrl.startsWith('blob:')
+        ) {
           try {
-            URL.revokeObjectURL(blobUrl);
+            URL.revokeObjectURL(workletUrl);
           } catch {
             // ignore
           }
@@ -780,7 +803,84 @@ export class SpectralAudioEngine {
     }
   }
 
-  // --- Two-Phase Worklet Confirmations (M1.1 Sec 3.3 & Sec 4) ---
+  // --- Confirmed DSP Delta Application & Protocol Confirmations (M1.1 + M2.0 Sec 5/6) ---
+
+  _applyConfirmedDeltaToEffectiveState(applied) {
+    if (!applied || typeof applied !== 'object') return;
+    if (applied.fullSnapshot && typeof applied.fullSnapshot === 'object') {
+      const snap = applied.fullSnapshot;
+      if (snap.config) {
+        this.effectiveState.global.fftSize = snap.config.fftSize;
+        this.effectiveState.global.overlap = snap.config.overlap;
+        this.effectiveState.global.windowType = snap.config.windowType;
+      }
+      if (typeof snap.dryWet === 'number') {
+        this.effectiveState.global.dryWet = snap.dryWet;
+      }
+      if (Array.isArray(snap.chainOrder)) {
+        this.effectiveState.chainOrder = snap.chainOrder.slice();
+      }
+      if (snap.modules && typeof snap.modules === 'object') {
+        for (const id of Object.keys(snap.modules)) {
+          if (!this.effectiveState.modules[id]) {
+            this.effectiveState.modules[id] = {};
+          }
+          const src = snap.modules[id];
+          const dst = this.effectiveState.modules[id];
+          for (const key of Object.keys(src)) {
+            dst[key] = Array.isArray(src[key]) ? src[key].slice() : src[key];
+          }
+        }
+      }
+    }
+    if (applied.config && typeof applied.config === 'object') {
+      this.effectiveState.global.fftSize = applied.config.fftSize;
+      this.effectiveState.global.overlap = applied.config.overlap;
+      this.effectiveState.global.windowType = applied.config.windowType;
+      this.effectiveConfig = {
+        fftSize: applied.config.fftSize,
+        overlap: applied.config.overlap,
+        windowType: applied.config.windowType,
+      };
+      this.currentStftSig = { ...this.effectiveConfig };
+    }
+    if (typeof applied.dryWet === 'number') {
+      this.effectiveState.global.dryWet = applied.dryWet;
+    }
+    if (Array.isArray(applied.chainOrder)) {
+      this.effectiveState.chainOrder = applied.chainOrder.slice();
+    }
+    if (Array.isArray(applied.updates)) {
+      for (let i = 0; i < applied.updates.length; i++) {
+        const u = applied.updates[i];
+        if (!u || typeof u !== 'object') continue;
+        if (!this.effectiveState.modules[u.moduleId]) {
+          this.effectiveState.modules[u.moduleId] = {};
+        }
+        this.effectiveState.modules[u.moduleId][u.key] = Array.isArray(u.value)
+          ? u.value.slice()
+          : u.value;
+      }
+    }
+  }
+
+  handleWorkletStateAck(msg) {
+    const rev = typeof msg.revision === 'number' ? msg.revision : 0;
+    if (rev > 0 && rev < this.effectiveRevision) {
+      return;
+    }
+    this._applyConfirmedDeltaToEffectiveState(msg.applied);
+    if (rev > this.effectiveRevision) {
+      this.effectiveRevision = rev;
+    }
+    if (this.callbacks.onStateSync) {
+      this.callbacks.onStateSync({
+        revision: this.effectiveRevision,
+        effectiveState: this.effectiveState,
+        applied: msg.applied || null,
+      });
+    }
+  }
 
   handleWorkletConfigured(msg) {
     const txId = typeof msg.transactionId === 'number' ? msg.transactionId : 0;
@@ -802,6 +902,9 @@ export class SpectralAudioEngine {
         windowType: cfg.windowType,
       };
       this.currentStftSig = { ...this.effectiveConfig };
+      this.effectiveState.global.fftSize = cfg.fftSize;
+      this.effectiveState.global.overlap = cfg.overlap;
+      this.effectiveState.global.windowType = cfg.windowType;
     }
 
     if (txId > 0) {
@@ -809,8 +912,11 @@ export class SpectralAudioEngine {
       const entry = this.pendingTransactions.get(txId);
       if (entry) {
         entry.applied = true;
-        if (entry.snapshot) {
+        if (entry.snapshot && !(msg.applied && msg.applied.fullSnapshot)) {
+          // Baseline from entry snapshot only when worklet didn't provide an authoritative fullSnapshot
           this.effectiveState = cloneState(entry.snapshot);
+        }
+        if (entry.revision > this.effectiveRevision) {
           this.effectiveRevision = entry.revision;
         }
         // Clean up superseded older entries
@@ -818,6 +924,15 @@ export class SpectralAudioEngine {
           if (key < txId) this.pendingTransactions.delete(key);
         }
       }
+    }
+
+    // Apply authoritative DSP-sanitized snapshot & any causally drained trailing updates
+    if (msg.applied) {
+      this._applyConfirmedDeltaToEffectiveState(msg.applied);
+    }
+    const msgRev = typeof msg.revision === 'number' ? msg.revision : 0;
+    if (msgRev > this.effectiveRevision) {
+      this.effectiveRevision = msgRev;
     }
 
     if (this.callbacks.onConfigured) {
@@ -855,7 +970,20 @@ export class SpectralAudioEngine {
     }
   }
 
-  // --- Coalesced Worklet Messaging with Strict Causal Ordering (M1.1 Sec 4) ---
+  handleWorkletTransitionComplete(msg) {
+    const txId = typeof msg.transactionId === 'number' ? msg.transactionId : 0;
+    if (txId > 0 && this.activeTxId > 0 && txId < this.activeTxId) {
+      return;
+    }
+    if (txId > 0) {
+      this.lastTransitionCompleteTxId = Math.max(this.lastTransitionCompleteTxId, txId);
+    }
+    if (this.callbacks.onTransitionComplete) {
+      this.callbacks.onTransitionComplete(msg);
+    }
+  }
+
+  // --- Coalesced Worklet Messaging with Strict Causal Ordering (M1.1 Sec 4 / M2.0 Sec 5) ---
 
   _scheduleParamFlush() {
     if (this.paramFlushScheduled) return;
@@ -884,11 +1012,13 @@ export class SpectralAudioEngine {
 
     const updates = hasParams ? Array.from(this.pendingParamUpdates.values()) : [];
     const dryWet = this.pendingDryWet;
+    const revision = this.pendingParamRevision || this.stateRevision;
     this.pendingParamUpdates.clear();
     this.pendingDryWet = null;
+    this.pendingParamRevision = 0;
 
     if (!this.workletNode) return;
-    const msg = { type: 'batchParams', updates };
+    const msg = { type: 'batchParams', revision, updates };
     if (dryWet !== null) {
       msg.dryWet = dryWet;
     }
@@ -905,6 +1035,7 @@ export class SpectralAudioEngine {
       snapshot: cloneState(immutableSnapshot),
       applied: false,
       ready: false,
+      settled: false,
     });
     this.workletNode.port.postMessage({
       type: 'fullState',
@@ -931,20 +1062,40 @@ export class SpectralAudioEngine {
 
   configureStft(fftSizeOrObj, overlap, windowType) {
     let fftSize = fftSizeOrObj;
+    let nextOverlap = overlap;
+    let nextWindow = windowType;
+
     if (fftSizeOrObj && typeof fftSizeOrObj === 'object') {
-      fftSize = fftSizeOrObj.fftSize ?? this.requestedState.global.fftSize;
-      overlap = fftSizeOrObj.overlap ?? this.requestedState.global.overlap;
-      windowType = fftSizeOrObj.windowType ?? this.requestedState.global.windowType;
+      fftSize = fftSizeOrObj.fftSize !== undefined ? fftSizeOrObj.fftSize : this.requestedState.global.fftSize;
+      nextOverlap = fftSizeOrObj.overlap !== undefined ? fftSizeOrObj.overlap : this.requestedState.global.overlap;
+      nextWindow = fftSizeOrObj.windowType !== undefined ? fftSizeOrObj.windowType : this.requestedState.global.windowType;
+    } else {
+      if (nextOverlap === undefined) nextOverlap = this.requestedState.global.overlap;
+      if (nextWindow === undefined) nextWindow = this.requestedState.global.windowType;
     }
+
+    // M2.0 Sec 8: Validate STFT configuration BEFORE mutating requestedState or bumping revision!
+    const check = validateStftConfig(fftSize, nextOverlap, nextWindow);
+    if (!check.valid) {
+      if (this.callbacks.onInvalidConfig) {
+        this.callbacks.onInvalidConfig({
+          method: 'configureStft',
+          reason: check.reason,
+          input: { fftSize, overlap: nextOverlap, windowType: nextWindow },
+        });
+      }
+      return false;
+    }
+
     // 1. Update canonical requestedState immediately (preserving all modules & chainOrder!)
     this.requestedState.global.fftSize = fftSize;
-    this.requestedState.global.overlap = overlap;
-    this.requestedState.global.windowType = windowType;
+    this.requestedState.global.overlap = nextOverlap;
+    this.requestedState.global.windowType = nextWindow;
     this.stateRevision++;
-    this.requestedConfig = { fftSize, overlap, windowType };
-    this.currentStftSig = { fftSize, overlap, windowType };
+    this.requestedConfig = { fftSize, overlap: nextOverlap, windowType: nextWindow };
+    this.currentStftSig = { fftSize, overlap: nextOverlap, windowType: nextWindow };
 
-    if (!this.workletNode) return;
+    if (!this.workletNode) return true;
 
     // 2. Flush any earlier parameter edits BEFORE dispatching configure so causal order is exact
     this.flushPendingParams();
@@ -958,44 +1109,62 @@ export class SpectralAudioEngine {
       snapshot: cloneState(this.requestedState),
       applied: false,
       ready: false,
+      settled: false,
     });
     this.workletNode.port.postMessage({
       type: 'configure',
       transactionId: txId,
       revision,
-      config: { fftSize, overlap, windowType },
+      config: { fftSize, overlap: nextOverlap, windowType: nextWindow },
       fftSize,
-      overlap,
-      windowType,
+      overlap: nextOverlap,
+      windowType: nextWindow,
       resetState: true,
     });
     this._armTransactionWatchdog(txId);
+    return true;
   }
 
   setDryWet(value) {
-    this.requestedState.global.dryWet = value;
+    if (typeof value !== 'number' || !Number.isFinite(value)) {
+      if (this.callbacks.onInvalidConfig) {
+        this.callbacks.onInvalidConfig({ method: 'setDryWet', reason: `dryWet inválido: ${String(value)}`, input: value });
+      }
+      return false;
+    }
+    const clamped = Math.max(0, Math.min(1, value));
+    this.requestedState.global.dryWet = clamped;
     this.stateRevision++;
-    if (!this.workletNode) return;
-    this.pendingDryWet = value;
+    if (!this.workletNode) return true;
+    this.pendingDryWet = clamped;
+    this.pendingParamRevision = this.stateRevision;
     this._scheduleParamFlush();
+    return true;
   }
 
   setChainOrder(order) {
-    const clonedOrder = Array.isArray(order) ? order.slice() : order;
-    if (Array.isArray(clonedOrder)) {
-      this.requestedState.chainOrder = clonedOrder.slice();
-      this.stateRevision++;
+    if (!Array.isArray(order)) {
+      if (this.callbacks.onInvalidConfig) {
+        this.callbacks.onInvalidConfig({ method: 'setChainOrder', reason: 'chainOrder deve ser um array', input: order });
+      }
+      return false;
     }
-    if (!this.workletNode) return;
+    const clonedOrder = order.slice();
+    this.requestedState.chainOrder = clonedOrder.slice();
+    this.stateRevision++;
+    if (!this.workletNode) return true;
     // Flush earlier param edits first so chainOrder applies in exact causal order
     this.flushPendingParams();
     this.workletNode.port.postMessage({
       type: 'chainOrder',
+      revision: this.stateRevision,
       order: clonedOrder,
     });
+    return true;
   }
 
   setModuleParam(moduleId, key, value) {
+    if (typeof moduleId !== 'string' || typeof key !== 'string') return false;
     const clonedValue = Array.isArray(value) ? value.slice() : value;
     // Always mutate canonical requestedState immediately so latest user intent is never lost
     if (this.requestedState.modules && this.requestedState.modules[moduleId]) {
@@ -1005,14 +1174,16 @@ export class SpectralAudioEngine {
     }
     this.stateRevision++;
 
-    if (!this.workletNode) return;
+    if (!this.workletNode) return true;
     // Coalesce high-rate updates preserving final value per (moduleId, key)
     this.pendingParamUpdates.set(`${moduleId}:${key}`, {
       moduleId,
       key,
       value: clonedValue,
     });
+    this.pendingParamRevision = this.stateRevision;
     this._scheduleParamFlush();
+    return true;
   }
 
   applyFullState(state, statePolicy = 'RESET') {
