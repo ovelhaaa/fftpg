@@ -347,6 +347,65 @@ function main() {
     { id: 'iso-warp', name: 'Isolated: Stretch & Warp', sampleRate: 48000, fftSize: 2048, overlap: 4, useSidechain: false, setup: buildIsolated('warp', { mode: 'stretch', amount: 0.55, lfoRate: 0.25 }) },
     { id: 'iso-vocoder', name: 'Isolated: Vocoder Classic + Sidechain B', sampleRate: 48000, fftSize: 1024, overlap: 4, useSidechain: true, setup: buildIsolated('vocoder', { mode: 'classic', routing: 'mainMod', bands: 24 }) },
 
+    // --- M3 Creative Spectral Operations Benchmarks (Sec 57) ---
+    { id: 'm3-math-mag', name: 'M3 Math: Magnitude (Geometric Mean + SC)', sampleRate: 48000, fftSize: 2048, overlap: 4, useSidechain: true, setup: buildIsolated('math', { operation: 'geometricMean', amount: 1.0, normalization: 'energyMatch' }) },
+    { id: 'm3-math-complex', name: 'M3 Math: Complex (Complex Multiply + SC)', sampleRate: 48000, fftSize: 2048, overlap: 4, useSidechain: true, setup: buildIsolated('math', { operation: 'complexMultiply', amount: 1.0, normalization: 'mask01', phaseMode: 'complex' }) },
+    { id: 'm3-morph-linear', name: 'M3 Morph: Linear (+ SC)', sampleRate: 48000, fftSize: 2048, overlap: 4, useSidechain: true, setup: buildIsolated('morph', { mode: 'linear', morph: 0.5, phaseMode: 'energyWeighted' }) },
+    { id: 'm3-morph-log', name: 'M3 Morph: Logarithmic (+ SC)', sampleRate: 48000, fftSize: 2048, overlap: 4, useSidechain: true, setup: buildIsolated('morph', { mode: 'log', morph: 0.5, phaseMode: 'energyWeighted' }) },
+    { id: 'm3-morph-envelope', name: 'M3 Morph: Envelope (+ SC)', sampleRate: 48000, fftSize: 2048, overlap: 4, useSidechain: true, setup: buildIsolated('morph', { mode: 'envelope', morph: 0.65, envResolution: 24, envSmooth: 2 }) },
+    { id: 'm3-morph-detail', name: 'M3 Morph: Detail (+ SC)', sampleRate: 48000, fftSize: 2048, overlap: 4, useSidechain: true, setup: buildIsolated('morph', { mode: 'detail', morph: 0.65, envResolution: 24, envSmooth: 2 }) },
+    { id: 'm3-contrast-enhance', name: 'M3 Contrast: Enhance Peaks (Linked)', sampleRate: 48000, fftSize: 2048, overlap: 4, useSidechain: false, setup: buildIsolated('contrast', { mode: 'enhancePeaks', amount: 0.85, contrast: 2.1, stereoMode: 'linked' }) },
+    { id: 'm3-contrast-reveal', name: 'M3 Contrast: Reveal Details (Linked)', sampleRate: 48000, fftSize: 2048, overlap: 4, useSidechain: false, setup: buildIsolated('contrast', { mode: 'revealDetails', amount: 0.85, contrast: 1.9, stereoMode: 'linked' }) },
+
+    // M3 FFT / Overlap / SampleRate matrix
+    { id: 'm3-morph-env-n512-ov2', name: 'M3 Morph Envelope (48k, N=512, ov=2)', sampleRate: 48000, fftSize: 512, overlap: 2, useSidechain: true, setup: buildIsolated('morph', { mode: 'envelope', morph: 0.65 }) },
+    { id: 'm3-morph-env-n1024-ov4', name: 'M3 Morph Envelope (48k, N=1024, ov=4)', sampleRate: 48000, fftSize: 1024, overlap: 4, useSidechain: true, setup: buildIsolated('morph', { mode: 'envelope', morph: 0.65 }) },
+    { id: 'm3-morph-env-n4096-ov4', name: 'M3 Morph Envelope (48k, N=4096, ov=4)', sampleRate: 48000, fftSize: 4096, overlap: 4, useSidechain: true, setup: buildIsolated('morph', { mode: 'envelope', morph: 0.65 }) },
+    { id: 'm3-contrast-ov8', name: 'M3 Contrast Enhance (48k, N=2048, ov=8)', sampleRate: 48000, fftSize: 2048, overlap: 8, useSidechain: false, setup: buildIsolated('contrast', { mode: 'enhancePeaks', amount: 0.85, contrast: 2.1 }) },
+    { id: 'm3-morph-env-44k', name: 'M3 Morph Envelope (44.1k, N=2048, ov=4)', sampleRate: 44100, fftSize: 2048, overlap: 4, useSidechain: true, setup: buildIsolated('morph', { mode: 'envelope', morph: 0.65 }) },
+    { id: 'm3-morph-env-96k', name: 'M3 Morph Envelope (96k, N=2048, ov=4)', sampleRate: 96000, fftSize: 2048, overlap: 4, useSidechain: true, setup: buildIsolated('morph', { mode: 'envelope', morph: 0.65 }) },
+
+    // M3 Combos (shared single Sidechain B FFT!)
+    {
+      id: 'm3-combo-math-morph',
+      name: 'M3 Combo: Math + Morph (Shared 1x SC FFT)',
+      sampleRate: 48000,
+      fftSize: 2048,
+      overlap: 4,
+      useSidechain: true,
+      setup: (engine) => {
+        const st = createDefaultState();
+        for (const id of Object.keys(st.modules)) (st.modules as any)[id].bypass = !['math', 'morph'].includes(id);
+        engine.applyFullState(st);
+      },
+    },
+    {
+      id: 'm3-combo-math-morph-vocoder',
+      name: 'M3 Combo: Math + Morph + Vocoder (Shared 1x SC FFT)',
+      sampleRate: 48000,
+      fftSize: 2048,
+      overlap: 4,
+      useSidechain: true,
+      setup: (engine) => {
+        const st = createDefaultState();
+        for (const id of Object.keys(st.modules)) (st.modules as any)[id].bypass = !['math', 'morph', 'vocoder'].includes(id);
+        engine.applyFullState(st);
+      },
+    },
+    {
+      id: 'm3-combo-math-morph-contrast',
+      name: 'M3 Combo: Math + Morph + Contrast (48 kHz)',
+      sampleRate: 48000,
+      fftSize: 2048,
+      overlap: 4,
+      useSidechain: true,
+      setup: (engine) => {
+        const st = createDefaultState();
+        for (const id of Object.keys(st.modules)) (st.modules as any)[id].bypass = !['math', 'morph', 'contrast'].includes(id);
+        engine.applyFullState(st);
+      },
+    },
+
     {
       id: 'combo-pitch-warp',
       name: 'Combo: Pitch + Warp (48 kHz)',
@@ -380,8 +439,8 @@ function main() {
       },
     },
     {
-      id: 'all-11-active-48k',
-      name: 'Stress: All 11 Modules Active (48 kHz, N=2048, ov=4)',
+      id: 'all-14-active-48k',
+      name: 'Stress: All 14 Modules Active (48 kHz, N=2048, ov=4)',
       sampleRate: 48000,
       fftSize: 2048,
       overlap: 4,
@@ -396,8 +455,8 @@ function main() {
       },
     },
     {
-      id: 'all-11-active-96k',
-      name: 'Stress: All 11 Modules Active (96 kHz, N=2048, ov=4)',
+      id: 'all-14-active-96k',
+      name: 'Stress: All 14 Modules Active (96 kHz, N=2048, ov=4)',
       sampleRate: 96000,
       fftSize: 2048,
       overlap: 4,
