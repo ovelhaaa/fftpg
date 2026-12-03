@@ -1679,10 +1679,10 @@ function applyPresetWithFactoryAssets(engine: any, presetId: string, sampleRate 
   const preset = FACTORY_PRESETS.find((p) => p.id === presetId)!;
   const cloned = cloneState(preset.state);
   engine.applyFullState(cloned);
-  if (preset.factoryMemorySlots && engine.memoryBank) {
+  if (preset.factoryMemorySlots && typeof engine.importMemoryAsset === 'function') {
     const fftSize = cloned.global.fftSize || 2048;
     for (const [slotId, kind] of Object.entries(preset.factoryMemorySlots)) {
-      engine.memoryBank.importSlotAsset(slotId, buildFactoryMemoryAsset(kind, fftSize, sampleRate), { isFactory: true });
+      engine.importMemoryAsset(slotId, buildFactoryMemoryAsset(kind, fftSize, sampleRate), { isFactory: true });
     }
   }
   return cloned;
