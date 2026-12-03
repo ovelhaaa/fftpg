@@ -39,6 +39,12 @@ import {
   blendPhaseEnergyWeighted,
   buildFreqRangeMask,
 } from '../core/spectral-interpolation.js';
+import {
+  SPECTRAL_SOURCE_IDS,
+  createSpectralSourceDescriptor,
+  resolveSpectralSource,
+  isSourcePhaseCompatible,
+} from '../core/spectral-source-provider.js';
 
 const F32 = Float32Array.BYTES_PER_ELEMENT;
 const I32 = Int32Array.BYTES_PER_ELEMENT;
@@ -72,6 +78,17 @@ export const MATH_PARAM_SPECS = Object.freeze({
   bypass: Object.freeze({
     type: 'boolean',
     default: true,
+    unit: null,
+    mutability: 'topological',
+    smoothing: null,
+    affectsResources: false,
+    requiresReset: false,
+    isTopological: true,
+  }),
+  source: Object.freeze({
+    type: 'enum',
+    values: SPECTRAL_SOURCE_IDS,
+    default: 'liveB',
     unit: null,
     mutability: 'topological',
     smoothing: null,
@@ -263,6 +280,8 @@ export function prepareMath(config, _shared, parameters) {
       hasScaleHistory: false,
       hasCompHistory: false,
       lastSourceValid: false,
+      lastSourceId: 'liveB',
+      lastSourceRevision: -1,
     },
     scratch: {
       bScaled: new Float32Array(numBins),
@@ -271,6 +290,7 @@ export function prepareMath(config, _shared, parameters) {
       bandScratchA: new Float32Array(MAX_ENV_BANDS),
       bandScratchB: new Float32Array(MAX_ENV_BANDS),
       complexPair: new Float32Array(2),
+      sourceDesc: createSpectralSourceDescriptor(),
     },
     coefficients: {
       freqMask: new Float32Array(numBins).fill(1.0),
@@ -328,7 +348,7 @@ export function onMathParamChange(state, parameters, key) {
     if (key === 'freqMin' || key === 'freqMax') {
       state.persistent.hasCompHistory = false;
     }
-  } else if (key === 'normalization' || key === 'operation') {
+  } else if (key === 'normalization' || key === 'operation' || key === 'source') {
     state.persistent.hasEnvHistory = false;
     state.persistent.hasScaleHistory = false;
     state.persistent.hasCompHistory = false;
@@ -388,8 +408,11 @@ function computeMagnitudeOp(op, a, bVal, bMask, floor, maxGain) {
 }
 
 export function processMath(frame, state, parameters, context) {
-  // Absent sidechain B policy (M3 Sec 35): safe passthrough of A + reset incompatible histories
-  if (!frame.sidechain || !frame.sidechain.connected || !frame.sidechain.valid) {
+  const sourceId = parameters.source || 'liveB';
+  const src = resolveSpectralSource(sourceId, frame, context && context.memoryBank, state.scratch.sourceDesc);
+
+  // Absent / empty source policy (M3 Sec 35 / M4 Sec 23): safe passthrough of A + reset incompatible histories
+  if (!src.valid || !src.magnitude) {
     if (state.persistent.lastSourceValid) {
       state.persistent.hasEnvHistory = false;
       state.persistent.hasScaleHistory = false;
@@ -397,6 +420,17 @@ export function processMath(frame, state, parameters, context) {
       state.persistent.lastSourceValid = false;
     }
     return;
+  }
+
+  if (
+    state.persistent.lastSourceId !== src.sourceId ||
+    (!src.isLiveSidechain && state.persistent.lastSourceRevision !== src.revision)
+  ) {
+    state.persistent.hasEnvHistory = false;
+    state.persistent.hasScaleHistory = false;
+    state.persistent.hasCompHistory = false;
+    state.persistent.lastSourceId = src.sourceId;
+    state.persistent.lastSourceRevision = src.revision;
   }
   state.persistent.lastSourceValid = true;
 
@@ -412,8 +446,17 @@ export function processMath(frame, state, parameters, context) {
   const rawBGain = useSmoothed ? state.persistent.smoothedBGain : parameters.bGain;
   const bGain = clamp(Number.isFinite(rawBGain) ? rawBGain : 1.0, 0, 4.0);
   const op = parameters.operation || 'multiply';
+  const isComplexOp = COMPLEX_MATH_OPERATIONS.has(op);
+  const hasPhase = isSourcePhaseCompatible(src);
+
+  // Compatibility matrix (M4 Sec 23): never fabricate phase for magnitude/envelope-only memory in complex ops
+  if (isComplexOp && !hasPhase) {
+    return;
+  }
+
   const normMode = parameters.normalization || 'mask01';
-  const phaseMode = parameters.phaseMode || 'phaseA';
+  const rawPhaseMode = parameters.phaseMode || 'phaseA';
+  const phaseMode = hasPhase ? rawPhaseMode : 'phaseA';
   const floor = clamp(Number(parameters.floor) || 0.05, 0.001, 0.5);
   const maxGain = clamp(Number(parameters.maxGain) || 4.0, 1.0, 16.0);
   const outputComp = Boolean(parameters.outputComp);
@@ -424,8 +467,8 @@ export function processMath(frame, state, parameters, context) {
   const phaseL = frame.phaseL;
   const magR = frame.magR;
   const phaseR = frame.phaseR;
-  const scMag = frame.sidechain.mag;
-  const scPhase = frame.sidechain.phase;
+  const scMag = src.magnitude;
+  const scPhase = hasPhase ? src.phase : phaseL;
   const diagnostics = context ? context.diagnostics : null;
 
   const fftRefScale = fftSize * frame.coherentGain * 0.5;
@@ -471,7 +514,6 @@ export function processMath(frame, state, parameters, context) {
   }
 
   const isMaskOp = MASK_MATH_OPERATIONS.has(op);
-  const isComplexOp = COMPLEX_MATH_OPERATIONS.has(op);
 
   if (isMaskOp || normMode === 'mask01') {
     if (normMode === 'raw') {
@@ -712,5 +754,5 @@ export const mathModule = Object.freeze({
   estimateResources: estimateMathResources,
   stepFrameSmoother: stepMathSmoother,
   onParamChange: onMathParamChange,
-  requiresSidechain: () => true,
+  requiresSidechain: (params) => !params || !params.source || params.source === 'liveB',
 });
