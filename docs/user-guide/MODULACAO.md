@@ -27,6 +27,11 @@ Toda modulação do **FFT Playground** roda em áudio determinístico dentro do 
 - **SEQ 1 e SEQ 2**: Grade gráfica clicável/arrastável de até 16 passos com Swing livre de deriva, Glide, Probabilidade e Política de Skip (`hold`, `zero`, `skip`).
 - **Spectral Memory Sequencer (`memSeq`)**: Alterna entre os slots `M1..M8` em 5 modos de transição distintos (`step`, `crossfade`, `magnitudeMorph`, `envelopeMorph`, `hold`).
 
-## 7. Triggers Musicais & Web MIDI
-- Até **16 rotas de Trigger** conectando eventos musicais (`spectralFluxThreshold`, `clockDivision`, `env1Threshold`, `manual`, `midiNoteOn`, etc.) a ações como `selectiveFreezeCapture`, `bloomHold`, `memoryCapture` e disparos `lfo1Trigger..lfo4Trigger`.
+## 7. Triggers Musicais, Comandos M7 & Web MIDI
+- Até **16 rotas de Trigger** conectando eventos musicais (`spectralFluxThreshold`, `clockDivision`, `env1Threshold`, `manual`, `midiNoteOn`, etc.) a ações de legado (`selectiveFreezeCapture`, `bloomHold`, `memoryCapture`, `lfo1Trigger..lfo4Trigger`) e às ações temporais da M7 (`granulatorSpawn`, `granulatorHold`, `granulatorClear`, `looperRecord`, `looperPlay`, `looperStop`, `looperOverdub`, `looperClear`, `looperReverse`, `looperRestart`, `looperCaptureMemory`, `scramblerReseed`).
+- Slots capturados manualmente por você são protegidos: Triggers só sobrescrevem um slot pessoal se você marcar explicitamente "Permitir sobrescrever slot pessoal".
 - **MIDI Learn**: Suporta modos `continuous`, `momentary`, `toggle` e `trigger`, com `absolute` ou `pickup`. Em navegadores sem suporte à Web MIDI API ou sem permissão, um banner informativo substitui os controles MIDI sem gerar erros.
+
+## 8. Memória da Spectral Timeline vs PCM
+- Ao contrário de delays ou gravadores em PCM (amostras no tempo), a **Spectral Timeline** armazena frames no domínio da frequência (`Mag + Phase + Ω`, ~2,20 MB/s estéreo a FFT 2048/4x em 48 kHz).
+- Para manter o consumo previsível, `granulator` e `looper` usam alocação preguiçosa (0 MB em Bypass) e oferecem 3 perfis explícitos de capacidade (`compact`, `standard`, `extended`), reportados em tempo real pelo **Resource Analyzer**.

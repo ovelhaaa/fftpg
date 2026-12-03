@@ -33,9 +33,16 @@ Todos os nomes e controles abaixo correspondem exatamente aos cartões do **Rack
 - **Spectral Diffusion Reverb (`diffusionReverb`)**: Reverb espectral Compact/MultiLayer (`Modo`, `Arquitetura`, `Freeze`, `Limpar Reverb`, `Mix`, `Decay (T60)`, `Size`, `Density`, `Diffusion`, `Damping (HF)`).
 - **Spectral Feedback Matrix (`feedbackMatrix`)**: Matriz de realimentação com migração tonal entre bins normalizada no tempo (`Modo de Matriz`, `Modo Temporal`, `Política de Fase`, `Limpar Matriz`, `Mix`, `Feedback`, `Transfer`, `Interval`).
 
+## Tempo & Transformação Espectral (M7)
+- **Spectral Granulator (`granulator`)**: Granulação temporal sobre Spectral Timeline com até 8 vozes, 6 envoltórias, pitch por grão, modo de sub-bandas e políticas de fase (`Fonte Timeline`, `Capacidade Timeline`, `Mix`, `Grain Size`, `Density`, `Position (Idade)`, `Pitch Shift`, `Playback Rate`, `Spawn Grain`, `Hold History`, `Clear`).
+- **Spectral Looper (`looper`)**: Looper espectral sincronizado com timeline independente, velocidade 0.25x–2.0x, reverso, ping-pong, overdub limitado e saída `loopOut` (`REC`, `PLAY`, `STOP`, `OVD`, `CLR`, `→ M1`, `Mix`, `Speed`, `Direção`, `Modo Duração`, `Quantização`, `Seam Crossfade`).
+- **Spectral Smear (`smear`)**: Borramento O(K) em frequência (`Box`, `Triangle`, `Gaussian`) e tempo (8 taps causais) com proteção de transientes por Spectral Flux (`Smear Amount`, `Freq Width`, `Time Width`, `Direção Espectral`, `Kernel O(K)`, `Transient Prot`, `Mix`).
+- **Spectral Scrambler (`scrambler`)**: Permutação bijetiva determinística com PRNG isolado e evolução sincronizável (`Modo de Permutação`, `Amount`, `Group Size`, `Agrupamento`, `Mix`, `Reseed Permutation`, `Evolução`, `Transition`).
+- **Spectral Harmonizer (`harmonizer`)**: Harmonizador Phase Vocoder de análise única compartilhada por canal e até 4 vozes (`Modo`, `Acorde`, `V1..V4 On/Semi/Fine/Gain/Pan`, `Dry Level`, `Mix`, `Phase Lock`, `Formant Pres.`, `Pitch Glide`, `Transientes`).
+
 ---
 
-## 8 Comparativos Práticos
+## Comparativos Práticos
 
 1. **Spectral Morph vs Vocoder / Cross-Synth**: Vocoder aplica somente envelope de volume por banda de B sobre A; Morph interpola os espectros reais entre si.
 2. **Blur & Freeze vs Infinite Bloom**: Blur congela o quadro atual; Infinite Bloom acumula novas camadas sobre as anteriores com decaimento difuso.
@@ -45,8 +52,12 @@ Todos os nomes e controles abaixo correspondem exatamente aos cartões do **Rack
 6. **Stretch & Warp vs Pitch & Freq Shifter**: Pitch desloca linear/exponencialmente todo o espectro; Warp deforma ao redor de um pivô fixo.
 7. **Selective Freeze vs Memory Bank (M1–M8)**: Selective Freeze sustenta capturas transitórias ao vivo; Memory Bank guarda 8 retratos nomeáveis e exportáveis.
 8. **Phase Mangler vs Spectral Pan**: Phase Mangler altera fase mantendo posição panorâmica; Spectral Pan distribui L/R por frequência.
+9. **Granulator vs Delay vs Freeze vs Infinite Bloom**: Granulator sorteia micro-janelas móveis com pitch e envoltória próprios sem realimentação infinita.
+10. **Spectral Looper vs Audio Looper**: Armazena quadros STFT (~2,20 MB/s estéreo em FFT 2048/4x `magPhaseIf`) permitindo velocidade/reverso sem FFT adicional via `loopOut`.
+11. **Spectral Smear vs Blur vs Diffusion Reverb**: Smear borra diretamente frequência × tempo O(K) protegendo ataques por Spectral Flux.
+12. **Harmonizer vs Pitch Shifter vs Quantizer vs Resonator**: Quantizer é máscara afinada; Pitch desloca 1 voz; Resonator cria modos ressonantes; Harmonizer sintetiza 4 vozes em paralelo com análise compartilhada.
 
-## 14 Intenções Musicais
+## Intenções Musicais (M2–M7)
 
 - Pad infinito a partir de notas curtas → `blur` + `bloom` + `diffusionReverb` (Preset: `infinite-cathedral`)
 - Bateria/ruído transformados em acordes → `resonator` + `quantizer` (Preset: `m5-sympathetic-strings`)
@@ -62,3 +73,9 @@ Todos os nomes e controles abaixo correspondem exatamente aos cartões do **Rack
 - Ecos subindo oitava a oitava → `feedbackMatrix` (Preset: `m5-ascending-echoes`)
 - Textura cristalina / vidro brilhante → `resonator` + `diffusionReverb` (Preset: `m6-centroid-glass-cathedral`)
 - Controlar vários efeitos em 1 knob → Macros 1–4 + `filter` / `morph` (Preset: `m6-breathing-contrast`)
+- Nuvem granular estéreo → `granulator` + `diffusionReverb` (Preset: `m7-granular-cloud`)
+- Loop espectral 0.5× reverso → `looper` (Preset: `m7-halfspeed-ghost-loop`)
+- Cadeia Looper → Granulator sem FFT extra (`loopOut`) → `looper` + `granulator` (Preset: `m7-loop-into-granulator`)
+- Smear líquido mantendo batidas limpas → `smear` (Preset: `m7-transient-safe-smear`)
+- Bandas caleidoscópicas síncronas → `scrambler` (Preset: `m7-evolving-band-shuffle`)
+- Harmonia vocal 4 vozes com formantes → `harmonizer` (Preset: `m7-formant-vocal-choir`)

@@ -184,6 +184,51 @@ export const MODULES_GUIDE = Object.freeze([
     whenToUse: 'Ecos que sobem ou descem em oitavas/quintas a cada ciclo de realimentação.',
     presetIds: ['m5-ascending-echoes', 'm5-mirror-cascade', 'm5-harmonic-cathedral'],
   },
+  {
+    id: 'granulator',
+    name: 'Spectral Granulator',
+    category: 'Tempo & Transformação Espectral (M7)',
+    summary: 'Ressintetiza nuvens e texturas a partir de uma Spectral Timeline própria (sem FFT extra), com até 8 vozes simultâneas, 6 envoltórias, transposição por grão e seleção de bandas.',
+    controls: ['Fonte Timeline', 'Capacidade Timeline', 'Mix', 'Grain Size', 'Density', 'Position (Idade)', 'Pitch Shift', 'Playback Rate', 'Spawn Grain', 'Hold History', 'Clear', 'Envoltória', 'Política de Fase', 'Band Mode'],
+    whenToUse: 'Fragmentar frases em micro-grãos espectrais, congelar históricos com Hold History ou granular o loopOut em tempo real.',
+    presetIds: ['m7-granular-cloud', 'm7-crystalline-grains', 'm7-frozen-texture-scan', 'm7-rhythmic-grain-pulse'],
+  },
+  {
+    id: 'looper',
+    name: 'Spectral Looper',
+    category: 'Tempo & Transformação Espectral (M7)',
+    summary: 'Looper no domínio espectral com Timeline independente, modos musicais/fixos/livres, crossfade de costura (Seam Crossfade), velocidade 0.25x–2x, reverso, ping-pong, overdub limitado e saída loopOut.',
+    controls: ['REC', 'PLAY', 'STOP', 'OVD', 'CLR', '→ M1', 'Mix', 'Speed', 'Direção', 'Modo Duração', 'Duração Fixa', 'Duração Musical', 'Quantização', 'Capacidade Timeline', 'Modo Overdub', 'Overdub Gain', 'Feedback', 'Seam Crossfade', 'Loop Start', 'Loop End'],
+    whenToUse: 'Gravar loops espectrais ao vivo, re-amostrar via loopOut no Morph/Math/Granulator ou exportar o quadro atual para o Memory Bank.',
+    presetIds: ['m7-spectral-tape-loop', 'm7-halfspeed-ghost-loop', 'm7-overdub-drone-looper', 'm7-loop-into-granulator'],
+  },
+  {
+    id: 'smear',
+    name: 'Spectral Smear',
+    category: 'Tempo & Transformação Espectral (M7)',
+    summary: 'Borramento O(K) em frequência (kernels Box, Triangle e Gaussian) e em tempo (ring causal de 8 taps), com assimetria direcional e proteção automática de ataques via Spectral Flux.',
+    controls: ['Smear Amount', 'Freq Width', 'Time Width', 'Direção Espectral', 'Kernel O(K)', 'Transient Prot', 'Mix', 'Política de Fase', 'Conservação', 'Low Width', 'High Width', 'Freq Min', 'Freq Max'],
+    whenToUse: 'Amaciar bordas metálicas ou dissolver notas em líquidos harmônicos mantendo transientes rítmicos protegidos.',
+    presetIds: ['m7-liquid-spectral-smear', 'm7-transient-safe-smear', 'm7-harmonic-upward-smear'],
+  },
+  {
+    id: 'scrambler',
+    name: 'Spectral Scrambler',
+    category: 'Tempo & Transformação Espectral (M7)',
+    summary: 'Permutação determinística bijetiva de bins ou bandas logarítmicas com PRNG isolado por seed, evolução temporal (Estática, Livre, Sync ou Trigger) e transição suavizada sem saltos.',
+    controls: ['Modo de Permutação', 'Amount', 'Group Size', 'Agrupamento', 'Mix', 'Reseed Permutation', 'Evolução', 'Evolution Rate', 'Sync Division', 'Transition', 'Política de Fase', 'Freq Min', 'Freq Max'],
+    whenToUse: 'Reorganizar registros espectrais de modo reproduzível (Caleidoscópio, Troca de Bandas, Shuffle Harmônico) sem vazamento estocástico.',
+    presetIds: ['m7-kaleidoscope-scramble', 'm7-evolving-band-shuffle', 'm7-octave-swap-glitch'],
+  },
+  {
+    id: 'harmonizer',
+    name: 'Spectral Harmonizer',
+    category: 'Tempo & Transformação Espectral (M7)',
+    summary: 'Harmonizador Phase Vocoder de 4 vozes com análise única compartilhada por canal, modos Vozes Fixas e Chord Stack, Peak Phase Locking, Preservação de Formantes, Pitch Glide e proteção de transientes.',
+    controls: ['Modo', 'Acorde', 'V1..V4 (On/Semi/Fine/Gain/Pan)', 'Dry Level', 'Mix', 'Phase Lock', 'Transientes', 'Transient Prot', 'Formant Pres.', 'Pitch Glide', 'Normalização', 'Estéreo'],
+    whenToUse: 'Criar harmonias paralelas de 2 a 4 vozes afinadas ou empilhar acordes vocais/instrumentais sem multiplicar o custo de análise.',
+    presetIds: ['m7-fifth-octave-harmonizer', 'm7-major-chord-stack', 'm7-formant-vocal-choir', 'm7-shimmer-harmonizer-chain'],
+  },
 ]);
 
 export const COMPARISONS_GUIDE = Object.freeze([
@@ -227,6 +272,26 @@ export const COMPARISONS_GUIDE = Object.freeze([
     title: 'Phase Mangler vs Spectral Pan',
     summary: 'Phase Mangler perturba fases individuais gerando difusão metálica ou caráter sintético sem mudar o panorama L/R. Spectral Pan posiciona cada banda explicitamente no campo estéreo.',
   },
+  {
+    id: 'comp-granulator-delay-bloom',
+    title: 'Granulator vs Delay vs Selective Freeze vs Infinite Bloom',
+    summary: 'Delay lê um histórico linear por banda; Freeze congela um instantâneo estático; Bloom acumula energia continuamente; Granulator sorteia até 8 micro-janelas móveis sobre a Spectral Timeline com pitch, envoltória e posição independentes.',
+  },
+  {
+    id: 'comp-looper-timeline',
+    title: 'Spectral Looper vs Audio Looper / Memory Bank',
+    summary: 'Memory Bank guarda quadros isolados (snapshots); Spectral Looper grava sequências de frames na Timeline e permite alterar velocidade/direção e enviar loopOut diretamente a outros módulos sem nova FFT. Em compensação, armazena mais RAM por segundo que PCM bruto (veja Memória Timeline).',
+  },
+  {
+    id: 'comp-smear-reverb',
+    title: 'Spectral Smear vs Blur & Freeze vs Diffusion Reverb',
+    summary: 'Blur aplica envelope follower temporal bin a bin; Diffusion Reverb cria cauda espacial FDN densa; Smear borra diretamente energia entre frequências vizinhas (kernels O(K)) e taps causais protegendo transientes.',
+  },
+  {
+    id: 'comp-harmonizer-pitch-quantizer',
+    title: 'Harmonizer vs Pitch Shifter vs Quantizer vs Resonator',
+    summary: 'Quantizer atenua/realça bins numa máscara de escala (sem deslocar frequências); Pitch desloca 1 voz + Hz linear; Resonator cria banco modal ressonante excitável; Harmonizer sintetiza 4 vozes transpostas em paralelo a partir de análise única.',
+  },
 ]);
 
 export const MUSICAL_INTENTS_GUIDE = Object.freeze([
@@ -244,6 +309,11 @@ export const MUSICAL_INTENTS_GUIDE = Object.freeze([
   { intent: 'Criar cascatas de ecos subindo uma oitava a cada repetição', moduleIds: ['feedbackMatrix'], presetId: 'm5-ascending-echoes' },
   { intent: 'Deixar um timbre com textura de cristal / vidro brilhante', moduleIds: ['resonator', 'diffusionReverb'], presetId: 'm6-centroid-glass-cathedral' },
   { intent: 'Controlar ao vivo múltiplos efeitos com apenas um fader ou controlador MIDI', moduleIds: ['filter', 'morph', 'diffusionReverb'], presetId: 'm6-breathing-contrast' },
+  { intent: 'Criar uma nuvem granular estéreo a partir da entrada ao vivo ou do Looper', moduleIds: ['granulator', 'diffusionReverb'], presetId: 'm7-granular-cloud' },
+  { intent: 'Gravar um loop espectral e deformar sua velocidade/direção em tempo real', moduleIds: ['looper'], presetId: 'm7-halfspeed-ghost-loop' },
+  { intent: 'Dissolver o timbre suavemente sem perder a definição das batidas/ataques', moduleIds: ['smear'], presetId: 'm7-transient-safe-smear' },
+  { intent: 'Reorganizar bandas de frequência em padrões caleidoscópicos sincronizados', moduleIds: ['scrambler'], presetId: 'm7-evolving-band-shuffle' },
+  { intent: 'Harmonizar uma voz ou melodia em 4 vozes preservando formantes', moduleIds: ['harmonizer'], presetId: 'm7-formant-vocal-choir' },
 ]);
 
 export const MODULATION_TUTORIALS = Object.freeze([
@@ -307,6 +377,15 @@ export const MODULATION_TUTORIALS = Object.freeze([
       'Na aba MIDI, clique em Conectar MIDI quando o navegador suportar Web MIDI, arme "MIDI Learn" para um alvo e mova o knob físico. Sem hardware ou em modo headless, o painel exibe aviso seguro sem erros.',
     ],
   },
+  {
+    id: 'mod-tut-m7-timeline',
+    title: '8. Triggers M7, LoopOut & Memória da Spectral Timeline',
+    steps: [
+      'A Spectral Timeline armazena frames STFT completos (ex.: Mag + Phase + Ômega), consumindo mais RAM por segundo que áudio PCM: em FFT 2048/4x (93,75 fps), cada segundo estéreo em magPhaseIf usa ~2,20 MB vs ~375 KB em PCM f32. Por isso Granulator e Looper usam alocação preguiçosa (0 MB em Bypass) e perfis Compact/Standard/Extended.',
+      'No Spectral Looper, grave com REC; quando estiver em PLAY/OVERDUB, o barramento interno loopOut alimenta causalmente Granulator, Spectral Math ou Spectral Morph sem FFT adicional.',
+      'Na aba Triggers, conecte flux ou clock aos novos destinos M7: granulatorSpawn, granulatorHold, looperRecord, looperPlay, looperStop, looperOverdub, looperReverse, looperCaptureMemory e scramblerReseed.',
+    ],
+  },
 ]);
 
 export const SOUND_RECIPES = Object.freeze([
@@ -342,6 +421,6 @@ export const SOUND_RECIPES = Object.freeze([
 
 export const MEMORY_BANK_GUIDE = Object.freeze({
   overview: 'O Spectral Memory Bank possui 8 slots independentes (M1 a M8). Cada slot guarda um retrato espectral estacionário (magnitude e fase opcional L/R) utilizável em Math, Morph, Resonator e Memory Sequencer.',
-  capturePoints: 'Você pode capturar da Entrada Principal A, Sidechain B ou Saída processada (Output) no modo instantâneo, média de magnitude, média de potência ou peak hold.',
-  personalProtection: 'Slots capturados ou importados por você são marcados como pessoais. Ao carregar um Factory Preset que usa Factory Memory Assets, apenas slots vazios ou já de fábrica são substituídos; seus slots pessoais são sempre preservados.',
+  capturePoints: 'Você pode capturar da Entrada Principal A, Sidechain B ou Saída processada (Output) no modo instantâneo, média de magnitude, média de potência ou peak hold. Também é possível capturar o quadro atual do Spectral Looper direto para M1 via botão "→ M1".',
+  personalProtection: 'Slots capturados ou importados por você são marcados como pessoais. Ao carregar um Factory Preset que usa Factory Memory Assets, apenas slots vazios ou já de fábrica são substituídos; seus slots pessoais são sempre preservados. Já o armazenamento temporal contínuo de sequências de frames pertence à Spectral Timeline.',
 });
