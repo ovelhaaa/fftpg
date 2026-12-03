@@ -81,7 +81,8 @@ class CdpClient {
         const args = (msg.params.args || []).map((a: any) => a.value ?? a.description ?? '').join(' ');
         this.consoleErrors.push(args);
       } else if (msg.method === 'Log.entryAdded' && msg.params?.entry?.level === 'error') {
-        this.consoleErrors.push(msg.params.entry.text || 'Log.entryAdded error');
+        const u = msg.params.entry.url ? ` (${msg.params.entry.url})` : '';
+        this.consoleErrors.push(`${msg.params.entry.text || 'Log.entryAdded error'}${u}`);
       }
     });
   }
