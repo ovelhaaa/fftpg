@@ -190,6 +190,46 @@ export const MODULE_META = {
     drawable: false,
     description: 'Roteamento regenerativo esparso entre regiões espectrais (Upward, Downward, Oitava, Mirror, Cyclic) com estabilidade provada',
   },
+  granulator: {
+    id: 'granulator',
+    name: 'Spectral Granulator',
+    shortName: 'Granulator',
+    accent: '#f59e0b',
+    drawable: false,
+    description: 'Granulação temporal sobre Spectral Timeline com até 8 vozes, 6 envoltórias, pitch por grão e coerência de fase',
+  },
+  looper: {
+    id: 'looper',
+    name: 'Spectral Looper',
+    shortName: 'Spec. Looper',
+    accent: '#06b6d4',
+    drawable: false,
+    description: 'Looper espectral sincronizado com timeline independente, overdub limitado, reverso, ping-pong e saída loopOut',
+  },
+  smear: {
+    id: 'smear',
+    name: 'Spectral Smear',
+    shortName: 'Smear',
+    accent: '#38bdf8',
+    drawable: false,
+    description: 'Borramento espectro-temporal O(K) direcional com proteção de transientes por fluxo espectral',
+  },
+  scrambler: {
+    id: 'scrambler',
+    name: 'Spectral Scrambler',
+    shortName: 'Scrambler',
+    accent: '#ec4899',
+    drawable: false,
+    description: 'Permutações determinísticas bijetivas de bandas e bins com crossfade temporal e semente isolada',
+  },
+  harmonizer: {
+    id: 'harmonizer',
+    name: 'Spectral Harmonizer',
+    shortName: 'Harmonizer',
+    accent: '#a855f7',
+    drawable: false,
+    description: 'Harmonizador Phase Vocoder de análise única compartilhada e 4 vozes polifônicas com preservação de formantes',
+  },
 };
 
 export function createFlatFilterCurve(db = 0) {

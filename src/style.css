@@ -2164,6 +2164,89 @@ input:focus-visible {
   gap: 6px;
 }
 
+.m7-status-strip {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--text-secondary);
+  background: var(--bg-inset);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-xs);
+  padding: 4px 8px;
+}
+
+.m7-looper-progress {
+  width: 100%;
+  height: 5px;
+  background: var(--bg-inset);
+  border-radius: 3px;
+  overflow: hidden;
+  border: 1px solid var(--border-hairline);
+}
+
+.m7-looper-fill {
+  height: 100%;
+  width: 0%;
+  background: #06b6d4;
+  transition: width 60ms linear;
+}
+
+.m7-warning-badge {
+  font-size: 10px;
+  color: #fbbf24;
+  background: rgba(245, 158, 11, 0.14);
+  border: 1px solid rgba(245, 158, 11, 0.4);
+  border-radius: var(--radius-xs);
+  padding: 3px 6px;
+}
+
+.m7-perm-strip {
+  display: grid;
+  grid-template-columns: repeat(16, minmax(0, 1fr));
+  gap: 2px;
+  height: 20px;
+  padding: 2px;
+  background: var(--bg-inset);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-xs);
+  align-items: end;
+}
+
+.m7-perm-bar {
+  width: 100%;
+  background: #ec4899;
+  border-radius: 1px;
+  min-height: 2px;
+}
+
+.m7-voice-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.m7-voice-row {
+  display: grid;
+  grid-template-columns: auto 1fr 1fr 1fr 1fr;
+  gap: 4px;
+  align-items: center;
+  padding: 3px 5px;
+  background: var(--bg-inset);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-xs);
+  font-size: 11px;
+}
+
+.m7-voice-row input[type="number"],
+.m7-voice-row select {
+  width: 100%;
+  min-width: 0;
+  font-size: 11px;
+  padding: 2px 3px;
+}
+
 @media (max-width: 1120px) {
   .macros-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));

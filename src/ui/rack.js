@@ -91,6 +91,46 @@ const SLIDER_ID_TO_MOD_DEST = Object.freeze({
   'ctrl-fbm-damp': 'feedbackMatrix.damping',
   'ctrl-fbm-exc': 'feedbackMatrix.excitation',
   'ctrl-fbm-maxe': 'feedbackMatrix.maxEnergy',
+  'ctrl-gran-mix': 'granulator.mix',
+  'ctrl-gran-size': 'granulator.grainSizeMs',
+  'ctrl-gran-dens': 'granulator.density',
+  'ctrl-gran-pos': 'granulator.position',
+  'ctrl-gran-pjitter': 'granulator.positionJitter',
+  'ctrl-gran-rate': 'granulator.rate',
+  'ctrl-gran-revprob': 'granulator.reverseProb',
+  'ctrl-gran-pitch': 'granulator.pitchSemitones',
+  'ctrl-gran-pjit': 'granulator.pitchJitter',
+  'ctrl-gran-fmin': 'granulator.freqMin',
+  'ctrl-gran-fmax': 'granulator.freqMax',
+  'ctrl-gran-spread': 'granulator.spread',
+  'ctrl-gran-gain': 'granulator.grainGain',
+  'ctrl-loop-mix': 'looper.mix',
+  'ctrl-loop-speed': 'looper.speed',
+  'ctrl-loop-seam': 'looper.seamMs',
+  'ctrl-loop-ogain': 'looper.overdubGain',
+  'ctrl-loop-fb': 'looper.feedback',
+  'ctrl-loop-start': 'looper.loopStart',
+  'ctrl-loop-end': 'looper.loopEnd',
+  'ctrl-smear-amount': 'smear.amount',
+  'ctrl-smear-fwidth': 'smear.freqWidth',
+  'ctrl-smear-lwidth': 'smear.lowWidth',
+  'ctrl-smear-hwidth': 'smear.highWidth',
+  'ctrl-smear-twidth': 'smear.timeWidth',
+  'ctrl-smear-tprot': 'smear.transientProtection',
+  'ctrl-smear-fmin': 'smear.freqMin',
+  'ctrl-smear-fmax': 'smear.freqMax',
+  'ctrl-smear-mix': 'smear.mix',
+  'ctrl-scr-amount': 'scrambler.amount',
+  'ctrl-scr-rate': 'scrambler.rate',
+  'ctrl-scr-trans': 'scrambler.transitionMs',
+  'ctrl-scr-fmin': 'scrambler.freqMin',
+  'ctrl-scr-fmax': 'scrambler.freqMax',
+  'ctrl-scr-mix': 'scrambler.mix',
+  'ctrl-harm-mix': 'harmonizer.mix',
+  'ctrl-harm-dry': 'harmonizer.dryLevel',
+  'ctrl-harm-tprot': 'harmonizer.transientProtection',
+  'ctrl-harm-formant': 'harmonizer.formantPreserve',
+  'ctrl-harm-glide': 'harmonizer.glideMs',
 });
 
 function formatTimeMs(seconds) {
@@ -550,6 +590,73 @@ export class ModularRackUI {
         if (phSel && phSel.value !== mod.phaseMode) phSel.value = mod.phaseMode;
         const memSel = card.querySelector('#ctrl-fbm-mem');
         if (memSel && memSel.value !== mod.memorySlot) memSel.value = mod.memorySlot;
+      } else if (id === 'granulator') {
+        const srcSel = card.querySelector('#ctrl-gran-source');
+        if (srcSel && srcSel.value !== mod.source) srcSel.value = mod.source;
+        const profSel = card.querySelector('#ctrl-gran-profile');
+        if (profSel && profSel.value !== mod.capacityProfile) profSel.value = mod.capacityProfile;
+        const holdBtn = card.querySelector('[data-role="gran-hold-btn"]');
+        if (holdBtn) {
+          holdBtn.classList.toggle('is-accent-active', Boolean(mod.holdHistory));
+          holdBtn.setAttribute('aria-pressed', String(Boolean(mod.holdHistory)));
+          holdBtn.textContent = mod.holdHistory ? 'Hold: Travado' : 'Hold History';
+        }
+        const envSel = card.querySelector('#ctrl-gran-env');
+        if (envSel && envSel.value !== mod.envelope) envSel.value = mod.envelope;
+        const phSel = card.querySelector('#ctrl-gran-phase');
+        if (phSel && phSel.value !== mod.phaseMode) phSel.value = mod.phaseMode;
+        const bandSel = card.querySelector('#ctrl-gran-band');
+        if (bandSel && bandSel.value !== mod.bandMode) bandSel.value = mod.bandMode;
+        const syncSel = card.querySelector('#ctrl-gran-sync');
+        if (syncSel && syncSel.value !== mod.syncMode) syncSel.value = mod.syncMode;
+      } else if (id === 'looper') {
+        const lenModeSel = card.querySelector('#ctrl-loop-lenmode');
+        if (lenModeSel && lenModeSel.value !== mod.lengthMode) lenModeSel.value = mod.lengthMode;
+        const profSel = card.querySelector('#ctrl-loop-profile');
+        if (profSel && profSel.value !== mod.capacityProfile) profSel.value = mod.capacityProfile;
+        const dirSel = card.querySelector('#ctrl-loop-dir');
+        if (dirSel && dirSel.value !== mod.direction) dirSel.value = mod.direction;
+        const ovSel = card.querySelector('#ctrl-loop-overdubmode');
+        if (ovSel && ovSel.value !== mod.overdubMode) ovSel.value = mod.overdubMode;
+        const qSel = card.querySelector('#ctrl-loop-quantize');
+        if (qSel && qSel.value !== mod.quantize) qSel.value = mod.quantize;
+      } else if (id === 'smear') {
+        const dirSel = card.querySelector('#ctrl-smear-dir');
+        if (dirSel && dirSel.value !== mod.direction) dirSel.value = mod.direction;
+        const kSel = card.querySelector('#ctrl-smear-kernel');
+        if (kSel && kSel.value !== mod.kernel) kSel.value = mod.kernel;
+        const phSel = card.querySelector('#ctrl-smear-phase');
+        if (phSel && phSel.value !== mod.phaseMode) phSel.value = mod.phaseMode;
+        const enSel = card.querySelector('#ctrl-smear-energy');
+        if (enSel && enSel.value !== mod.energyMode) enSel.value = mod.energyMode;
+      } else if (id === 'scrambler') {
+        const modeSel = card.querySelector('#ctrl-scr-mode');
+        if (modeSel && modeSel.value !== mod.mode) modeSel.value = mod.mode;
+        const grpSel = card.querySelector('#ctrl-scr-grouping');
+        if (grpSel && grpSel.value !== mod.groupingMode) grpSel.value = mod.groupingMode;
+        const evSel = card.querySelector('#ctrl-scr-evol');
+        if (evSel && evSel.value !== mod.evolution) evSel.value = mod.evolution;
+        const phSel = card.querySelector('#ctrl-scr-phase');
+        if (phSel && phSel.value !== mod.phaseMode) phSel.value = mod.phaseMode;
+      } else if (id === 'harmonizer') {
+        const modeSel = card.querySelector('#ctrl-harm-mode');
+        if (modeSel && modeSel.value !== mod.mode) modeSel.value = mod.mode;
+        const chSel = card.querySelector('#ctrl-harm-chord');
+        if (chSel && chSel.value !== mod.chordPreset) chSel.value = mod.chordPreset;
+        const chRow = card.querySelector('[data-role="harm-chord-row"]');
+        if (chRow) chRow.style.display = mod.mode === 'chordStack' ? '' : 'none';
+        for (let v = 1; v <= 4; v++) {
+          const enCb = card.querySelector(`#ctrl-harm-v${v}-en`);
+          if (enCb) enCb.checked = Boolean(mod[`v${v}Enabled`]);
+          const semiIn = card.querySelector(`#ctrl-harm-v${v}-semi`);
+          if (semiIn && document.activeElement !== semiIn) semiIn.value = String(mod[`v${v}Semitones`]);
+          const fineIn = card.querySelector(`#ctrl-harm-v${v}-fine`);
+          if (fineIn && document.activeElement !== fineIn) fineIn.value = String(mod[`v${v}Fine`]);
+          const gainIn = card.querySelector(`#ctrl-harm-v${v}-gain`);
+          if (gainIn && document.activeElement !== gainIn) gainIn.value = String(mod[`v${v}Gain`]);
+          const panIn = card.querySelector(`#ctrl-harm-v${v}-pan`);
+          if (panIn && document.activeElement !== panIn) panIn.value = String(mod[`v${v}Pan`]);
+        }
       }
     });
   }
@@ -829,6 +936,41 @@ export class ModularRackUI {
         clampBadge.textContent = `Limitado a 2.0 s (pedido ${(ds.requestedSyncSec || 0).toFixed(2)} s)`;
       } else {
         clampBadge.hidden = true;
+      }
+    }
+
+    // M7 Live telemetry badges & indicators
+    const granBadge = this.rackContainer.querySelector('[data-role="gran-live-badge"]');
+    if (granBadge && telemetry?.granulator) {
+      const g = telemetry.granulator;
+      granBadge.textContent = g.allocated
+        ? `Vozes: ${g.activeVoices}/${g.maxVoices} · Frames: ${g.occupiedFrames}/${g.maxFrames}`
+        : 'Timeline em standby (Bypass)';
+    }
+    const loopStateBadge = this.rackContainer.querySelector('[data-role="looper-state-badge"]');
+    const loopFill = this.rackContainer.querySelector('[data-role="looper-progress-fill"]');
+    const loopWarn = this.rackContainer.querySelector('[data-role="looper-cap-warn"]');
+    if (loopStateBadge && telemetry?.looper) {
+      const l = telemetry.looper;
+      const pend = l.pendingCommand ? ` → ${l.pendingCommand}` : '';
+      loopStateBadge.textContent = `${l.state}${pend} · ${l.recordedFrames}/${l.maxFrames}f`;
+      if (loopFill) loopFill.style.width = `${Math.round((l.playheadNorm || 0) * 100)}%`;
+      if (loopWarn) {
+        if (l.capacityWarning) {
+          loopWarn.hidden = false;
+          loopWarn.textContent = l.capacityWarningReason || 'Capacidade do Timeline excedida';
+        } else {
+          loopWarn.hidden = true;
+        }
+      }
+    }
+    const scrStrip = this.rackContainer.querySelector('[data-role="scrambler-perm-strip"]');
+    if (scrStrip && telemetry?.scrambler?.mapPreview?.length) {
+      const bars = scrStrip.querySelectorAll('.m7-perm-bar');
+      const arr = telemetry.scrambler.mapPreview;
+      for (let i = 0; i < bars.length && i < arr.length; i++) {
+        const h = Math.max(15, Math.min(100, Math.round((arr[i] || 0) * 100)));
+        bars[i].style.height = `${h}%`;
       }
     }
   }
@@ -1843,6 +1985,7 @@ export class ModularRackUI {
         ['M7', 'Memory M7'],
         ['M8', 'Memory M8'],
         ['memSeq', 'Memory Sequencer (memSeq)'],
+        ['loopOut', 'Spectral Looper (loopOut)'],
       ].forEach(([val, text]) => {
         const opt = document.createElement('option');
         opt.value = val;
@@ -2103,6 +2246,7 @@ export class ModularRackUI {
         ['M7', 'Memory M7'],
         ['M8', 'Memory M8'],
         ['memSeq', 'Memory Sequencer (memSeq)'],
+        ['loopOut', 'Spectral Looper (loopOut)'],
       ].forEach(([val, text]) => {
         const opt = document.createElement('option');
         opt.value = val;
@@ -3307,6 +3451,633 @@ export class ModularRackUI {
 
       adv.append(advSum, advBody);
       body.appendChild(adv);
+    } else if (id === 'granulator') {
+      this._buildGranulatorControls(mod, body, emit);
+    } else if (id === 'looper') {
+      this._buildLooperControls(mod, body, emit);
+    } else if (id === 'smear') {
+      this._buildSmearControls(mod, body, emit);
+    } else if (id === 'scrambler') {
+      this._buildScramblerControls(mod, body, emit);
+    } else if (id === 'harmonizer') {
+      this._buildHarmonizerControls(mod, body, emit);
     }
+  }
+
+  _makeSelectRow(id, labelText, options, currentVal, onChange) {
+    const row = document.createElement('div');
+    row.className = 'm3-select-row';
+    const label = document.createElement('label');
+    label.className = 'control-label';
+    label.htmlFor = id;
+    label.textContent = labelText;
+    const sel = document.createElement('select');
+    sel.id = id;
+    for (let i = 0; i < options.length; i++) {
+      const [val, text] = options[i];
+      const opt = document.createElement('option');
+      opt.value = val;
+      opt.textContent = text;
+      opt.selected = String(currentVal) === String(val);
+      sel.appendChild(opt);
+    }
+    sel.addEventListener('change', () => onChange(sel.value));
+    row.append(label, sel);
+    return row;
+  }
+
+  _buildGranulatorControls(mod, body, emit) {
+    const badge = document.createElement('div');
+    badge.className = 'm7-status-strip';
+    badge.dataset.role = 'gran-live-badge';
+    badge.textContent = mod.bypass ? 'Timeline em standby (Bypass)' : 'Timeline ativo';
+    body.appendChild(badge);
+
+    body.appendChild(
+      this._makeSelectRow(
+        'ctrl-gran-source',
+        'Fonte Timeline',
+        [
+          ['moduleInput', 'Entrada do Módulo (Pipeline)'],
+          ['inputA', 'Entrada A (Original)'],
+          ['inputB', 'Sidechain B'],
+          ['loopOut', 'Spectral Looper (loopOut)'],
+        ],
+        mod.source,
+        (v) => emit('source', v)
+      )
+    );
+    body.appendChild(
+      this._makeSelectRow(
+        'ctrl-gran-profile',
+        'Capacidade Timeline',
+        [
+          ['compact', 'Compact (0.5s Mono, 4v)'],
+          ['standard', 'Standard (2.0s Stereo, 6v)'],
+          ['extended', 'Extended (4.0s Stereo, 8v)'],
+        ],
+        mod.capacityProfile,
+        (v) => emit('capacityProfile', v)
+      )
+    );
+
+    body.appendChild(this.createSliderControl({ id: 'ctrl-gran-mix', label: 'Mix', min: 0, max: 1, step: 0.01, value: mod.mix, format: (v) => `${Math.round(v * 100)}%`, onInput: (v) => emit('mix', v) }));
+    body.appendChild(this.createSliderControl({ id: 'ctrl-gran-size', label: 'Grain Size', min: 20, max: 500, step: 5, value: mod.grainSizeMs, format: (v) => `${Math.round(v)} ms`, onInput: (v) => emit('grainSizeMs', v) }));
+    body.appendChild(this.createSliderControl({ id: 'ctrl-gran-dens', label: 'Density', min: 0.5, max: 30, step: 0.25, value: mod.density, format: (v) => `${v.toFixed(1)} g/s`, onInput: (v) => emit('density', v) }));
+    body.appendChild(this.createSliderControl({ id: 'ctrl-gran-pos', label: 'Position (Idade)', min: 0, max: 1, step: 0.01, value: mod.position, format: (v) => `${Math.round(v * 100)}%`, onInput: (v) => emit('position', v) }));
+    body.appendChild(this.createSliderControl({ id: 'ctrl-gran-pitch', label: 'Pitch Shift', min: -24, max: 24, step: 0.25, value: mod.pitchSemitones, format: (v) => `${v >= 0 ? '+' : ''}${v.toFixed(2)} st`, onInput: (v) => emit('pitchSemitones', v) }));
+    body.appendChild(this.createSliderControl({ id: 'ctrl-gran-rate', label: 'Playback Rate', min: 0.25, max: 4, step: 0.05, value: mod.rate, format: (v) => `${v.toFixed(2)}x`, onInput: (v) => emit('rate', v) }));
+
+    const btnRow = document.createElement('div');
+    btnRow.className = 'control-btn-row';
+    const spawnBtn = document.createElement('button');
+    spawnBtn.type = 'button';
+    spawnBtn.className = 'btn btn-xs btn-ghost';
+    spawnBtn.textContent = 'Spawn Grain';
+    spawnBtn.addEventListener('click', () => { if (this.callbacks.onGranulatorSpawn) this.callbacks.onGranulatorSpawn(); });
+
+    const holdBtn = document.createElement('button');
+    holdBtn.type = 'button';
+    holdBtn.className = `btn btn-xs btn-ghost${mod.holdHistory ? ' is-accent-active' : ''}`;
+    holdBtn.dataset.role = 'gran-hold-btn';
+    holdBtn.setAttribute('aria-pressed', String(Boolean(mod.holdHistory)));
+    holdBtn.textContent = mod.holdHistory ? 'Hold: Travado' : 'Hold History';
+    holdBtn.addEventListener('click', () => emit('holdHistory', !this.state.modules.granulator.holdHistory));
+
+    const clrBtn = document.createElement('button');
+    clrBtn.type = 'button';
+    clrBtn.className = 'btn btn-xs btn-ghost';
+    clrBtn.textContent = 'Clear';
+    clrBtn.addEventListener('click', () => { if (this.callbacks.onGranulatorClear) this.callbacks.onGranulatorClear(); });
+
+    btnRow.append(spawnBtn, holdBtn, clrBtn);
+    body.appendChild(btnRow);
+
+    const adv = document.createElement('details');
+    adv.className = 'm3-advanced';
+    const advSum = document.createElement('summary');
+    advSum.textContent = 'Envoltória, Fase, Bandas & Jitter';
+    const advBody = document.createElement('div');
+    advBody.className = 'm3-advanced-body';
+
+    advBody.appendChild(
+      this._makeSelectRow(
+        'ctrl-gran-env',
+        'Envoltória',
+        [
+          ['hann', 'Hann'],
+          ['triangle', 'Triangle'],
+          ['trapezoid', 'Trapezoid'],
+          ['exp', 'Exp Attack'],
+          ['revExp', 'Rev Exp Decay'],
+          ['gaussian', 'Gaussian'],
+        ],
+        mod.envelope,
+        (v) => emit('envelope', v)
+      )
+    );
+    advBody.appendChild(
+      this._makeSelectRow(
+        'ctrl-gran-phase',
+        'Política de Fase',
+        [
+          ['propagate', 'Propagate (ω Coerente)'],
+          ['source', 'Source Lock'],
+          ['diffuse', 'Diffuse (Textura)'],
+        ],
+        mod.phaseMode,
+        (v) => emit('phaseMode', v)
+      )
+    );
+    advBody.appendChild(
+      this._makeSelectRow(
+        'ctrl-gran-band',
+        'Band Mode',
+        [
+          ['full', 'Full Spectrum'],
+          ['band', 'Sub-banda [fMin..fMax]'],
+          ['randomBand', 'Banda Aleatória/Grão'],
+        ],
+        mod.bandMode,
+        (v) => emit('bandMode', v)
+      )
+    );
+    advBody.appendChild(
+      this._makeSelectRow(
+        'ctrl-gran-sync',
+        'Sync Transport',
+        [
+          ['free', 'Free (Density)'],
+          ['sync', 'Tempo Sync'],
+        ],
+        mod.syncMode,
+        (v) => emit('syncMode', v)
+      )
+    );
+    advBody.appendChild(
+      this._makeSelectRow(
+        'ctrl-gran-sdiv',
+        'Divisão Rítmica',
+        MUSICAL_DIVISIONS.map((d) => [d, d]),
+        mod.syncDivision,
+        (v) => emit('syncDivision', v)
+      )
+    );
+    advBody.appendChild(this.createSliderControl({ id: 'ctrl-gran-pjitter', label: 'Pos Jitter', min: 0, max: 1, step: 0.01, value: mod.positionJitter, format: (v) => `${Math.round(v * 100)}%`, onInput: (v) => emit('positionJitter', v) }));
+    advBody.appendChild(this.createSliderControl({ id: 'ctrl-gran-pjit', label: 'Pitch Jitter', min: 0, max: 12, step: 0.25, value: mod.pitchJitter, format: (v) => `±${v.toFixed(2)} st`, onInput: (v) => emit('pitchJitter', v) }));
+    advBody.appendChild(this.createSliderControl({ id: 'ctrl-gran-revprob', label: 'Reverse Prob', min: 0, max: 1, step: 0.01, value: mod.reverseProb, format: (v) => `${Math.round(v * 100)}%`, onInput: (v) => emit('reverseProb', v) }));
+    advBody.appendChild(this.createSliderControl({ id: 'ctrl-gran-fmin', label: 'Freq Min', min: 40, max: 8000, step: 10, value: mod.freqMin, format: (v) => `${Math.round(v)} Hz`, onInput: (v) => emit('freqMin', v) }));
+    advBody.appendChild(this.createSliderControl({ id: 'ctrl-gran-fmax', label: 'Freq Max', min: 200, max: 20000, step: 50, value: mod.freqMax, format: (v) => `${Math.round(v)} Hz`, onInput: (v) => emit('freqMax', v) }));
+    advBody.appendChild(this.createSliderControl({ id: 'ctrl-gran-spread', label: 'Stereo Spread', min: 0, max: 1, step: 0.01, value: mod.spread, format: (v) => `${Math.round(v * 100)}%`, onInput: (v) => emit('spread', v) }));
+    advBody.appendChild(this.createSliderControl({ id: 'ctrl-gran-gain', label: 'Grain Gain', min: 0.1, max: 2, step: 0.05, value: mod.grainGain, format: (v) => `${v.toFixed(2)}x`, onInput: (v) => emit('grainGain', v) }));
+    adv.append(advSum, advBody);
+    body.appendChild(adv);
+  }
+
+  _buildLooperControls(mod, body, emit) {
+    const badge = document.createElement('div');
+    badge.className = 'm7-status-strip';
+    badge.dataset.role = 'looper-state-badge';
+    badge.textContent = 'EMPTY · 0f';
+    body.appendChild(badge);
+
+    const progWrap = document.createElement('div');
+    progWrap.className = 'm7-looper-progress';
+    const progFill = document.createElement('div');
+    progFill.className = 'm7-looper-fill';
+    progFill.dataset.role = 'looper-progress-fill';
+    progWrap.appendChild(progFill);
+    body.appendChild(progWrap);
+
+    const warn = document.createElement('div');
+    warn.className = 'm7-warning-badge';
+    warn.dataset.role = 'looper-cap-warn';
+    warn.hidden = true;
+    body.appendChild(warn);
+
+    const cmdRow = document.createElement('div');
+    cmdRow.className = 'control-btn-row';
+    const sendCmd = (action) => {
+      if (this.callbacks.onLooperCommand) this.callbacks.onLooperCommand(action);
+    };
+    const cmds = [
+      ['REC', () => sendCmd('record')],
+      ['PLAY', () => sendCmd('play')],
+      ['STOP', () => sendCmd('stop')],
+      ['OVD', () => sendCmd('overdub')],
+      ['CLR', () => sendCmd('clear')],
+      ['→ M1', () => { if (this.callbacks.onLooperCaptureMemory) this.callbacks.onLooperCaptureMemory('M1'); }],
+    ];
+    for (const [label, fn] of cmds) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'btn btn-xs btn-ghost';
+      btn.textContent = label;
+      btn.addEventListener('click', fn);
+      cmdRow.appendChild(btn);
+    }
+    body.appendChild(cmdRow);
+
+    body.appendChild(this.createSliderControl({ id: 'ctrl-loop-mix', label: 'Mix', min: 0, max: 1, step: 0.01, value: mod.mix, format: (v) => `${Math.round(v * 100)}%`, onInput: (v) => emit('mix', v) }));
+    body.appendChild(this.createSliderControl({ id: 'ctrl-loop-speed', label: 'Speed', min: 0.25, max: 2, step: 0.05, value: mod.speed, format: (v) => `${v.toFixed(2)}x`, onInput: (v) => emit('speed', v) }));
+    body.appendChild(
+      this._makeSelectRow(
+        'ctrl-loop-dir',
+        'Direção',
+        [
+          ['forward', 'Forward (Frente)'],
+          ['reverse', 'Reverse (Reverso)'],
+          ['pingPong', 'Ping-Pong'],
+        ],
+        mod.direction,
+        (v) => emit('direction', v)
+      )
+    );
+    body.appendChild(
+      this._makeSelectRow(
+        'ctrl-loop-lenmode',
+        'Modo Duração',
+        [
+          ['free', 'Free (Manual)'],
+          ['fixedSeconds', 'Segundos Fixos'],
+          ['bars', 'Compassos (BPM)'],
+          ['beats', 'Tempos (BPM)'],
+        ],
+        mod.lengthMode,
+        (v) => emit('lengthMode', v)
+      )
+    );
+    body.appendChild(
+      this._makeSelectRow(
+        'ctrl-loop-quantize',
+        'Quantização',
+        [
+          ['immediate', 'Imediato'],
+          ['beat', 'Beat'],
+          ['bar', 'Compasso (Bar)'],
+        ],
+        mod.quantize,
+        (v) => emit('quantize', v)
+      )
+    );
+
+    const adv = document.createElement('details');
+    adv.className = 'm3-advanced';
+    const advSum = document.createElement('summary');
+    advSum.textContent = 'Duração, Overdub, Seam & Timeline';
+    const advBody = document.createElement('div');
+    advBody.className = 'm3-advanced-body';
+
+    advBody.appendChild(
+      this._makeSelectRow(
+        'ctrl-loop-profile',
+        'Capacidade Timeline',
+        [
+          ['compact', 'Compact (2s Mono)'],
+          ['standard', 'Standard (4s Stereo)'],
+          ['extended', 'Extended (8s Stereo)'],
+        ],
+        mod.capacityProfile,
+        (v) => emit('capacityProfile', v)
+      )
+    );
+    advBody.appendChild(
+      this._makeSelectRow(
+        'ctrl-loop-overdubmode',
+        'Modo Overdub',
+        [
+          ['replaceDecay', 'Replace + Feedback'],
+          ['energyBlend', 'Energy Blend (Equal)'],
+          ['peakHold', 'Peak Hold (Soft)'],
+          ['additive', 'Additive (Capped)'],
+          ['harmonicMask', 'Harmonic Mask'],
+        ],
+        mod.overdubMode,
+        (v) => emit('overdubMode', v)
+      )
+    );
+    advBody.appendChild(this.createSliderControl({ id: 'ctrl-loop-ogain', label: 'Overdub Gain', min: 0, max: 1, step: 0.01, value: mod.overdubGain, format: (v) => `${Math.round(v * 100)}%`, onInput: (v) => emit('overdubGain', v) }));
+    advBody.appendChild(this.createSliderControl({ id: 'ctrl-loop-fb', label: 'Feedback', min: 0, max: 0.98, step: 0.01, value: mod.feedback, format: (v) => `${Math.round(v * 100)}%`, onInput: (v) => emit('feedback', v) }));
+    advBody.appendChild(this.createSliderControl({ id: 'ctrl-loop-seam', label: 'Seam Crossfade', min: 0, max: 100, step: 1, value: mod.seamMs, format: (v) => `${Math.round(v)} ms`, onInput: (v) => emit('seamMs', v) }));
+    advBody.appendChild(this.createSliderControl({ id: 'ctrl-loop-start', label: 'Loop Start', min: 0, max: 0.9, step: 0.01, value: mod.loopStart, format: (v) => `${Math.round(v * 100)}%`, onInput: (v) => emit('loopStart', v) }));
+    advBody.appendChild(this.createSliderControl({ id: 'ctrl-loop-end', label: 'Loop End', min: 0.1, max: 1, step: 0.01, value: mod.loopEnd, format: (v) => `${Math.round(v * 100)}%`, onInput: (v) => emit('loopEnd', v) }));
+    adv.append(advSum, advBody);
+    body.appendChild(adv);
+  }
+
+  _buildSmearControls(mod, body, emit) {
+    body.appendChild(this.createSliderControl({ id: 'ctrl-smear-amount', label: 'Smear Amount', min: 0, max: 1, step: 0.01, value: mod.amount, format: (v) => `${Math.round(v * 100)}%`, onInput: (v) => emit('amount', v) }));
+    body.appendChild(this.createSliderControl({ id: 'ctrl-smear-fwidth', label: 'Freq Width', min: 0, max: 2, step: 0.02, value: mod.freqWidth, format: (v) => `${v.toFixed(2)} oct`, onInput: (v) => emit('freqWidth', v) }));
+    body.appendChild(this.createSliderControl({ id: 'ctrl-smear-twidth', label: 'Time Width', min: 0, max: 1, step: 0.01, value: mod.timeWidth, format: (v) => `${Math.round(v * 100)}%`, onInput: (v) => emit('timeWidth', v) }));
+    body.appendChild(
+      this._makeSelectRow(
+        'ctrl-smear-dir',
+        'Direção Espectral',
+        [
+          ['symmetric', 'Simétrico'],
+          ['upward', 'Ascendente (Upward)'],
+          ['downward', 'Descendente (Downward)'],
+          ['harmonic', 'Harmônico (2×/3×/0.5×)'],
+        ],
+        mod.direction,
+        (v) => emit('direction', v)
+      )
+    );
+    body.appendChild(
+      this._makeSelectRow(
+        'ctrl-smear-kernel',
+        'Kernel O(K)',
+        [
+          ['box', 'Box (Prefix-Sum)'],
+          ['triangle', 'Triangle (2-Pass)'],
+          ['gaussian', 'Gaussian (IIR)'],
+        ],
+        mod.kernel,
+        (v) => emit('kernel', v)
+      )
+    );
+    body.appendChild(this.createSliderControl({ id: 'ctrl-smear-tprot', label: 'Transient Prot', min: 0, max: 1, step: 0.01, value: mod.transientProtection, format: (v) => `${Math.round(v * 100)}%`, onInput: (v) => emit('transientProtection', v) }));
+    body.appendChild(this.createSliderControl({ id: 'ctrl-smear-mix', label: 'Mix', min: 0, max: 1, step: 0.01, value: mod.mix, format: (v) => `${Math.round(v * 100)}%`, onInput: (v) => emit('mix', v) }));
+
+    const adv = document.createElement('details');
+    adv.className = 'm3-advanced';
+    const advSum = document.createElement('summary');
+    advSum.textContent = 'Banda, Fase, Energia & Assimetria';
+    const advBody = document.createElement('div');
+    advBody.className = 'm3-advanced-body';
+    advBody.appendChild(
+      this._makeSelectRow(
+        'ctrl-smear-phase',
+        'Política de Fase',
+        [
+          ['coherentSpread', 'Coherent Spread'],
+          ['preserve', 'Preserve Input'],
+          ['diffuse', 'Diffuse'],
+        ],
+        mod.phaseMode,
+        (v) => emit('phaseMode', v)
+      )
+    );
+    advBody.appendChild(
+      this._makeSelectRow(
+        'ctrl-smear-energy',
+        'Conservação',
+        [
+          ['energy', 'Energy (Parseval)'],
+          ['magnitude', 'Magnitude'],
+        ],
+        mod.energyMode,
+        (v) => emit('energyMode', v)
+      )
+    );
+    advBody.appendChild(this.createSliderControl({ id: 'ctrl-smear-lwidth', label: 'Low Width', min: 0, max: 2, step: 0.05, value: mod.lowWidth, format: (v) => `${v.toFixed(2)}x`, onInput: (v) => emit('lowWidth', v) }));
+    advBody.appendChild(this.createSliderControl({ id: 'ctrl-smear-hwidth', label: 'High Width', min: 0, max: 2, step: 0.05, value: mod.highWidth, format: (v) => `${v.toFixed(2)}x`, onInput: (v) => emit('highWidth', v) }));
+    advBody.appendChild(this.createSliderControl({ id: 'ctrl-smear-fmin', label: 'Freq Min', min: 20, max: 8000, step: 10, value: mod.freqMin, format: (v) => `${Math.round(v)} Hz`, onInput: (v) => emit('freqMin', v) }));
+    advBody.appendChild(this.createSliderControl({ id: 'ctrl-smear-fmax', label: 'Freq Max', min: 200, max: 20000, step: 50, value: mod.freqMax, format: (v) => `${Math.round(v)} Hz`, onInput: (v) => emit('freqMax', v) }));
+    adv.append(advSum, advBody);
+    body.appendChild(adv);
+  }
+
+  _buildScramblerControls(mod, body, emit) {
+    const strip = document.createElement('div');
+    strip.className = 'm7-perm-strip';
+    strip.dataset.role = 'scrambler-perm-strip';
+    for (let i = 0; i < 16; i++) {
+      const bar = document.createElement('div');
+      bar.className = 'm7-perm-bar';
+      bar.style.height = `${Math.round(((i + 1) / 16) * 100)}%`;
+      strip.appendChild(bar);
+    }
+    body.appendChild(strip);
+
+    body.appendChild(
+      this._makeSelectRow(
+        'ctrl-scr-mode',
+        'Modo de Permutação',
+        [
+          ['bandShuffle', 'Band Shuffle (Bijetivo)'],
+          ['localSwap', 'Local Swap'],
+          ['reverseRange', 'Reverse Range'],
+          ['rotate', 'Rotate (Cyclic)'],
+          ['octaveSwap', 'Octave Swap'],
+          ['kaleidoscope', 'Kaleidoscope'],
+          ['jitterMap', 'Jitter Map'],
+        ],
+        mod.mode,
+        (v) => emit('mode', v)
+      )
+    );
+    body.appendChild(this.createSliderControl({ id: 'ctrl-scr-amount', label: 'Amount', min: 0, max: 1, step: 0.01, value: mod.amount, format: (v) => `${Math.round(v * 100)}%`, onInput: (v) => emit('amount', v) }));
+    body.appendChild(this.createSliderControl({ id: 'ctrl-scr-gsize', label: 'Group Size', min: 1, max: 32, step: 1, value: mod.groupSize, format: (v) => `${Math.round(v)}`, onInput: (v) => emit('groupSize', Math.round(v)) }));
+    body.appendChild(
+      this._makeSelectRow(
+        'ctrl-scr-grouping',
+        'Agrupamento',
+        [
+          ['logBands', 'Log Bands (Musical)'],
+          ['linearBins', 'Linear Bins'],
+        ],
+        mod.groupingMode,
+        (v) => emit('groupingMode', v)
+      )
+    );
+    body.appendChild(this.createSliderControl({ id: 'ctrl-scr-mix', label: 'Mix', min: 0, max: 1, step: 0.01, value: mod.mix, format: (v) => `${Math.round(v * 100)}%`, onInput: (v) => emit('mix', v) }));
+
+    const reseedRow = document.createElement('div');
+    reseedRow.className = 'control-btn-row';
+    const reseedBtn = document.createElement('button');
+    reseedBtn.type = 'button';
+    reseedBtn.className = 'btn btn-xs btn-ghost';
+    reseedBtn.textContent = 'Reseed Permutation';
+    reseedBtn.addEventListener('click', () => { if (this.callbacks.onScramblerReseed) this.callbacks.onScramblerReseed(); });
+    reseedRow.appendChild(reseedBtn);
+    body.appendChild(reseedRow);
+
+    const adv = document.createElement('details');
+    adv.className = 'm3-advanced';
+    const advSum = document.createElement('summary');
+    advSum.textContent = 'Evolução Temporal, Banda & Fase';
+    const advBody = document.createElement('div');
+    advBody.className = 'm3-advanced-body';
+    advBody.appendChild(
+      this._makeSelectRow(
+        'ctrl-scr-evol',
+        'Evolução',
+        [
+          ['static', 'Static (Fixo)'],
+          ['free', 'Free Rate (Hz)'],
+          ['sync', 'Tempo Sync'],
+          ['triggerOnly', 'Trigger Only'],
+        ],
+        mod.evolution,
+        (v) => emit('evolution', v)
+      )
+    );
+    advBody.appendChild(this.createSliderControl({ id: 'ctrl-scr-rate', label: 'Evolution Rate', min: 0.05, max: 8, step: 0.05, value: mod.rate, format: (v) => `${v.toFixed(2)} Hz`, onInput: (v) => emit('rate', v) }));
+    advBody.appendChild(
+      this._makeSelectRow(
+        'ctrl-scr-sdiv',
+        'Sync Division',
+        MUSICAL_DIVISIONS.map((d) => [d, d]),
+        mod.syncDivision,
+        (v) => emit('syncDivision', v)
+      )
+    );
+    advBody.appendChild(this.createSliderControl({ id: 'ctrl-scr-trans', label: 'Transition', min: 0, max: 300, step: 5, value: mod.transitionMs, format: (v) => `${Math.round(v)} ms`, onInput: (v) => emit('transitionMs', v) }));
+    advBody.appendChild(
+      this._makeSelectRow(
+        'ctrl-scr-phase',
+        'Política de Fase',
+        [
+          ['propagate', 'Propagate (Coerente)'],
+          ['transport', 'Transport Source'],
+          ['preserveDest', 'Preserve Dest'],
+          ['diffuse', 'Diffuse'],
+        ],
+        mod.phaseMode,
+        (v) => emit('phaseMode', v)
+      )
+    );
+    advBody.appendChild(this.createSliderControl({ id: 'ctrl-scr-fmin', label: 'Freq Min', min: 20, max: 8000, step: 10, value: mod.freqMin, format: (v) => `${Math.round(v)} Hz`, onInput: (v) => emit('freqMin', v) }));
+    advBody.appendChild(this.createSliderControl({ id: 'ctrl-scr-fmax', label: 'Freq Max', min: 200, max: 20000, step: 50, value: mod.freqMax, format: (v) => `${Math.round(v)} Hz`, onInput: (v) => emit('freqMax', v) }));
+    adv.append(advSum, advBody);
+    body.appendChild(adv);
+  }
+
+  _buildHarmonizerControls(mod, body, emit) {
+    body.appendChild(
+      this._makeSelectRow(
+        'ctrl-harm-mode',
+        'Modo',
+        [
+          ['fixed', 'Vozes Fixas (Semi/Fine)'],
+          ['chordStack', 'Chord Stack (Preset)'],
+        ],
+        mod.mode,
+        (v) => emit('mode', v)
+      )
+    );
+    const chordRow = this._makeSelectRow(
+      'ctrl-harm-chord',
+      'Acorde',
+      [
+        ['octave', 'Octaves (+12/-12/+24)'],
+        ['fifth', 'Fifth Power (+7/+12/-5)'],
+        ['major', 'Major Triad'],
+        ['minor', 'Minor Triad'],
+        ['sus4', 'Sus4'],
+        ['dom7', 'Dominant 7'],
+        ['maj7', 'Major 7'],
+        ['min7', 'Minor 7'],
+      ],
+      mod.chordPreset,
+      (v) => emit('chordPreset', v)
+    );
+    chordRow.dataset.role = 'harm-chord-row';
+    chordRow.style.display = mod.mode === 'chordStack' ? '' : 'none';
+    body.appendChild(chordRow);
+
+    const grid = document.createElement('div');
+    grid.className = 'm7-voice-grid';
+    for (let v = 1; v <= 4; v++) {
+      const row = document.createElement('div');
+      row.className = 'm7-voice-row';
+
+      const cbLabel = document.createElement('label');
+      const cb = document.createElement('input');
+      cb.type = 'checkbox';
+      cb.id = `ctrl-harm-v${v}-en`;
+      cb.checked = Boolean(mod[`v${v}Enabled`]);
+      cb.addEventListener('change', () => emit(`v${v}Enabled`, cb.checked));
+      cbLabel.append(cb, ` V${v}`);
+
+      const makeNum = (id, min, max, step, val, key, title) => {
+        const inp = document.createElement('input');
+        inp.type = 'number';
+        inp.id = id;
+        inp.min = String(min);
+        inp.max = String(max);
+        inp.step = String(step);
+        inp.value = String(val);
+        inp.title = title;
+        inp.addEventListener('change', () => emit(key, Number(inp.value)));
+        return inp;
+      };
+
+      row.append(
+        cbLabel,
+        makeNum(`ctrl-harm-v${v}-semi`, -24, 24, 1, mod[`v${v}Semitones`], `v${v}Semitones`, `Voz ${v} Semitons (-24..24)`),
+        makeNum(`ctrl-harm-v${v}-fine`, -100, 100, 1, mod[`v${v}Fine`], `v${v}Fine`, `Voz ${v} Fine (cents)`),
+        makeNum(`ctrl-harm-v${v}-gain`, 0, 1, 0.05, mod[`v${v}Gain`], `v${v}Gain`, `Voz ${v} Gain (0..1)`),
+        makeNum(`ctrl-harm-v${v}-pan`, -1, 1, 0.05, mod[`v${v}Pan`], `v${v}Pan`, `Voz ${v} Pan (-1..1)`)
+      );
+      grid.appendChild(row);
+    }
+    body.appendChild(grid);
+
+    body.appendChild(this.createSliderControl({ id: 'ctrl-harm-dry', label: 'Dry Level', min: 0, max: 2, step: 0.02, value: mod.dryLevel, format: (v) => `${Math.round(v * 100)}%`, onInput: (v) => emit('dryLevel', v) }));
+    body.appendChild(this.createSliderControl({ id: 'ctrl-harm-mix', label: 'Mix', min: 0, max: 1, step: 0.01, value: mod.mix, format: (v) => `${Math.round(v * 100)}%`, onInput: (v) => emit('mix', v) }));
+
+    const adv = document.createElement('details');
+    adv.className = 'm3-advanced';
+    const advSum = document.createElement('summary');
+    advSum.textContent = 'Formantes, Phase Lock, Transientes & Glide';
+    const advBody = document.createElement('div');
+    advBody.className = 'm3-advanced-body';
+    advBody.appendChild(
+      this._makeSelectRow(
+        'ctrl-harm-phaselock',
+        'Phase Lock',
+        [
+          ['peak', 'Peak Locking (Claro)'],
+          ['off', 'Off (Bin-by-bin)'],
+        ],
+        mod.phaseLock,
+        (v) => emit('phaseLock', v)
+      )
+    );
+    advBody.appendChild(
+      this._makeSelectRow(
+        'ctrl-harm-tmode',
+        'Transientes',
+        [
+          ['dryBias', 'Dry Bias (Preservar Ataque)'],
+          ['bypass', 'Bypass Wet em Ataque'],
+          ['ignore', 'Ignore'],
+        ],
+        mod.transientMode,
+        (v) => emit('transientMode', v)
+      )
+    );
+    advBody.appendChild(this.createSliderControl({ id: 'ctrl-harm-tprot', label: 'Transient Prot', min: 0, max: 1, step: 0.01, value: mod.transientProtection, format: (v) => `${Math.round(v * 100)}%`, onInput: (v) => emit('transientProtection', v) }));
+    advBody.appendChild(this.createSliderControl({ id: 'ctrl-harm-formant', label: 'Formant Pres.', min: 0, max: 1, step: 0.01, value: mod.formantPreserve, format: (v) => `${Math.round(v * 100)}%`, onInput: (v) => emit('formantPreserve', v) }));
+    advBody.appendChild(this.createSliderControl({ id: 'ctrl-harm-glide', label: 'Pitch Glide', min: 0, max: 1000, step: 5, value: mod.glideMs, format: (v) => `${Math.round(v)} ms`, onInput: (v) => emit('glideMs', v) }));
+    advBody.appendChild(
+      this._makeSelectRow(
+        'ctrl-harm-norm',
+        'Normalização',
+        [
+          ['energy', 'Energy (RMS Constante)'],
+          ['headroom', 'Headroom (Seguro)'],
+          ['off', 'Off'],
+        ],
+        mod.normMode,
+        (v) => emit('normMode', v)
+      )
+    );
+    advBody.appendChild(
+      this._makeSelectRow(
+        'ctrl-harm-stereo',
+        'Estéreo',
+        [
+          ['trueStereo', 'True Stereo (Pan Vozes)'],
+          ['linked', 'Linked Analysis'],
+        ],
+        mod.stereoMode,
+        (v) => emit('stereoMode', v)
+      )
+    );
+    adv.append(advSum, advBody);
+    body.appendChild(adv);
   }
 }

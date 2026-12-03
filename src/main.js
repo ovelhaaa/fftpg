@@ -441,6 +441,21 @@ class SpectralLabApp {
       onFeedbackMatrixClear: () => {
         this.engine.clearFeedbackMatrixMemory();
       },
+      onGranulatorSpawn: () => {
+        this.engine.requestGranulatorSpawn();
+      },
+      onGranulatorClear: () => {
+        this.engine.clearGranulatorHistory();
+      },
+      onLooperCommand: (action, options) => {
+        this.engine.sendLooperCommand(action, options || {});
+      },
+      onLooperCaptureMemory: (slotId) => {
+        this.engine.captureLooperToMemory(slotId || 'M1');
+      },
+      onScramblerReseed: () => {
+        this.engine.reseedScrambler();
+      },
       onToggleCanvasEdit: (moduleId) => {
         const nextMode = this.canvasEditMode === moduleId ? 'view' : moduleId;
         this.setCanvasEditMode(nextMode);
