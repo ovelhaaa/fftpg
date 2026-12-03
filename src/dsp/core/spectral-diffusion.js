@@ -115,7 +115,7 @@ export function diffuseScalarConservative(arr, scratch, numBins, diffStep) {
  * @param {number} numBins
  * @param {number} diffStep
  */
-export function diffuseComplexNonExpansive(re, im, scratchRe, scratchIm, numBins, diffStep) {
+export function diffuseComplexNonExpansive(re, im, scratchRe, scratchIm, numBins, diffStep, offset = 0) {
   if (numBins < 3 || diffStep <= 0) return;
   const d = diffStep > 1.0 ? 1.0 : diffStep;
   const keep = 1.0 - d;
@@ -123,19 +123,20 @@ export function diffuseComplexNonExpansive(re, im, scratchRe, scratchIm, numBins
   const last = numBins - 1;
 
   // DC and Nyquist remain purely real
-  scratchRe[0] = keep * re[0] + d * re[1];
+  scratchRe[0] = keep * re[offset] + d * re[offset + 1];
   scratchIm[0] = 0;
 
   for (let k = 1; k < last; k++) {
-    scratchRe[k] = keep * re[k] + halfD * (re[k - 1] + re[k + 1]);
-    scratchIm[k] = keep * im[k] + halfD * (im[k - 1] + im[k + 1]);
+    const idx = offset + k;
+    scratchRe[k] = keep * re[idx] + halfD * (re[idx - 1] + re[idx + 1]);
+    scratchIm[k] = keep * im[idx] + halfD * (im[idx - 1] + im[idx + 1]);
   }
 
-  scratchRe[last] = keep * re[last] + d * re[last - 1];
+  scratchRe[last] = keep * re[offset + last] + d * re[offset + last - 1];
   scratchIm[last] = 0;
 
   for (let k = 0; k < numBins; k++) {
-    re[k] = scratchRe[k];
-    im[k] = scratchIm[k];
+    re[offset + k] = scratchRe[k];
+    im[offset + k] = scratchIm[k];
   }
 }
