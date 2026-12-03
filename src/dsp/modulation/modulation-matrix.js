@@ -408,6 +408,7 @@ export class ModulationMatrix {
       this.routes.push(route);
     }
     this._dirty = true;
+    this._stagedPlan = null;
     return { ok: true, error: null, route };
   }
 
@@ -442,6 +443,7 @@ export class ModulationMatrix {
       max: clamp(finiteOr(merged.max, 1), 0, 1),
     };
     this._dirty = true;
+    this._stagedPlan = null;
     return { ok: true, error: null, route: this.routes[idx] };
   }
 
@@ -450,6 +452,7 @@ export class ModulationMatrix {
     this.routes = this.routes.filter((r) => r.id !== routeId);
     if (this.routes.length !== before) {
       this._dirty = true;
+      this._stagedPlan = null;
       return true;
     }
     return false;
@@ -459,11 +462,13 @@ export class ModulationMatrix {
     if (this.routes.length > 0 || this._compiledDests.length > 0 || this._compiledModOfMod.length > 0) {
       this.routes.length = 0;
       this._dirty = true;
+      this._stagedPlan = null;
     }
   }
 
   markDirty() {
     this._dirty = true;
+    this._stagedPlan = null;
   }
 
   _buildCompiledPlan(macroEngine = null) {
@@ -599,11 +604,30 @@ export class ModulationMatrix {
   }
 
   /**
+   * Stages a compiled plan at control-rate when dirty or when macro assignments changed.
+   */
+  stageCompileIfDirty(macroEngine = null) {
+    const macroVer = macroEngine ? macroEngine.version : -1;
+    if (
+      this._dirty ||
+      this._lastMacroVersion !== macroVer ||
+      (this._stagedPlan && this._stagedPlan.macroVersion !== macroVer)
+    ) {
+      if (!this._stagedPlan || this._stagedPlan.macroVersion !== macroVer) {
+        this._stagedPlan = this._buildCompiledPlan(macroEngine);
+      }
+    }
+    return this._stagedPlan;
+  }
+
+  /**
    * Applies a prepared staged plan (or builds directly if needed) and queues dropped
    * destinations for deterministic base-value & coefficient restoration.
    */
   compile(macroEngine = null) {
-    const plan = this._stagedPlan || this._buildCompiledPlan(macroEngine);
+    const macroVer = macroEngine ? macroEngine.version : -1;
+    const canUseStaged = Boolean(this._stagedPlan && this._stagedPlan.macroVersion === macroVer);
+    const plan = canUseStaged ? this._stagedPlan : this._buildCompiledPlan(macroEngine);
     this._stagedPlan = null;
 
     // Identify destinations that were previously modulated and disappeared

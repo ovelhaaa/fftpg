@@ -103,8 +103,13 @@ export class SpectralMemorySequencer {
     this._lastValidState = false;
     this._lastRenderedValid = false;
     this._lastRenderedStereo = false;
+    this._lastRenderedRepresentation = 'magnitude';
     this._hasXfadeFromScratch = false;
     this._xfadeFromSilent = true;
+    this._xfadeFromIsEnvelope = false;
+    this._cachedSteadyEnvSlotId = null;
+    this._cachedSteadyEnvSlotRev = -1;
+    this._cachedSteadyEnvMode = null;
 
     // Pre-allocated crossfade & envelope scratch buffers (zero hot-path allocations)
     this.magL = new Float32Array(1);
@@ -157,6 +162,10 @@ export class SpectralMemorySequencer {
       this.envScratchA = new Float32Array(nextBins);
       this.envScratchB = new Float32Array(nextBins);
       this._hasXfadeFromScratch = false;
+      this._xfadeFromIsEnvelope = false;
+      this._cachedSteadyEnvSlotId = null;
+      this._cachedSteadyEnvSlotRev = -1;
+      this._cachedSteadyEnvMode = null;
     }
   }
 
@@ -185,7 +194,13 @@ export class SpectralMemorySequencer {
         return true;
       case 'transitionMode':
         if (!MEM_SEQ_TRANSITION_MODES.includes(value)) return false;
-        cfg.transitionMode = value;
+        if (cfg.transitionMode !== value) {
+          cfg.transitionMode = value;
+          this._cachedSteadyEnvSlotId = null;
+          this._cachedSteadyEnvSlotRev = -1;
+          this._cachedSteadyEnvMode = null;
+          this._contentRevision++;
+        }
         return true;
       case 'crossfadeMs':
         if (typeof value !== 'number' || !Number.isFinite(value)) return false;
@@ -233,7 +248,12 @@ export class SpectralMemorySequencer {
     this._lastCurSlotRevision = -1;
     this._lastValidState = false;
     this._lastRenderedValid = false;
+    this._lastRenderedRepresentation = 'magnitude';
     this._hasXfadeFromScratch = false;
+    this._xfadeFromIsEnvelope = false;
+    this._cachedSteadyEnvSlotId = null;
+    this._cachedSteadyEnvSlotRev = -1;
+    this._cachedSteadyEnvMode = null;
     this._contentRevision++;
     this.outputDescriptor.sourceIdentity = 'memSeq:none';
     this.outputDescriptor.contentRevision = this._contentRevision;
@@ -268,6 +288,16 @@ export class SpectralMemorySequencer {
     return slot;
   }
 
+  _extractSlotEnvelope(mag, isAlreadyEnvelope, numBins, outEnv) {
+    if (isAlreadyEnvelope) {
+      for (let k = 0; k < numBins; k++) {
+        outEnv[k] = mag[k];
+      }
+    } else {
+      extractSmoothedLogEnvelope(mag, numBins, outEnv);
+    }
+  }
+
   _captureCurrentOutputToScratch(memoryBank) {
     const K = this.numBins;
     if (this._hasXfadeFromScratch || (this.xfadeAlpha < 0.9999 && this._lastRenderedValid)) {
@@ -279,13 +309,26 @@ export class SpectralMemorySequencer {
       }
       this._hasXfadeFromScratch = true;
       this._xfadeFromSilent = false;
+      this._xfadeFromIsEnvelope = this._lastRenderedRepresentation === 'envelope';
       return;
     }
     const prevLiveSlot = this._isSlotUsable(memoryBank, this.activeSlotId);
     if (prevLiveSlot) {
-      for (let k = 0; k < K; k++) {
-        this.xfadeFromMagL[k] = prevLiveSlot.mag[k];
-        this.xfadeFromMagR[k] = prevLiveSlot.channels === 2 ? prevLiveSlot.magR[k] : prevLiveSlot.mag[k];
+      const slotIsEnv = prevLiveSlot.representation === 'envelope';
+      if (this.config.transitionMode === 'envelopeMorph') {
+        this._extractSlotEnvelope(prevLiveSlot.mag, slotIsEnv, K, this.xfadeFromMagL);
+        if (prevLiveSlot.channels === 2) {
+          this._extractSlotEnvelope(prevLiveSlot.magR, slotIsEnv, K, this.xfadeFromMagR);
+        } else {
+          this.xfadeFromMagR.set(this.xfadeFromMagL);
+        }
+        this._xfadeFromIsEnvelope = true;
+      } else {
+        for (let k = 0; k < K; k++) {
+          this.xfadeFromMagL[k] = prevLiveSlot.mag[k];
+          this.xfadeFromMagR[k] = prevLiveSlot.channels === 2 ? prevLiveSlot.magR[k] : prevLiveSlot.mag[k];
+        }
+        this._xfadeFromIsEnvelope = slotIsEnv;
       }
       this._hasXfadeFromScratch = true;
       this._xfadeFromSilent = prevLiveSlot.silent;
@@ -294,6 +337,7 @@ export class SpectralMemorySequencer {
       this.xfadeFromMagR.fill(0);
       this._hasXfadeFromScratch = false;
       this._xfadeFromSilent = true;
+      this._xfadeFromIsEnvelope = false;
     }
   }
 
@@ -303,7 +347,9 @@ export class SpectralMemorySequencer {
       this._lastValidState = false;
     }
     this._lastRenderedValid = false;
+    this._lastRenderedRepresentation = 'magnitude';
     this._hasXfadeFromScratch = false;
+    this._xfadeFromIsEnvelope = false;
     desc.sourceIdentity = 'memSeq:none';
     desc.available = false;
     desc.valid = false;
@@ -448,6 +494,49 @@ export class SpectralMemorySequencer {
       this._lastRenderedValid = true;
       this._lastRenderedStereo = isStereo;
 
+      if (mode === 'envelopeMorph') {
+        // Alternative A (Envelope Output): steady endpoint stays an envelope representation,
+        // preventing any timbral discontinuity when transition finishes.
+        const K = this.numBins;
+        const slotIsEnv = curSlot.representation === 'envelope';
+        if (
+          this._cachedSteadyEnvSlotId !== this.activeSlotId ||
+          this._cachedSteadyEnvSlotRev !== curSlot.revision ||
+          this._cachedSteadyEnvMode !== mode
+        ) {
+          this._extractSlotEnvelope(curSlot.mag, slotIsEnv, K, this.magL);
+          if (isStereo) {
+            this._extractSlotEnvelope(curSlot.magR, slotIsEnv, K, this.magR);
+          }
+          this._cachedSteadyEnvSlotId = this.activeSlotId;
+          this._cachedSteadyEnvSlotRev = curSlot.revision;
+          this._cachedSteadyEnvMode = mode;
+        }
+        this._lastRenderedRepresentation = 'envelope';
+
+        desc.sourceIdentity = `memSeq:${this.activeSlotId}`;
+        desc.available = true;
+        desc.valid = true;
+        desc.silent = curSlot.silent;
+        desc.contentRevision = this._contentRevision;
+        desc.revision = this._contentRevision;
+        desc.transitionProgress = 1.0;
+        desc.transitioning = false;
+        desc.phaseCompatible = false;
+        desc.representation = 'envelope';
+        desc.channels = curSlot.channels;
+        desc.hasPhase = false;
+        desc.hasInstantFreq = false;
+        desc.magnitude = this.magL;
+        desc.magnitudeR = isStereo ? this.magR : this.magL;
+        desc.phase = null;
+        desc.phaseR = null;
+        desc.instantaneousFrequency = null;
+        desc.instantaneousFrequencyR = null;
+        return desc;
+      }
+
+      this._lastRenderedRepresentation = curSlot.representation;
       desc.sourceIdentity = `memSeq:${this.activeSlotId}`;
       desc.available = true;
       desc.valid = true;
@@ -508,14 +597,16 @@ export class SpectralMemorySequencer {
       // Spectral envelope extraction + timbral envelope interpolation (zero extra FFTs)
       const envA = this.envScratchA;
       const envB = this.envScratchB;
-      extractSmoothedLogEnvelope(pMagL, K, envA);
-      extractSmoothedLogEnvelope(cMagL, K, envB);
+      const pIsEnv = useScratch ? this._xfadeFromIsEnvelope : prevSlot.representation === 'envelope';
+      const cIsEnv = curSlot.representation === 'envelope';
+      this._extractSlotEnvelope(pMagL, pIsEnv, K, envA);
+      this._extractSlotEnvelope(cMagL, cIsEnv, K, envB);
       for (let k = 0; k < K; k++) {
         outL[k] = envA[k] * oneMinusA + envB[k] * a;
       }
       if (isStereo) {
-        extractSmoothedLogEnvelope(pMagR, K, envA);
-        extractSmoothedLogEnvelope(cMagR, K, envB);
+        this._extractSlotEnvelope(pMagR, pIsEnv, K, envA);
+        this._extractSlotEnvelope(cMagR, cIsEnv, K, envB);
         for (let k = 0; k < K; k++) {
           outR[k] = envA[k] * oneMinusA + envB[k] * a;
         }
@@ -532,6 +623,7 @@ export class SpectralMemorySequencer {
 
     this._lastRenderedValid = true;
     this._lastRenderedStereo = isStereo;
+    this._lastRenderedRepresentation = mode === 'envelopeMorph' ? 'envelope' : 'magnitude';
 
     desc.sourceIdentity = this.prevSlotId
       ? `memSeq:${this.prevSlotId}->${this.activeSlotId}`

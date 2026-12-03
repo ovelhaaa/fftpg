@@ -8,14 +8,13 @@ No código do motor (`src/dsp/core/stft.js`), a latência algorítmica fixa do p
 
 | FFT Size | Latência (Amostras) | Latência @ 48 kHz | Resolução por Bin | Uso Recomendado |
 | :--- | :--- | :--- | :--- | :--- |
-| `256` | `255` | `5.31 ms` | `187.5 Hz` | Baixíssima latência, transientes rápidos e efeito robótico bruto |
 | `512` | `511` | `10.65 ms` | `93.75 Hz` | Equilíbrio ágil para ritmos, vocoder percussivo e delays curtos |
 | `1024` | `1023` | `21.31 ms` | `46.88 Hz` | Uso geral responsivo, boa definição nos graves sem arrastar ataques |
 | `2048` | `2047` | `42.65 ms` | `23.44 Hz` | Resolução cirúrgica padrão de estúdio para drones, pads, resonator e morph |
 | `4096` | `4095` | `85.31 ms` | `11.72 Hz` | Congelamentos densos e separação harmônica fina nos graves extremos |
 
-## Janelas (Hann, Hamming, Blackman)
+## Janelas (Hann, Blackman, Retangular)
 
 - **Hann**: Equilíbrio neutro entre resolução em frequência e rejeição de vazamento espectral.
-- **Hamming**: Lóbulo central estreito; bom para preservar ataques percussivos.
 - **Blackman**: Máxima rejeição de vazamento lateral; indicada para *Tracer*, *Contrast* e *Harmonic Resonator* em notas sustentadas.
+- **Retangular**: Lóbulo principal mais estreito sem atenuação nas bordas da janela; útil apenas para testes experimentais ou sinais exatamente periódicos no tamanho da FFT.

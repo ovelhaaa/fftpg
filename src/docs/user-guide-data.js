@@ -6,7 +6,6 @@
  */
 
 export const STFT_LATENCY_TABLE_48KHZ = Object.freeze([
-  { fftSize: 256, latencySamples: 255, latencyMs: '5.31 ms', binHz: '187.5 Hz', useCase: 'Baixíssima latência, transientes rápidos e efeito robótico bruto' },
   { fftSize: 512, latencySamples: 511, latencyMs: '10.65 ms', binHz: '93.75 Hz', useCase: 'Equilíbrio ágil para ritmos, vocoder percussivo e delays curtos' },
   { fftSize: 1024, latencySamples: 1023, latencyMs: '21.31 ms', binHz: '46.88 Hz', useCase: 'Uso geral responsivo, boa definição nos graves sem arrastar ataques' },
   { fftSize: 2048, latencySamples: 2047, latencyMs: '42.65 ms', binHz: '23.44 Hz', useCase: 'Resolução cirúrgica padrão de estúdio para drones, pads, resonator e morph' },
@@ -27,9 +26,9 @@ export const MODULES_GUIDE = Object.freeze([
     id: 'quantizer',
     name: 'Spectral Quantizer',
     category: 'Pitch & Afinação',
-    summary: 'Força as parciais do sinal para as frequências permitidas de uma escala musical e nota fundamental.',
-    controls: ['Root', 'Scale', 'Depth', 'Sharpness'],
-    whenToUse: 'Transformar ruído, voz ou percussão inarmônica em texturas afinadas em uma tonalidade.',
+    summary: 'Máscara espectral afinada: pondera as magnitudes por uma curva Gaussiana centrada nas notas da escala (atenua bins fora da escala sem deslocar frequências).',
+    controls: ['Fundamental', 'Escala', 'Depth', 'Sharpness'],
+    whenToUse: 'Filtrar ruído, voz ou texturas ricas para ressaltar apenas parciais pertencentes a uma tonalidade. Para deslocar frequências, use Pitch & Freq Shifter; para gerar modos ressonantes afinados, use Harmonic Resonator.',
     presetIds: ['shimmering-drone', 'liquid-mirror-arp'],
   },
   {
@@ -109,7 +108,7 @@ export const MODULES_GUIDE = Object.freeze([
     name: 'Vocoder / Cross-Synth',
     category: 'Cruzamento A×B',
     summary: 'Imprime o envelope formântico do modulador sobre o portador (Audio A x Sidechain B), com ajuste de formantes e sibilância.',
-    controls: ['A/B Routing', 'Bandas (16–64)', 'Formant Shift', 'Release', 'Sibilance', 'Mix', 'Teclado Portador'],
+    controls: ['A/B Routing', 'Bandas (8–48)', 'Formant Shift', 'Release', 'Sibilance', 'Mix', 'Teclado Portador'],
     whenToUse: 'Voz modulando sintetizador interno, ou bateria imprimindo ritmo em pads sustentados.',
     presetIds: ['daft-colono-classic', 'robot-giant-formants'],
   },

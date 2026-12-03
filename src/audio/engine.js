@@ -52,6 +52,36 @@ function safeClearTimeout(id) {
   }
 }
 
+function mergeMidiBindingArrays(existing, incoming, conflictPolicy = 'incomingWins') {
+  const result = Array.isArray(existing) ? existing.map((b) => ({ ...b })) : [];
+  if (!Array.isArray(incoming)) return result;
+  for (let i = 0; i < incoming.length; i++) {
+    const raw = incoming[i];
+    if (!raw || typeof raw !== 'object') continue;
+    const cand = { ...raw };
+    const candChan = cand.channel === undefined || cand.channel === null ? 0 : cand.channel;
+    let idx = result.findIndex(
+      (b) =>
+        (b.channel === undefined ? 0 : b.channel) === candChan &&
+        b.messageType === cand.messageType &&
+        b.controller === cand.controller &&
+        b.destination === cand.destination
+    );
+    if (idx < 0 && cand.id) {
+      idx = result.findIndex((b) => b.id === cand.id);
+    }
+    if (idx >= 0) {
+      if (conflictPolicy !== 'keepExisting') {
+        cand.id = cand.id || result[idx].id;
+        result[idx] = cand;
+      }
+    } else {
+      result.push(cand);
+    }
+  }
+  return result;
+}
+
 export class SpectralAudioEngine {
   constructor(callbacks = {}) {
     this.callbacks = callbacks;
@@ -925,16 +955,32 @@ export class SpectralAudioEngine {
 
   handleWorkletModulationAck(msg) {
     const rev = typeof msg.revision === 'number' ? msg.revision : 0;
-    if (msg.status === 'applied' && msg.modulation && typeof msg.modulation === 'object') {
-      if (rev === 0 || rev >= this.effectiveModulationRevision) {
-        this.effectiveState.modulation = cloneModulationState(msg.modulation);
-        if (rev > this.effectiveModulationRevision) {
-          this.effectiveModulationRevision = rev;
-        }
+    const status = msg.status === 'rejected' || msg.ok === false ? 'rejected' : 'applied';
+    const ok = status === 'applied';
+
+    // Strictly ignore out-of-order / stale ACKs older than already applied effective revision
+    if (rev > 0 && rev < this.effectiveModulationRevision) {
+      return;
+    }
+
+    if (ok && msg.modulation && typeof msg.modulation === 'object') {
+      this.effectiveState.modulation = cloneModulationState(msg.modulation);
+      if (rev > this.effectiveModulationRevision) {
+        this.effectiveModulationRevision = rev;
       }
     }
+
+    const isLatestRequested = rev === 0 || rev >= this.modulationRevision;
     if (this.callbacks.onModulationAck) {
-      this.callbacks.onModulationAck(msg);
+      this.callbacks.onModulationAck({
+        ...msg,
+        ok,
+        status,
+        error: msg.error || msg.reason || null,
+        isLatestRequested,
+        requestedRevision: this.modulationRevision,
+        effectiveRevision: this.effectiveModulationRevision,
+      });
     }
   }
 
@@ -1011,6 +1057,10 @@ export class SpectralAudioEngine {
     const msgRev = typeof msg.revision === 'number' ? msg.revision : 0;
     if (msgRev > this.effectiveRevision) {
       this.effectiveRevision = msgRev;
+    }
+    const msgModRev = typeof msg.modulationRevision === 'number' ? msg.modulationRevision : 0;
+    if (msgModRev > this.effectiveModulationRevision) {
+      this.effectiveModulationRevision = msgModRev;
     }
 
     if (this.callbacks.onConfigured) {
@@ -1119,6 +1169,7 @@ export class SpectralAudioEngine {
       type: 'fullState',
       transactionId: txId,
       revision,
+      modulationRevision: this.modulationRevision,
       state: immutableSnapshot,
       statePolicy,
       memoryPolicy: recallOptions.memoryPolicy || 'PRESERVE',
@@ -1291,17 +1342,27 @@ export class SpectralAudioEngine {
     // Keep canonical requestedState.modulation synced (resetting to defaults when loading static preset,
     // while honoring midiBindingsPolicy/transportPolicy and passing clean preset snapshot to worklet)
     const dispatchSnapshot = cloneState(normalized);
+    const midiPolicy =
+      opts.midiBindingsPolicy === 'replace' || opts.midiBindingsPolicy === 'merge'
+        ? opts.midiBindingsPolicy
+        : 'preserve';
     if (!normalized.modulation) {
       const resetMod = createDefaultModulationState();
       if (opts.transportPolicy === 'preserve') {
         resetMod.transport = { ...prevMod.transport };
       }
-      if (opts.midiBindingsPolicy !== 'replace') {
+      if (midiPolicy !== 'replace') {
         resetMod.midiBindings = prevMod.midiBindings.map((b) => ({ ...b }));
       }
       normalized.modulation = resetMod;
-    } else if (opts.midiBindingsPolicy !== 'replace' && (!normalized.modulation.midiBindings || normalized.modulation.midiBindings.length === 0)) {
+    } else if (midiPolicy === 'preserve') {
       normalized.modulation.midiBindings = prevMod.midiBindings.map((b) => ({ ...b }));
+    } else if (midiPolicy === 'merge') {
+      normalized.modulation.midiBindings = mergeMidiBindingArrays(
+        prevMod.midiBindings,
+        normalized.modulation.midiBindings,
+        opts.midiConflictPolicy || 'incomingWins'
+      );
     }
 
     this.requestedState = normalized;
@@ -2804,12 +2865,38 @@ export class SpectralAudioEngine {
     if (!modulation || typeof modulation !== 'object') return false;
     const mode = options && options.mode === 'patch' ? 'patch' : 'replace';
     const current = this._ensureRequestedModulation();
+    const midiPolicy =
+      options.midiBindingsPolicy === 'preserve' ||
+      options.midiBindingsPolicy === 'replace' ||
+      options.midiBindingsPolicy === 'merge'
+        ? options.midiBindingsPolicy
+        : mode === 'patch' && Array.isArray(modulation.midiBindings)
+          ? 'replace'
+          : 'preserve';
     if (mode === 'patch') {
-      this.requestedState.modulation = mergeModulationPatch(current, modulation);
+      const merged = mergeModulationPatch(current, modulation);
+      if (Array.isArray(modulation.midiBindings)) {
+        if (midiPolicy === 'preserve') {
+          merged.midiBindings = current.midiBindings ? current.midiBindings.map((b) => ({ ...b })) : [];
+        } else if (midiPolicy === 'merge') {
+          merged.midiBindings = mergeMidiBindingArrays(
+            current.midiBindings,
+            modulation.midiBindings,
+            options.midiConflictPolicy || 'incomingWins'
+          );
+        }
+      }
+      this.requestedState.modulation = merged;
     } else {
       const next = mergeModulationPatch(createDefaultModulationState(), modulation);
-      if (options.midiBindingsPolicy !== 'replace' && modulation.midiBindings === undefined) {
+      if (midiPolicy === 'preserve') {
         next.midiBindings = current.midiBindings ? current.midiBindings.map((b) => ({ ...b })) : [];
+      } else if (midiPolicy === 'merge') {
+        next.midiBindings = mergeMidiBindingArrays(
+          current.midiBindings,
+          modulation.midiBindings,
+          options.midiConflictPolicy || 'incomingWins'
+        );
       }
       this.requestedState.modulation = next;
     }
@@ -2821,7 +2908,7 @@ export class SpectralAudioEngine {
       type: 'setModulationState',
       revision: this.modulationRevision,
       modulation: cloneModulationState(this.requestedState.modulation),
-      options: { ...options, mode },
+      options: { ...options, mode, midiBindingsPolicy: midiPolicy },
     });
     return true;
   }

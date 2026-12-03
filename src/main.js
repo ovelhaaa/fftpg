@@ -268,9 +268,21 @@ class SpectralLabApp {
         this.handleModulationTelemetry(telemetry);
       },
       onModulationAck: (ack) => {
-        if (ack && !ack.ok && ack.error) {
-          this.showBanner(`Modulação: ${ack.error}`, true);
-        } else if (ack && ack.modulation) {
+        if (!ack) return;
+        const rejected = ack.status === 'rejected' || ack.ok === false;
+        if (rejected) {
+          const msgText = ack.error || ack.reason || 'Alteração de modulação rejeitada.';
+          this.showBanner(`Modulação: ${msgText}`, true);
+          if (ack.isLatestRequested && ack.modulation) {
+            this.state.modulation = ack.modulation;
+            if (this.transportMacrosUI) this.transportMacrosUI.syncState(this.state.modulation);
+            if (this.modulationLabUI) this.modulationLabUI.syncState(this.state.modulation);
+          }
+          return;
+        }
+        // Only overwrite interactive UI controls if this ACK matches the latest requested revision
+        // so rapid slider drags are never reverted by older in-flight ACKs.
+        if (ack.isLatestRequested && ack.modulation) {
           this.state.modulation = ack.modulation;
           if (this.transportMacrosUI) this.transportMacrosUI.syncState(this.state.modulation);
           if (this.modulationLabUI) this.modulationLabUI.syncState(this.state.modulation);

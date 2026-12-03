@@ -240,7 +240,10 @@ export class WorkletTransitionController {
         this.port.postMessage({
           type: WORKLET_MESSAGE_TYPES.MODULATION_ACK,
           revision: typeof msg.revision === 'number' ? msg.revision : 0,
+          ok,
           status: ok ? 'applied' : 'rejected',
+          error: ok ? null : 'Invalid transport parameters',
+          reason: ok ? null : 'Invalid transport parameters',
           kind: 'transportControl',
           modulation: this.engine.exportModulationState(),
           transport: this.engine.transport.getSnapshot(),
@@ -252,7 +255,10 @@ export class WorkletTransitionController {
         this.port.postMessage({
           type: WORKLET_MESSAGE_TYPES.MODULATION_ACK,
           revision: typeof msg.revision === 'number' ? msg.revision : 0,
+          ok: tapRes.accepted,
           status: tapRes.accepted ? 'applied' : 'rejected',
+          error: tapRes.accepted ? null : 'Tap tempo sample rejected',
+          reason: tapRes.accepted ? null : 'Tap tempo sample rejected',
           kind: 'tapTempo',
           tapResult: tapRes,
           modulation: this.engine.exportModulationState(),
@@ -262,12 +268,15 @@ export class WorkletTransitionController {
       }
       case 'setModulationState': {
         const ok = this.engine.applyModulationState(msg.modulation, msg.options || {});
+        const reason = ok ? null : 'Invalid modulation state payload';
         this.port.postMessage({
           type: WORKLET_MESSAGE_TYPES.MODULATION_ACK,
           revision: typeof msg.revision === 'number' ? msg.revision : 0,
+          ok,
           status: ok ? 'applied' : 'rejected',
+          error: reason,
+          reason,
           kind: 'setModulationState',
-          reason: ok ? null : 'Invalid modulation state payload',
           modulation: this.engine.exportModulationState(),
           transport: this.engine.transport.getSnapshot(),
         });
@@ -275,10 +284,14 @@ export class WorkletTransitionController {
       }
       case 'setMacroValue': {
         const ok = this.engine.macroEngine.setValue(msg.macroId, msg.value, Boolean(msg.snap));
+        const reason = ok ? null : `Invalid macro value for ${String(msg.macroId)}`;
         this.port.postMessage({
           type: WORKLET_MESSAGE_TYPES.MODULATION_ACK,
           revision: typeof msg.revision === 'number' ? msg.revision : 0,
+          ok,
           status: ok ? 'applied' : 'rejected',
+          error: reason,
+          reason,
           kind: 'setMacroValue',
           modulation: this.engine.exportModulationState(),
         });
@@ -409,6 +422,7 @@ export class WorkletTransitionController {
 
     let effectiveTxId = 0;
     let effectiveRevision = this.activeRevision;
+    let effectiveModRevision = 0;
     let hadConfigure = false;
     let hadFullState = false;
     let anyForceWarmup = false;
@@ -432,6 +446,9 @@ export class WorkletTransitionController {
             : 0;
       if (msgRev > effectiveRevision) {
         effectiveRevision = msgRev;
+      }
+      if (typeof msg.modulationRevision === 'number' && msg.modulationRevision > effectiveModRevision) {
+        effectiveModRevision = msg.modulationRevision;
       }
       if (typeof req.fadeInSamples === 'number' && req.fadeInSamples > fadeInSamples) {
         fadeInSamples = req.fadeInSamples;
@@ -491,6 +508,7 @@ export class WorkletTransitionController {
         type: 'configured',
         transactionId: effectiveTxId,
         revision: effectiveRevision,
+        modulationRevision: effectiveModRevision,
         status: 'applied',
         transitionType,
         config: cfgPayload,

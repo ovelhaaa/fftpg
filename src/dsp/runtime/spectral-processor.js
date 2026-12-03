@@ -175,9 +175,10 @@ export class SpectralProcessor {
     this.midiCCValues = new Float32Array(4);
     this.midiCCActive = new Uint8Array(4);
 
-    // Notify ModulationMatrix automatically on MacroEngine mutations
+    // Notify ModulationMatrix automatically on MacroEngine mutations and pre-stage plan at control rate
     this.macroEngine._onChange = () => {
       this.modulationMatrix.markDirty();
+      this.modulationMatrix.stageCompileIfDirty(this.macroEngine);
     };
 
     // Pre-bound zero-allocation callbacks for STFT hot path
@@ -1275,7 +1276,14 @@ export class SpectralProcessor {
     const snap = options.snap !== false;
     const mode = options.mode === 'patch' ? 'patch' : 'replace';
     const transportPolicy = options.transportPolicy || 'preset';
-    const midiBindingsPolicy = options.midiBindingsPolicy || 'preserve';
+    const midiBindingsPolicy =
+      options.midiBindingsPolicy === 'preserve' ||
+      options.midiBindingsPolicy === 'replace' ||
+      options.midiBindingsPolicy === 'merge'
+        ? options.midiBindingsPolicy
+        : mode === 'patch' && Array.isArray(modState.midiBindings)
+          ? 'replace'
+          : 'preserve';
 
     if (mode === 'replace') {
       this.resetModulationConfig({
@@ -1297,16 +1305,18 @@ export class SpectralProcessor {
     if (modState.triggers) this.triggerEngine.importConfig(modState.triggers);
 
     if (Array.isArray(modState.midiBindings)) {
-      if (midiBindingsPolicy === 'replace' || (midiBindingsPolicy !== 'preserve' && modState.midiBindings.length > 0)) {
+      if (midiBindingsPolicy === 'replace') {
         this.midiLearn.importConfig(modState.midiBindings);
       } else if (midiBindingsPolicy === 'merge') {
-        for (let i = 0; i < modState.midiBindings.length; i++) {
-          this.midiLearn.addBinding(modState.midiBindings[i]);
-        }
+        this.midiLearn.mergeBindings(modState.midiBindings, {
+          conflictPolicy: options.midiConflictPolicy || 'incomingWins',
+        });
       }
+      // 'preserve': keep existing bindings untouched
     }
 
     this._syncAllEffectiveParamsToBase();
+    this.modulationMatrix.stageCompileIfDirty(this.macroEngine);
     this.modulationMatrix.compile(this.macroEngine);
     this.modulationMatrix.restoreDroppedDestinations(
       this.params,

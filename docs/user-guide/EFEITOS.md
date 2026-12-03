@@ -9,8 +9,8 @@ Todos os nomes e controles abaixo correspondem exatamente aos cartões do **Rack
 - **Spectral Contrast (`contrast`)**: Realça picos harmônicos contra o piso espectral ou achata tudo em textura densa (`Modo`, `Amount`, `Gamma`, `Width`, `Estéreo`).
 
 ## Pitch, Afinação & Deformação
-- **Spectral Quantizer (`quantizer`)**: Força bins para notas permitidas de uma escala musical (`Root`, `Scale`, `Depth`, `Sharpness`).
-- **Pitch & Freq Shifter (`pitch`)**: Transposição harmônica em semitons + deslocamento linear em Hz (`Semitones`, `Freq Shift`, `Phase Lock`).
+- **Spectral Quantizer (`quantizer`)**: Máscara espectral afinada — multiplica a magnitude de cada bin por uma curva Gaussiana centrada nas notas da escala, atenuando componentes fora da tonalidade sem deslocar frequências (`Fundamental`, `Escala`, `Depth`, `Sharpness`). Diferente de **Pitch & Freq Shifter** (que desloca frequências) e **Harmonic Resonator** (que gera modos ressonantes afinados).
+- **Pitch & Freq Shifter (`pitch`)**: Transposição harmônica em semitons + deslocamento linear em Hz com Phase Vocoder (`Semitones`, `Freq Shift`, `Phase Lock`).
 - **Stretch & Warp (`warp`)**: Estica, ondula ou espelha frequências em torno de `Pivot Hz` (`Stretch | Wave | Mirror`, `Amount`, `Pivot Hz`, `LFO Depth`, `Mix`, `Vocoder Sync`).
 
 ## Tempo, Congelamento & Memória

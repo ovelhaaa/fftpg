@@ -150,7 +150,7 @@ export class MidiLearnManager {
     this.learnOptions = null;
   }
 
-  addBinding(spec) {
+  _buildValidatedBinding(spec, assignIdIfMissing = true) {
     if (!spec || typeof spec !== 'object') {
       return { ok: false, error: 'Binding must be an object', binding: null };
     }
@@ -165,10 +165,12 @@ export class MidiLearnManager {
         ? 0 // 0 = Omni (any channel)
         : clamp(Math.round(finiteOr(spec.channel, 1)), 1, 16);
     const controller = clamp(Math.round(finiteOr(spec.controller, 0)), 0, 127);
-    const id =
-      typeof spec.id === 'string' && spec.id.trim()
-        ? spec.id.trim()
-        : `midi_${this.nextSeq++}`;
+    let id = typeof spec.id === 'string' && spec.id.trim() ? spec.id.trim() : null;
+    if (!id && assignIdIfMissing) {
+      do {
+        id = `midi_${this.nextSeq++}`;
+      } while (this.bindings.some((b) => b.id === id));
+    }
 
     const mode = MIDI_BINDING_MODES.includes(spec.mode)
       ? spec.mode
@@ -190,12 +192,76 @@ export class MidiLearnManager {
       _gateHigh: false,
       _toggleState: false,
     };
+    return { ok: true, error: null, binding };
+  }
 
-    const existing = this.bindings.findIndex((b) => b.id === id);
+  addBinding(spec) {
+    const built = this._buildValidatedBinding(spec, true);
+    if (!built.ok) return built;
+    const binding = built.binding;
+
+    const existing = this.bindings.findIndex((b) => b.id === binding.id);
     if (existing >= 0) this.bindings[existing] = binding;
     else this.bindings.push(binding);
 
     return { ok: true, error: null, binding };
+  }
+
+  /**
+   * Merges incoming bindings into existing bindings without wiping existing mappings.
+   * Conflict key: exact tuple (channel, messageType, controller, destination) or explicit id.
+   * conflictPolicy: 'incomingWins' (default) | 'keepExisting'.
+   */
+  mergeBindings(bindings, { conflictPolicy = 'incomingWins' } = {}) {
+    const summary = { added: 0, updated: 0, skipped: 0, rejected: 0 };
+    if (!Array.isArray(bindings)) return summary;
+
+    const policy = conflictPolicy === 'keepExisting' ? 'keepExisting' : 'incomingWins';
+
+    for (let i = 0; i < bindings.length; i++) {
+      const raw = bindings[i];
+      const built = this._buildValidatedBinding(raw, false);
+      if (!built.ok) {
+        summary.rejected++;
+        continue;
+      }
+      const cand = built.binding;
+
+      // Match by exact (channel, messageType, controller, destination) or explicit id
+      let matchIdx = this.bindings.findIndex(
+        (b) =>
+          b.channel === cand.channel &&
+          b.messageType === cand.messageType &&
+          b.controller === cand.controller &&
+          b.destination === cand.destination
+      );
+      if (matchIdx < 0 && cand.id) {
+        matchIdx = this.bindings.findIndex((b) => b.id === cand.id);
+      }
+
+      if (matchIdx >= 0) {
+        if (policy === 'keepExisting') {
+          summary.skipped++;
+          continue;
+        }
+        // incomingWins: update matching binding in place, preserving stable id if incoming lacked one
+        const existingId = this.bindings[matchIdx].id;
+        cand.id = cand.id || existingId;
+        this._pickedUpIds.delete(existingId);
+        this.bindings[matchIdx] = cand;
+        summary.updated++;
+      } else {
+        if (!cand.id || this.bindings.some((b) => b.id === cand.id)) {
+          do {
+            cand.id = `midi_${this.nextSeq++}`;
+          } while (this.bindings.some((b) => b.id === cand.id));
+        }
+        this.bindings.push(cand);
+        summary.added++;
+      }
+    }
+
+    return summary;
   }
 
   removeBinding(id) {
