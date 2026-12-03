@@ -723,6 +723,18 @@ export class WorkletTransitionController {
         this.engine.clearBloomMemory();
         break;
 
+      case 'resonatorClear':
+        this.engine.clearResonatorMemory();
+        break;
+
+      case 'reverbClear':
+        this.engine.clearDiffusionReverbMemory();
+        break;
+
+      case 'feedbackMatrixClear':
+        this.engine.clearFeedbackMatrixMemory();
+        break;
+
       default:
         break;
     }

@@ -17,6 +17,9 @@ import { MORPH_PARAM_SPECS } from '../modules/morph.js';
 import { CONTRAST_PARAM_SPECS } from '../modules/contrast.js';
 import { SELECTIVE_FREEZE_PARAM_SPECS } from '../modules/selective-freeze.js';
 import { BLOOM_PARAM_SPECS } from '../modules/bloom.js';
+import { RESONATOR_PARAM_SPECS } from '../modules/resonator.js';
+import { DIFFUSION_REVERB_PARAM_SPECS } from '../modules/diffusion-reverb.js';
+import { FEEDBACK_MATRIX_PARAM_SPECS } from '../modules/feedback-matrix.js';
 
 export const LEGACY_M2_MODULE_IDS = Object.freeze([
   'filter',
@@ -39,10 +42,17 @@ export const LEGACY_M3_MODULE_IDS = Object.freeze([
   'contrast',
 ]);
 
-export const VALID_MODULE_IDS = Object.freeze([
+export const LEGACY_M4_MODULE_IDS = Object.freeze([
   ...LEGACY_M3_MODULE_IDS,
   'selectiveFreeze',
   'bloom',
+]);
+
+export const VALID_MODULE_IDS = Object.freeze([
+  ...LEGACY_M4_MODULE_IDS,
+  'resonator',
+  'diffusionReverb',
+  'feedbackMatrix',
 ]);
 
 export const STATEFUL_MODULE_IDS = Object.freeze([
@@ -58,6 +68,9 @@ export const STATEFUL_MODULE_IDS = Object.freeze([
   'contrast',
   'selectiveFreeze',
   'bloom',
+  'resonator',
+  'diffusionReverb',
+  'feedbackMatrix',
 ]);
 
 export const QUANTIZER_SCALES = Object.freeze({
@@ -766,6 +779,9 @@ export const MODULE_PARAM_SPECS = Object.freeze({
   contrast: CONTRAST_PARAM_SPECS,
   selectiveFreeze: SELECTIVE_FREEZE_PARAM_SPECS,
   bloom: BLOOM_PARAM_SPECS,
+  resonator: RESONATOR_PARAM_SPECS,
+  diffusionReverb: DIFFUSION_REVERB_PARAM_SPECS,
+  feedbackMatrix: FEEDBACK_MATRIX_PARAM_SPECS,
 });
 
 export const PARAM_SPECS = Object.freeze({

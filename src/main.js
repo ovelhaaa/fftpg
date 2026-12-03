@@ -361,6 +361,15 @@ class SpectralLabApp {
       onBloomClear: () => {
         this.engine.clearBloomMemory();
       },
+      onResonatorClear: () => {
+        this.engine.clearResonatorMemory();
+      },
+      onDiffusionReverbClear: () => {
+        this.engine.clearDiffusionReverbMemory();
+      },
+      onFeedbackMatrixClear: () => {
+        this.engine.clearFeedbackMatrixMemory();
+      },
       onToggleCanvasEdit: (moduleId) => {
         const nextMode = this.canvasEditMode === moduleId ? 'view' : moduleId;
         this.setCanvasEditMode(nextMode);

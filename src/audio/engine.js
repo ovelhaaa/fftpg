@@ -2613,4 +2613,22 @@ export class SpectralAudioEngine {
     this.workletNode.port.postMessage({ type: 'bloomClear' });
     return true;
   }
+
+  clearResonatorMemory() {
+    if (!this.workletNode) return false;
+    this.workletNode.port.postMessage({ type: 'resonatorClear' });
+    return true;
+  }
+
+  clearDiffusionReverbMemory() {
+    if (!this.workletNode) return false;
+    this.workletNode.port.postMessage({ type: 'reverbClear' });
+    return true;
+  }
+
+  clearFeedbackMatrixMemory() {
+    if (!this.workletNode) return false;
+    this.workletNode.port.postMessage({ type: 'feedbackMatrixClear' });
+    return true;
+  }
 }

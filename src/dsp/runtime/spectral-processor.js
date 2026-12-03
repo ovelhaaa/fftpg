@@ -686,6 +686,24 @@ export class SpectralProcessor {
     return mod.clearMemory(this.moduleStates.bloom, options);
   }
 
+  clearResonatorMemory(options = {}) {
+    const mod = MODULE_REGISTRY.get('resonator');
+    if (!mod || !this.moduleStates.resonator) return false;
+    return mod.clearMemory(this.moduleStates.resonator, options);
+  }
+
+  clearDiffusionReverbMemory(options = {}) {
+    const mod = MODULE_REGISTRY.get('diffusionReverb');
+    if (!mod || !this.moduleStates.diffusionReverb) return false;
+    return mod.clearMemory(this.moduleStates.diffusionReverb, options);
+  }
+
+  clearFeedbackMatrixMemory(options = {}) {
+    const mod = MODULE_REGISTRY.get('feedbackMatrix');
+    if (!mod || !this.moduleStates.feedbackMatrix) return false;
+    return mod.clearMemory(this.moduleStates.feedbackMatrix, options);
+  }
+
   // --- Derived Coefficient Updaters (delegated to modules) ---
 
   updateFilterGains() {

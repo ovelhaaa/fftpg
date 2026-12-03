@@ -25,6 +25,9 @@ import { morphModule } from '../modules/morph.js';
 import { contrastModule } from '../modules/contrast.js';
 import { selectiveFreezeModule } from '../modules/selective-freeze.js';
 import { bloomModule } from '../modules/bloom.js';
+import { resonatorModule } from '../modules/resonator.js';
+import { diffusionReverbModule } from '../modules/diffusion-reverb.js';
+import { feedbackMatrixModule } from '../modules/feedback-matrix.js';
 import { VALID_MODULE_IDS } from './parameter-schema.js';
 
 const ORDERED_MODULES = Object.freeze([
@@ -44,6 +47,9 @@ const ORDERED_MODULES = Object.freeze([
   contrastModule,
   selectiveFreezeModule,
   bloomModule,
+  resonatorModule,
+  diffusionReverbModule,
+  feedbackMatrixModule,
 ]);
 
 const MODULE_MAP = new Map();
@@ -136,6 +142,25 @@ export const MODULE_REGISTRY = Object.freeze({
       }
       if (p && typeof p.source === 'string' && p.source.startsWith('M') && !memorySlotsUsed.includes(p.source)) {
         memorySlotsUsed.push(p.source);
+      }
+      if (
+        id === 'resonator' &&
+        p &&
+        p.mode === 'memory' &&
+        typeof p.memorySlot === 'string' &&
+        p.memorySlot.startsWith('M') &&
+        !memorySlotsUsed.includes(p.memorySlot)
+      ) {
+        memorySlotsUsed.push(p.memorySlot);
+      }
+      if (
+        id === 'feedbackMatrix' &&
+        p &&
+        typeof p.memorySlot === 'string' &&
+        p.memorySlot.startsWith('M') &&
+        !memorySlotsUsed.includes(p.memorySlot)
+      ) {
+        memorySlotsUsed.push(p.memorySlot);
       }
       if (id === 'pitch' || id === 'warp') usesPhaseVocoder = true;
       if (mod.descriptor.stochastic) usesStochastic = true;

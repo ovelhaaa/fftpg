@@ -409,6 +409,43 @@ export class ModularRackUI {
         }
         const phSel = card.querySelector('#ctrl-bloom-phase');
         if (phSel && phSel.value !== mod.phaseMode) phSel.value = mod.phaseMode;
+      } else if (id === 'resonator') {
+        const modeSel = card.querySelector('#ctrl-res-mode');
+        if (modeSel && modeSel.value !== mod.mode) modeSel.value = mod.mode;
+        const rootSel = card.querySelector('#ctrl-res-root');
+        if (rootSel && Number(rootSel.value) !== mod.root) rootSel.value = String(mod.root);
+        const chordSel = card.querySelector('#ctrl-res-chord');
+        if (chordSel && chordSel.value !== mod.chord) chordSel.value = mod.chord;
+        const scaleSel = card.querySelector('#ctrl-res-scale');
+        if (scaleSel && scaleSel.value !== mod.scale) scaleSel.value = mod.scale;
+        const memSel = card.querySelector('#ctrl-res-mem');
+        if (memSel && memSel.value !== mod.memorySlot) memSel.value = mod.memorySlot;
+        const excSel = card.querySelector('#ctrl-res-exc');
+        if (excSel && excSel.value !== mod.excitation) excSel.value = mod.excitation;
+        const chordRow = card.querySelector('[data-role="res-chord-row"]');
+        if (chordRow) chordRow.style.display = mod.mode === 'chord' ? '' : 'none';
+        const scaleRow = card.querySelector('[data-role="res-scale-row"]');
+        if (scaleRow) scaleRow.style.display = mod.mode === 'scale' ? '' : 'none';
+        const memRow = card.querySelector('[data-role="res-mem-row"]');
+        if (memRow) memRow.style.display = mod.mode === 'memory' ? '' : 'none';
+      } else if (id === 'diffusionReverb') {
+        const modeSel = card.querySelector('#ctrl-rev-mode');
+        if (modeSel && modeSel.value !== mod.mode) modeSel.value = mod.mode;
+        const archSel = card.querySelector('#ctrl-rev-arch');
+        if (archSel && archSel.value !== mod.architecture) archSel.value = mod.architecture;
+        const frzBtn = card.querySelector('[data-role="rev-freeze-btn"]');
+        if (frzBtn) {
+          frzBtn.classList.toggle('is-accent-active', Boolean(mod.freeze));
+          frzBtn.setAttribute('aria-pressed', String(Boolean(mod.freeze)));
+          frzBtn.textContent = mod.freeze ? 'Freeze: On' : 'Freeze: Off';
+        }
+      } else if (id === 'feedbackMatrix') {
+        const modeSel = card.querySelector('#ctrl-fbm-mode');
+        if (modeSel && modeSel.value !== mod.mode) modeSel.value = mod.mode;
+        const phSel = card.querySelector('#ctrl-fbm-phase');
+        if (phSel && phSel.value !== mod.phaseMode) phSel.value = mod.phaseMode;
+        const memSel = card.querySelector('#ctrl-fbm-mem');
+        if (memSel && memSel.value !== mod.memorySlot) memSel.value = mod.memorySlot;
       }
     });
   }
@@ -2617,6 +2654,355 @@ export class ModularRackUI {
       scaleSelect.addEventListener('change', () => emit('scale', scaleSelect.value));
       scaleRow.append(scaleLabel, scaleSelect);
       advBody.appendChild(scaleRow);
+
+      adv.append(advSum, advBody);
+      body.appendChild(adv);
+    }
+
+    if (id === 'resonator') {
+      const modeRow = document.createElement('div');
+      modeRow.className = 'm3-select-row';
+      const modeLabel = document.createElement('label');
+      modeLabel.className = 'control-label';
+      modeLabel.htmlFor = 'ctrl-res-mode';
+      modeLabel.textContent = 'Modo de Afinação';
+      const modeSel = document.createElement('select');
+      modeSel.id = 'ctrl-res-mode';
+      [
+        ['harmonic', 'Harmonic Series'],
+        ['chord', 'Chord Resonator'],
+        ['scale', 'Scale Resonator'],
+        ['inharmonic', 'Inharmonic (Bells/Metal)'],
+        ['memory', 'Memory Resonator (Slot)'],
+      ].forEach(([val, text]) => {
+        const opt = document.createElement('option');
+        opt.value = val;
+        opt.textContent = text;
+        opt.selected = mod.mode === val;
+        modeSel.appendChild(opt);
+      });
+      modeSel.addEventListener('change', () => emit('mode', modeSel.value));
+      modeRow.append(modeLabel, modeSel);
+      body.appendChild(modeRow);
+
+      const rootRow = document.createElement('div');
+      rootRow.className = 'm3-select-row';
+      const rootLabel = document.createElement('label');
+      rootLabel.className = 'control-label';
+      rootLabel.htmlFor = 'ctrl-res-root';
+      rootLabel.textContent = 'Nota Fundamental';
+      const rootSel = document.createElement('select');
+      rootSel.id = 'ctrl-res-root';
+      NOTE_NAMES.forEach((n, idx) => {
+        const opt = document.createElement('option');
+        opt.value = String(idx);
+        opt.textContent = n;
+        opt.selected = mod.root === idx;
+        rootSel.appendChild(opt);
+      });
+      rootSel.addEventListener('change', () => emit('root', Number(rootSel.value)));
+      rootRow.append(rootLabel, rootSel);
+      body.appendChild(rootRow);
+
+      const chordRow = document.createElement('div');
+      chordRow.className = 'm3-select-row';
+      chordRow.dataset.role = 'res-chord-row';
+      chordRow.style.display = mod.mode === 'chord' ? '' : 'none';
+      const chordLabel = document.createElement('label');
+      chordLabel.className = 'control-label';
+      chordLabel.htmlFor = 'ctrl-res-chord';
+      chordLabel.textContent = 'Acorde';
+      const chordSel = document.createElement('select');
+      chordSel.id = 'ctrl-res-chord';
+      [
+        ['major', 'Major'], ['minor', 'Minor'], ['sus2', 'Sus2'], ['sus4', 'Sus4'],
+        ['major7', 'Major 7'], ['minor7', 'Minor 7'], ['dominant7', 'Dominant 7'],
+        ['major9', 'Major 9'], ['minor9', 'Minor 9'], ['fifths', 'Fifths'], ['octaves', 'Octaves'],
+      ].forEach(([val, text]) => {
+        const opt = document.createElement('option');
+        opt.value = val;
+        opt.textContent = text;
+        opt.selected = mod.chord === val;
+        chordSel.appendChild(opt);
+      });
+      chordSel.addEventListener('change', () => emit('chord', chordSel.value));
+      chordRow.append(chordLabel, chordSel);
+      body.appendChild(chordRow);
+
+      const scaleRow = document.createElement('div');
+      scaleRow.className = 'm3-select-row';
+      scaleRow.dataset.role = 'res-scale-row';
+      scaleRow.style.display = mod.mode === 'scale' ? '' : 'none';
+      const scaleLabel = document.createElement('label');
+      scaleLabel.className = 'control-label';
+      scaleLabel.htmlFor = 'ctrl-res-scale';
+      scaleLabel.textContent = 'Escala';
+      const scaleSel = document.createElement('select');
+      scaleSel.id = 'ctrl-res-scale';
+      [
+        ['major', 'Major'], ['naturalMinor', 'Natural Minor'], ['dorian', 'Dorian'],
+        ['mixolydian', 'Mixolydian'], ['pentatonicMajor', 'Pentatonic Major'],
+        ['pentatonicMinor', 'Pentatonic Minor'], ['wholeTone', 'Whole Tone'], ['chromatic', 'Chromatic'],
+      ].forEach(([val, text]) => {
+        const opt = document.createElement('option');
+        opt.value = val;
+        opt.textContent = text;
+        opt.selected = mod.scale === val;
+        scaleSel.appendChild(opt);
+      });
+      scaleSel.addEventListener('change', () => emit('scale', scaleSel.value));
+      scaleRow.append(scaleLabel, scaleSel);
+      body.appendChild(scaleRow);
+
+      const memRow = document.createElement('div');
+      memRow.className = 'm3-select-row';
+      memRow.dataset.role = 'res-mem-row';
+      memRow.style.display = mod.mode === 'memory' ? '' : 'none';
+      const memLabel = document.createElement('label');
+      memLabel.className = 'control-label';
+      memLabel.htmlFor = 'ctrl-res-mem';
+      memLabel.textContent = 'Memory Slot';
+      const memSel = document.createElement('select');
+      memSel.id = 'ctrl-res-mem';
+      ['M1', 'M2', 'M3', 'M4', 'M5', 'M6', 'M7', 'M8'].forEach((slotId) => {
+        const opt = document.createElement('option');
+        opt.value = slotId;
+        opt.textContent = slotId;
+        opt.selected = mod.memorySlot === slotId;
+        memSel.appendChild(opt);
+      });
+      memSel.addEventListener('change', () => emit('memorySlot', memSel.value));
+      memRow.append(memLabel, memSel);
+      body.appendChild(memRow);
+
+      const excRow = document.createElement('div');
+      excRow.className = 'm3-select-row';
+      const excLabel = document.createElement('label');
+      excLabel.className = 'control-label';
+      excLabel.htmlFor = 'ctrl-res-exc';
+      excLabel.textContent = 'Excitação';
+      const excSel = document.createElement('select');
+      excSel.id = 'ctrl-res-exc';
+      [
+        ['direct', 'Direct (Seletiva)'],
+        ['broadband', 'Broadband (Global)'],
+        ['transient', 'Transient (Ataques)'],
+        ['continuous', 'Continuous (Sustentada)'],
+      ].forEach(([val, text]) => {
+        const opt = document.createElement('option');
+        opt.value = val;
+        opt.textContent = text;
+        opt.selected = mod.excitation === val;
+        excSel.appendChild(opt);
+      });
+      excSel.addEventListener('change', () => emit('excitation', excSel.value));
+      excRow.append(excLabel, excSel);
+      body.appendChild(excRow);
+
+      body.appendChild(this.createSliderControl({ id: 'ctrl-res-mix', label: 'Mix', min: 0, max: 1, step: 0.01, value: mod.mix, format: (v) => `${Math.round(v * 100)}%`, onInput: (v) => emit('mix', v) }));
+      body.appendChild(this.createSliderControl({ id: 'ctrl-res-decay', label: 'Decay (T60)', min: 0.08, max: 15, step: 0.05, value: mod.decay, format: (v) => `${v.toFixed(2)} s`, onInput: (v) => emit('decay', v) }));
+      body.appendChild(this.createSliderControl({ id: 'ctrl-res-res', label: 'Resonance', min: 0, max: 1, step: 0.01, value: mod.resonance, format: (v) => `${Math.round(v * 100)}%`, onInput: (v) => emit('resonance', v) }));
+      body.appendChild(this.createSliderControl({ id: 'ctrl-res-oct', label: 'Octave', min: 1, max: 6, step: 1, value: mod.octave, format: (v) => `Oct ${Math.round(v)}`, onInput: (v) => emit('octave', Math.round(v)) }));
+
+      const clrRow = document.createElement('div');
+      clrRow.className = 'control-btn-row';
+      const clrBtn = document.createElement('button');
+      clrBtn.type = 'button';
+      clrBtn.className = 'btn btn-xs btn-ghost';
+      clrBtn.textContent = 'Clear Modes';
+      clrBtn.addEventListener('click', () => { if (this.callbacks.onResonatorClear) this.callbacks.onResonatorClear(); });
+      clrRow.appendChild(clrBtn);
+      body.appendChild(clrRow);
+
+      const adv = document.createElement('details');
+      adv.className = 'm3-advanced';
+      const advSum = document.createElement('summary');
+      advSum.textContent = 'Parciais, Damping & Estéreo';
+      const advBody = document.createElement('div');
+      advBody.className = 'm3-advanced-body';
+      advBody.appendChild(this.createSliderControl({ id: 'ctrl-res-partials', label: 'Partials', min: 1, max: 64, step: 1, value: mod.partials, format: (v) => `${Math.round(v)}`, onInput: (v) => emit('partials', Math.round(v)) }));
+      advBody.appendChild(this.createSliderControl({ id: 'ctrl-res-exgain', label: 'Excite Gain', min: 0, max: 2.5, step: 0.05, value: mod.exciteGain, format: (v) => `${v.toFixed(2)}x`, onInput: (v) => emit('exciteGain', v) }));
+      advBody.appendChild(this.createSliderControl({ id: 'ctrl-res-damp', label: 'Damping (HF)', min: 0, max: 1, step: 0.01, value: mod.damping, format: (v) => `${Math.round(v * 100)}%`, onInput: (v) => emit('damping', v) }));
+      advBody.appendChild(this.createSliderControl({ id: 'ctrl-res-tilt', label: 'Harmonic Tilt', min: -1, max: 1, step: 0.02, value: mod.harmonicTilt, format: (v) => `${v >= 0 ? '+' : ''}${v.toFixed(2)}`, onInput: (v) => emit('harmonicTilt', v) }));
+      advBody.appendChild(this.createSliderControl({ id: 'ctrl-res-inharm', label: 'Inharmonicity', min: 0, max: 1, step: 0.01, value: mod.inharmonicity, format: (v) => `${Math.round(v * 100)}%`, onInput: (v) => emit('inharmonicity', v) }));
+      advBody.appendChild(this.createSliderControl({ id: 'ctrl-res-spread', label: 'Stereo Spread', min: 0, max: 1, step: 0.01, value: mod.spread, format: (v) => `${Math.round(v * 100)}%`, onInput: (v) => emit('spread', v) }));
+      adv.append(advSum, advBody);
+      body.appendChild(adv);
+    }
+
+    if (id === 'diffusionReverb') {
+      const modeRow = document.createElement('div');
+      modeRow.className = 'm3-select-row';
+      const modeLabel = document.createElement('label');
+      modeLabel.className = 'control-label';
+      modeLabel.htmlFor = 'ctrl-rev-mode';
+      modeLabel.textContent = 'Caráter do Espaço';
+      const modeSel = document.createElement('select');
+      modeSel.id = 'ctrl-rev-mode';
+      [
+        ['cloud', 'Cloud (Atmosférico)'],
+        ['glass', 'Glass (Brilhante)'],
+        ['darkSpace', 'Dark Space (Profundo)'],
+        ['harmonicSpace', 'Harmonic Space (Coerente)'],
+      ].forEach(([val, text]) => {
+        const opt = document.createElement('option');
+        opt.value = val;
+        opt.textContent = text;
+        opt.selected = mod.mode === val;
+        modeSel.appendChild(opt);
+      });
+      modeSel.addEventListener('change', () => emit('mode', modeSel.value));
+      modeRow.append(modeLabel, modeSel);
+      body.appendChild(modeRow);
+
+      const actionRow = document.createElement('div');
+      actionRow.className = 'control-btn-row';
+      const frzBtn = document.createElement('button');
+      frzBtn.type = 'button';
+      frzBtn.dataset.role = 'rev-freeze-btn';
+      frzBtn.className = `btn btn-xs ${mod.freeze ? 'is-accent-active' : 'btn-ghost'}`;
+      frzBtn.setAttribute('aria-pressed', String(Boolean(mod.freeze)));
+      frzBtn.textContent = mod.freeze ? 'Freeze: On' : 'Freeze: Off';
+      frzBtn.addEventListener('click', () => emit('freeze', !this.state.modules.diffusionReverb.freeze));
+      const clrBtn = document.createElement('button');
+      clrBtn.type = 'button';
+      clrBtn.className = 'btn btn-xs btn-ghost';
+      clrBtn.textContent = 'Clear Tail';
+      clrBtn.addEventListener('click', () => { if (this.callbacks.onDiffusionReverbClear) this.callbacks.onDiffusionReverbClear(); });
+      actionRow.append(frzBtn, clrBtn);
+      body.appendChild(actionRow);
+
+      body.appendChild(this.createSliderControl({ id: 'ctrl-rev-mix', label: 'Mix', min: 0, max: 1, step: 0.01, value: mod.mix, format: (v) => `${Math.round(v * 100)}%`, onInput: (v) => emit('mix', v) }));
+      body.appendChild(this.createSliderControl({ id: 'ctrl-rev-decay', label: 'Decay (T60)', min: 0.15, max: 25, step: 0.1, value: mod.decay, format: (v) => `${v.toFixed(1)} s`, onInput: (v) => emit('decay', v) }));
+      body.appendChild(this.createSliderControl({ id: 'ctrl-rev-size', label: 'Size', min: 0, max: 1, step: 0.01, value: mod.size, format: (v) => `${Math.round(v * 100)}%`, onInput: (v) => emit('size', v) }));
+      body.appendChild(this.createSliderControl({ id: 'ctrl-rev-density', label: 'Density', min: 0, max: 1, step: 0.01, value: mod.density, format: (v) => `${Math.round(v * 100)}%`, onInput: (v) => emit('density', v) }));
+      body.appendChild(this.createSliderControl({ id: 'ctrl-rev-diff', label: 'Diffusion', min: 0, max: 1, step: 0.01, value: mod.diffusion, format: (v) => `${Math.round(v * 100)}%`, onInput: (v) => emit('diffusion', v) }));
+      body.appendChild(this.createSliderControl({ id: 'ctrl-rev-damp', label: 'Damping (HF)', min: 0, max: 1, step: 0.01, value: mod.damping, format: (v) => `${Math.round(v * 100)}%`, onInput: (v) => emit('damping', v) }));
+
+      const adv = document.createElement('details');
+      adv.className = 'm3-advanced';
+      const advSum = document.createElement('summary');
+      advSum.textContent = 'Espacialidade, Pre-delay & Arquitetura';
+      const advBody = document.createElement('div');
+      advBody.className = 'm3-advanced-body';
+      advBody.appendChild(this.createSliderControl({ id: 'ctrl-rev-width', label: 'Width', min: 0, max: 1, step: 0.01, value: mod.width, format: (v) => `${Math.round(v * 100)}%`, onInput: (v) => emit('width', v) }));
+      advBody.appendChild(this.createSliderControl({ id: 'ctrl-rev-attack', label: 'Attack', min: 0, max: 1, step: 0.01, value: mod.attack, format: (v) => `${Math.round(v * 100)}%`, onInput: (v) => emit('attack', v) }));
+      advBody.appendChild(this.createSliderControl({ id: 'ctrl-rev-predelay', label: 'Pre-delay', min: 0, max: 0.15, step: 0.005, value: mod.preDelay, format: (v) => `${Math.round(v * 1000)} ms`, onInput: (v) => emit('preDelay', v) }));
+      advBody.appendChild(this.createSliderControl({ id: 'ctrl-rev-mod', label: 'Modulation', min: 0, max: 1, step: 0.01, value: mod.modulation, format: (v) => `${Math.round(v * 100)}%`, onInput: (v) => emit('modulation', v) }));
+      const archRow = document.createElement('div');
+      archRow.className = 'm3-select-row';
+      const archLabel = document.createElement('label');
+      archLabel.className = 'control-label';
+      archLabel.htmlFor = 'ctrl-rev-arch';
+      archLabel.textContent = 'Arquitetura FDN';
+      const archSel = document.createElement('select');
+      archSel.id = 'ctrl-rev-arch';
+      [['multiLayer', 'Multi-Layer (Coprime Delays)'], ['compact', 'Compact (1-Frame O(K))']].forEach(([val, text]) => {
+        const opt = document.createElement('option');
+        opt.value = val;
+        opt.textContent = text;
+        opt.selected = mod.architecture === val;
+        archSel.appendChild(opt);
+      });
+      archSel.addEventListener('change', () => emit('architecture', archSel.value));
+      archRow.append(archLabel, archSel);
+      advBody.appendChild(archRow);
+      adv.append(advSum, advBody);
+      body.appendChild(adv);
+    }
+
+    if (id === 'feedbackMatrix') {
+      const modeRow = document.createElement('div');
+      modeRow.className = 'm3-select-row';
+      const modeLabel = document.createElement('label');
+      modeLabel.className = 'control-label';
+      modeLabel.htmlFor = 'ctrl-fbm-mode';
+      modeLabel.textContent = 'Operador de Roteamento';
+      const modeSel = document.createElement('select');
+      modeSel.id = 'ctrl-fbm-mode';
+      [
+        ['upward', 'Upward (Ascendente)'],
+        ['downward', 'Downward (Sub-harmônico)'],
+        ['octaveCascade', 'Octave Cascade'],
+        ['harmonicCascade', 'Harmonic Cascade'],
+        ['mirror', 'Mirror (Espelhado)'],
+        ['cyclic', 'Cyclic (Órbita 16 Bandas)'],
+        ['diffuse', 'Diffuse (Vizinhança)'],
+      ].forEach(([val, text]) => {
+        const opt = document.createElement('option');
+        opt.value = val;
+        opt.textContent = text;
+        opt.selected = mod.mode === val;
+        modeSel.appendChild(opt);
+      });
+      modeSel.addEventListener('change', () => emit('mode', modeSel.value));
+      modeRow.append(modeLabel, modeSel);
+      body.appendChild(modeRow);
+
+      body.appendChild(this.createSliderControl({ id: 'ctrl-fbm-mix', label: 'Mix', min: 0, max: 1, step: 0.01, value: mod.mix, format: (v) => `${Math.round(v * 100)}%`, onInput: (v) => emit('mix', v) }));
+      body.appendChild(this.createSliderControl({ id: 'ctrl-fbm-fb', label: 'Feedback', min: 0, max: 0.96, step: 0.01, value: mod.feedback, format: (v) => `${Math.round(v * 100)}%`, onInput: (v) => emit('feedback', v) }));
+      body.appendChild(this.createSliderControl({ id: 'ctrl-fbm-tr', label: 'Transfer', min: 0, max: 1, step: 0.01, value: mod.transfer, format: (v) => `${Math.round(v * 100)}%`, onInput: (v) => emit('transfer', v) }));
+      body.appendChild(this.createSliderControl({ id: 'ctrl-fbm-int', label: 'Interval', min: -24, max: 24, step: 1, value: mod.interval, format: (v) => `${v >= 0 ? '+' : ''}${Math.round(v)} st`, onInput: (v) => emit('interval', Math.round(v)) }));
+
+      const clrRow = document.createElement('div');
+      clrRow.className = 'control-btn-row';
+      const clrBtn = document.createElement('button');
+      clrBtn.type = 'button';
+      clrBtn.className = 'btn btn-xs btn-ghost';
+      clrBtn.textContent = 'Clear Matrix';
+      clrBtn.addEventListener('click', () => { if (this.callbacks.onFeedbackMatrixClear) this.callbacks.onFeedbackMatrixClear(); });
+      clrRow.appendChild(clrBtn);
+      body.appendChild(clrRow);
+
+      const adv = document.createElement('details');
+      adv.className = 'm3-advanced';
+      const advSum = document.createElement('summary');
+      advSum.textContent = 'Mirror, Damping, Energia & Fase';
+      const advBody = document.createElement('div');
+      advBody.className = 'm3-advanced-body';
+      advBody.appendChild(this.createSliderControl({ id: 'ctrl-fbm-center', label: 'Center (Mirror)', min: 100, max: 8000, step: 20, value: mod.center, format: (v) => `${Math.round(v)} Hz`, onInput: (v) => emit('center', v) }));
+      advBody.appendChild(this.createSliderControl({ id: 'ctrl-fbm-diff', label: 'Diffusion', min: 0, max: 1, step: 0.01, value: mod.diffusion, format: (v) => `${Math.round(v * 100)}%`, onInput: (v) => emit('diffusion', v) }));
+      advBody.appendChild(this.createSliderControl({ id: 'ctrl-fbm-damp', label: 'Damping (HF)', min: 0, max: 1, step: 0.01, value: mod.damping, format: (v) => `${Math.round(v * 100)}%`, onInput: (v) => emit('damping', v) }));
+      advBody.appendChild(this.createSliderControl({ id: 'ctrl-fbm-exc', label: 'Excitation', min: 0, max: 2, step: 0.02, value: mod.excitation, format: (v) => `${v.toFixed(2)}x`, onInput: (v) => emit('excitation', v) }));
+      advBody.appendChild(this.createSliderControl({ id: 'ctrl-fbm-maxe', label: 'Max Energy', min: 0.2, max: 4, step: 0.05, value: mod.maxEnergy, format: (v) => `${v.toFixed(2)}`, onInput: (v) => emit('maxEnergy', v) }));
+
+      const phRow = document.createElement('div');
+      phRow.className = 'm3-select-row';
+      const phLabel = document.createElement('label');
+      phLabel.className = 'control-label';
+      phLabel.htmlFor = 'ctrl-fbm-phase';
+      phLabel.textContent = 'Política de Fase';
+      const phSel = document.createElement('select');
+      phSel.id = 'ctrl-fbm-phase';
+      [['propagate', 'Propagate (Coerente)'], ['preserve', 'Preserve Input'], ['diffuse', 'Diffuse']].forEach(([val, text]) => {
+        const opt = document.createElement('option');
+        opt.value = val;
+        opt.textContent = text;
+        opt.selected = mod.phaseMode === val;
+        phSel.appendChild(opt);
+      });
+      phSel.addEventListener('change', () => emit('phaseMode', phSel.value));
+      phRow.append(phLabel, phSel);
+      advBody.appendChild(phRow);
+
+      const memRow = document.createElement('div');
+      memRow.className = 'm3-select-row';
+      const memLabel = document.createElement('label');
+      memLabel.className = 'control-label';
+      memLabel.htmlFor = 'ctrl-fbm-mem';
+      memLabel.textContent = 'Memory Mask';
+      const memSel = document.createElement('select');
+      memSel.id = 'ctrl-fbm-mem';
+      ['none', 'M1', 'M2', 'M3', 'M4', 'M5', 'M6', 'M7', 'M8'].forEach((slotId) => {
+        const opt = document.createElement('option');
+        opt.value = slotId;
+        opt.textContent = slotId === 'none' ? 'Off (Uniforme)' : slotId;
+        opt.selected = mod.memorySlot === slotId;
+        memSel.appendChild(opt);
+      });
+      memSel.addEventListener('change', () => emit('memorySlot', memSel.value));
+      memRow.append(memLabel, memSel);
+      advBody.appendChild(memRow);
 
       adv.append(advSum, advBody);
       body.appendChild(adv);
