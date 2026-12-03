@@ -64,10 +64,14 @@ export function createDefaultStepSequencerConfig(index = 0) {
  * Computes pair-preserving swung step index and fractional progress within that step
  * from absolute musical `beatPosition` and `stepBeats`.
  * Total duration of every pair of steps is strictly `2 * stepBeats` (zero drift).
+ * Optional `out` object avoids heap allocations in the STFT hot path.
  */
-export function evaluateSwungStepClock(beatPosition, stepBeats, swing) {
+export function evaluateSwungStepClock(beatPosition, stepBeats, swing, out = null) {
+  const target = out || { tickIndex: 0, phaseInStep: 0 };
   if (stepBeats <= 0 || beatPosition < 0) {
-    return { tickIndex: 0, phaseInStep: 0 };
+    target.tickIndex = 0;
+    target.phaseInStep = 0;
+    return target;
   }
   const s = clamp(swing, 0, 0.5);
   const pairBeats = 2.0 * stepBeats;
@@ -77,15 +81,13 @@ export function evaluateSwungStepClock(beatPosition, stepBeats, swing) {
   const secondDur = pairBeats - firstDur; // [stepBeats, 0.5 * stepBeats]
 
   if (posInPair < firstDur) {
-    return {
-      tickIndex: pairIndex * 2,
-      phaseInStep: firstDur > 1e-9 ? posInPair / firstDur : 0,
-    };
+    target.tickIndex = pairIndex * 2;
+    target.phaseInStep = firstDur > 1e-9 ? posInPair / firstDur : 0;
+    return target;
   }
-  return {
-    tickIndex: pairIndex * 2 + 1,
-    phaseInStep: secondDur > 1e-9 ? (posInPair - firstDur) / secondDur : 0,
-  };
+  target.tickIndex = pairIndex * 2 + 1;
+  target.phaseInStep = secondDur > 1e-9 ? (posInPair - firstDur) / secondDur : 0;
+  return target;
 }
 
 export class StepSequencerEngine {
@@ -105,6 +107,7 @@ export class StepSequencerEngine {
         targetStepValue: cfg.steps[0].value,
         currentValue: 0,
         stepTriggeredThisFrame: false,
+        _clockScratch: { tickIndex: 0, phaseInStep: 0 },
       });
     }
   }
@@ -243,16 +246,32 @@ export class StepSequencerEngine {
       }
 
       const stepBeats = divisionToBeats(cfg.division, tsNum, tsDen);
-      const clock = evaluateSwungStepClock(beatPos, stepBeats, cfg.swing);
+      const clock = evaluateSwungStepClock(beatPos, stepBeats, cfg.swing, seq._clockScratch);
 
       if (playing && clock.tickIndex !== seq.lastTickIndex) {
+        // Handle backward transport jumps (restart / resyncPhase) cleanly instead of advancing forward
+        if (seq.lastTickIndex >= 0 && clock.tickIndex < seq.lastTickIndex) {
+          seq.lastTickIndex = clock.tickIndex - 1;
+        }
         const ticksToStep =
           seq.lastTickIndex < 0 ? 1 : clamp(clock.tickIndex - seq.lastTickIndex, 1, 16);
         const startTick = seq.lastTickIndex < 0 ? clock.tickIndex : seq.lastTickIndex + 1;
 
         for (let t = 0; t < ticksToStep; t++) {
           const tick = startTick + t;
-          const nextIdx = this._advanceStepIndex(seq, tick);
+          let nextIdx = this._advanceStepIndex(seq, tick);
+          if (cfg.skipPolicy === 'skip' && !cfg.steps[nextIdx].enabled) {
+            for (let probe = 1; probe < cfg.length; probe++) {
+              const cand =
+                cfg.direction === 'reverse'
+                  ? (nextIdx - probe + cfg.length) % cfg.length
+                  : (nextIdx + probe) % cfg.length;
+              if (cfg.steps[cand].enabled) {
+                nextIdx = cand;
+                break;
+              }
+            }
+          }
           seq.currentStepIndex = nextIdx;
           const st = cfg.steps[nextIdx];
 
@@ -270,7 +289,6 @@ export class StepSequencerEngine {
           } else if (cfg.skipPolicy === 'zero') {
             seq.targetStepValue = 0;
           }
-          // 'hold' and 'skip' preserve previous targetStepValue without changing cycle length
         }
         seq.lastTickIndex = clock.tickIndex;
       }

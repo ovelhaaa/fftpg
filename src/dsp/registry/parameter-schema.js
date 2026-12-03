@@ -1032,41 +1032,134 @@ export function cloneState(state) {
 }
 
 /**
- * Parameter Modulation Classification (M6 Sec 46–47).
- * Derived directly from PARAM_SPECS as single source of truth — never duplicated.
+ * Parameter Modulation Classification (M6 Sec 46–47, hardened in M6.1 Sec 10).
+ * Explicit conservative qualification derived alongside PARAM_SPECS as single source of truth.
  */
 export const MODULATION_CLASSES = Object.freeze({
   CONTINUOUS_SAFE: 'continuousSafe',
   CONTINUOUS_EXPENSIVE: 'continuousExpensive',
+  CONTINUOUS_QUALIFIED: 'continuousExpensive',
   DISCRETE_EVENT: 'discreteEvent',
+  EVENT_ONLY: 'discreteEvent',
   STRUCTURAL: 'structural',
 });
 
-const EXPENSIVE_CONTINUOUS_DESTS = new Set([
+// Category A — Continuous Safe (cheap scalar / smoothed parameters, no expensive table rebuilds)
+const CONTINUOUS_SAFE_DESTS = new Set([
+  'global.dryWet',
+  'blur.attack',
+  'blur.release',
+  'delay.feedback',
+  'delay.mix',
+  'pitch.pitchSemitones',
+  'pitch.freqShiftHz',
+  'tracer.contrast',
+  'decimator.gateThresh',
+  'decimator.gateSmooth',
+  'phase.jitter',
+  'pan.rate',
+  'warp.amount',
+  'warp.pivotHz',
+  'warp.lfoRate',
+  'warp.mix',
+  'vocoder.formantShift',
+  'vocoder.release',
+  'vocoder.sibilance',
+  'vocoder.mix',
+  'math.amount',
+  'math.bGain',
+  'math.floor',
+  'math.maxGain',
+  'math.response',
+  'morph.morph',
+  'morph.bGain',
+  'morph.response',
+  'morph.maxGain',
+  'contrast.amount',
+  'contrast.contrast',
+  'contrast.threshold',
+  'contrast.floor',
+  'contrast.maxGain',
+  'selectiveFreeze.amount',
+  'selectiveFreeze.threshold',
+  'selectiveFreeze.diffusion',
+  'bloom.mix',
+  'bloom.captureGain',
+  'bloom.threshold',
+  'bloom.maxEnergy',
+  'resonator.resonance',
+  'resonator.exciteGain',
+  'resonator.mix',
+  'diffusionReverb.mix',
+  'diffusionReverb.diffusion',
+  'diffusionReverb.attack',
+  'diffusionReverb.modulation',
+  'diffusionReverb.width',
+  'feedbackMatrix.feedback',
+  'feedbackMatrix.transfer',
+  'feedbackMatrix.diffusion',
+  'feedbackMatrix.excitation',
+  'feedbackMatrix.maxEnergy',
+  'feedbackMatrix.mix',
+]);
+
+// Category B — Continuous Qualified (requires bounded coefficient updates on supported cadence)
+const CONTINUOUS_QUALIFIED_DESTS = new Set([
+  'quantizer.depth',
+  'quantizer.sharpness',
+  'delay.spread',
+  'pan.width',
+  'math.freqMin',
+  'math.freqMax',
+  'morph.freqMin',
+  'morph.freqMax',
+  'contrast.width',
+  'contrast.response',
+  'contrast.freqMin',
+  'contrast.freqMax',
+  'selectiveFreeze.freqMin',
+  'selectiveFreeze.freqMax',
+  'selectiveFreeze.attack',
+  'selectiveFreeze.release',
+  'selectiveFreeze.decay',
+  'bloom.attack',
+  'bloom.decay',
+  'bloom.damping',
+  'bloom.diffusion',
   'resonator.decay',
   'resonator.damping',
   'resonator.harmonicTilt',
-  'resonator.inharmonicity',
   'resonator.spread',
-  'resonator.partials',
+  'resonator.width',
   'diffusionReverb.decay',
+  'diffusionReverb.damping',
+  'diffusionReverb.density',
+  'feedbackMatrix.damping',
+]);
+
+// Category C — Event Only (discrete / retuning / topology-altering numeric params excluded from continuous mod)
+const EVENT_ONLY_DESTS = new Set([
+  'quantizer.root',
+  'tracer.topN',
+  'decimator.binGroup',
+  'decimator.frameHold',
+  'phase.crush',
+  'morph.envSmooth',
+  'bloom.root',
+  'resonator.root',
+  'resonator.octave',
+  'resonator.inharmonicity',
   'diffusionReverb.size',
   'diffusionReverb.preDelay',
-  'diffusionReverb.damping',
   'feedbackMatrix.interval',
   'feedbackMatrix.center',
-  'feedbackMatrix.damping',
-  'math.envResolution',
-  'morph.envResolution',
-  'quantizer.depth',
-  'quantizer.sharpness',
 ]);
 
 const EXPONENTIAL_DOMAIN_KEYS = new Set([
   'pivotHz',
   'center',
-  'minFreqHz',
-  'maxFreqHz',
+  'freqMin',
+  'freqMax',
   'attack',
   'release',
   'decay',
@@ -1093,6 +1186,8 @@ const DISCRETE_EVENT_KEYS = new Set([
   'timeMode',
   'syncMode',
   'syncDivision',
+  'envResolution',
+  'envSmooth',
 ]);
 
 /**
@@ -1119,7 +1214,7 @@ export function getParameterModulationSpec(moduleId, key) {
     };
   }
 
-  // Structural / non-modulatable parameters
+  // Category D — Structural / non-modulatable parameters
   if (
     key === 'bypass' ||
     spec.mutability === PARAM_MUTABILITY.STRUCTURAL ||
@@ -1133,6 +1228,7 @@ export function getParameterModulationSpec(moduleId, key) {
       moduleId,
       key,
       supported: false,
+      discreteEventSupported: false,
       classification: MODULATION_CLASSES.STRUCTURAL,
       rate: 'none',
       domain: 'none',
@@ -1145,8 +1241,13 @@ export function getParameterModulationSpec(moduleId, key) {
     };
   }
 
-  // Discrete event targets (enum / boolean / musical pitch root)
-  if (spec.type === 'boolean' || spec.type === 'enum' || DISCRETE_EVENT_KEYS.has(key)) {
+  // Category C — Discrete / Event Only targets (enum, boolean, or explicitly event-only numeric params)
+  if (
+    spec.type === 'boolean' ||
+    spec.type === 'enum' ||
+    DISCRETE_EVENT_KEYS.has(key) ||
+    EVENT_ONLY_DESTS.has(destId)
+  ) {
     return {
       destinationId: destId,
       moduleId,
@@ -1165,8 +1266,29 @@ export function getParameterModulationSpec(moduleId, key) {
     };
   }
 
-  // Continuous numeric / int parameters
-  const isExpensive = EXPENSIVE_CONTINUOUS_DESTS.has(destId);
+  // Conservative qualification: only explicitly qualified Safe (A) or Qualified (B) continuous destinations are allowed
+  const isSafe = CONTINUOUS_SAFE_DESTS.has(destId);
+  const isQualified = CONTINUOUS_QUALIFIED_DESTS.has(destId);
+  if (!isSafe && !isQualified) {
+    return {
+      destinationId: destId,
+      moduleId,
+      key,
+      supported: false,
+      discreteEventSupported: false,
+      classification: MODULATION_CLASSES.STRUCTURAL,
+      rate: 'none',
+      domain: 'none',
+      scale: 'linear',
+      combine: 'none',
+      min: spec.min,
+      max: spec.max,
+      type: spec.type,
+      smoothing: 'none',
+    };
+  }
+
+  const isExpensive = isQualified;
   const isExpScale = EXPONENTIAL_DOMAIN_KEYS.has(key) && typeof spec.min === 'number' && spec.min > 0;
   const rate = moduleId === 'global' && key === 'dryWet' ? 'sample' : 'frame';
 
@@ -1177,7 +1299,7 @@ export function getParameterModulationSpec(moduleId, key) {
     supported: true,
     discreteEventSupported: false,
     classification: isExpensive
-      ? MODULATION_CLASSES.CONTINUOUS_EXPENSIVE
+      ? MODULATION_CLASSES.CONTINUOUS_QUALIFIED
       : MODULATION_CLASSES.CONTINUOUS_SAFE,
     expensive: isExpensive,
     rate,

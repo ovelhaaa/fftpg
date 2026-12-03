@@ -322,8 +322,6 @@ export function stepContrastSmoother(state, parameters, alpha, snap) {
 export function onContrastParamChange(state, parameters, key) {
   if (key === 'response' || key === 'width' || key === 'freqMin' || key === 'freqMax') {
     updateContrastParameters(state, parameters);
-    if (key === 'width') state.persistent.hasRefHistory = false;
-    if (key === 'freqMin' || key === 'freqMax') state.persistent.hasCompHistory = false;
   } else if (key === 'bypass' && parameters.bypass) {
     state.persistent.hasRefHistory = false;
     state.persistent.hasCompHistory = false;

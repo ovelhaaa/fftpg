@@ -167,6 +167,16 @@ export class SpectralProcessor {
     this.triggerEngine = new MusicalTriggerEngine();
     this.midiLearn = new MidiLearnManager();
     this.midiCCValues = new Float32Array(4);
+    this.midiCCActive = new Uint8Array(4);
+
+    // Notify ModulationMatrix automatically on MacroEngine mutations
+    this.macroEngine._onChange = () => {
+      this.modulationMatrix.markDirty();
+    };
+
+    // Pre-bound zero-allocation callbacks for STFT hot path
+    this._boundDispatchTrigger = (route) => this._dispatchTriggerAction(route);
+    this._boundOnModModuleDirty = (moduleId) => this._rebuildModulatedModule(moduleId);
 
     // Pre-allocated hop-level time-domain envelope metrics (zero hot-path allocations)
     this._hopMetrics = {
@@ -782,32 +792,32 @@ export class SpectralProcessor {
 
   // --- Derived Coefficient Updaters (delegated to modules) ---
 
-  updateFilterGains() {
-    MODULE_REGISTRY.get('filter').updateParameters(this.moduleStates.filter, this.params.filter, this.frame.shared);
+  updateFilterGains(paramSet = this.params.filter) {
+    MODULE_REGISTRY.get('filter').updateParameters(this.moduleStates.filter, paramSet, this.frame.shared);
   }
 
-  updateQuantizerGains() {
-    MODULE_REGISTRY.get('quantizer').updateParameters(this.moduleStates.quantizer, this.params.quantizer, this.frame.shared);
+  updateQuantizerGains(paramSet = this.params.quantizer) {
+    MODULE_REGISTRY.get('quantizer').updateParameters(this.moduleStates.quantizer, paramSet, this.frame.shared);
   }
 
-  updatePanAngles() {
-    MODULE_REGISTRY.get('pan').updateParameters(this.moduleStates.pan, this.params.pan, this.frame.shared);
+  updatePanAngles(paramSet = this.params.pan) {
+    MODULE_REGISTRY.get('pan').updateParameters(this.moduleStates.pan, paramSet, this.frame.shared);
   }
 
-  updateDelayBins() {
-    MODULE_REGISTRY.get('delay').updateParameters(this.moduleStates.delay, this.params.delay, this.frame.shared);
+  updateDelayBins(paramSet = this.params.delay) {
+    MODULE_REGISTRY.get('delay').updateParameters(this.moduleStates.delay, paramSet, this.frame.shared, this.transport);
   }
 
-  updateBlurCoeffs() {
-    MODULE_REGISTRY.get('blur').updateParameters(this.moduleStates.blur, this.params.blur, this.frame.shared);
+  updateBlurCoeffs(paramSet = this.params.blur) {
+    MODULE_REGISTRY.get('blur').updateParameters(this.moduleStates.blur, paramSet, this.frame.shared);
   }
 
-  updateVocoderBandMap() {
-    MODULE_REGISTRY.get('vocoder').updateBandMap(this.moduleStates.vocoder, this.params.vocoder);
+  updateVocoderBandMap(paramSet = this.params.vocoder) {
+    MODULE_REGISTRY.get('vocoder').updateBandMap(this.moduleStates.vocoder, paramSet);
   }
 
-  updateVocoderCoeffs() {
-    MODULE_REGISTRY.get('vocoder').updateCoeffs(this.moduleStates.vocoder, this.params.vocoder);
+  updateVocoderCoeffs(paramSet = this.params.vocoder) {
+    MODULE_REGISTRY.get('vocoder').updateCoeffs(this.moduleStates.vocoder, paramSet);
   }
 
   // --- Strict Boundary Validation (M1.7 / M2) ---
@@ -983,22 +993,29 @@ export class SpectralProcessor {
       }
 
       if (moduleId === 'blur' && (key === 'attack' || key === 'release')) {
-        this.updateBlurCoeffs();
+        this.updateBlurCoeffs(this.effectiveParams.blur);
       } else if (moduleId === 'delay' && key === 'spread') {
-        this.updateDelayBins();
+        this.updateDelayBins(this.effectiveParams.delay);
       } else if (
         moduleId === 'quantizer' &&
         (key === 'root' || key === 'depth' || key === 'sharpness')
       ) {
-        this.updateQuantizerGains();
+        this.updateQuantizerGains(this.effectiveParams.quantizer);
       } else if (moduleId === 'pan' && key === 'width') {
-        this.updatePanAngles();
+        this.updatePanAngles(this.effectiveParams.pan);
       } else if (moduleId === 'vocoder' && key === 'release') {
-        this.updateVocoderCoeffs();
+        this.updateVocoderCoeffs(this.effectiveParams.vocoder);
       } else {
         const modDef = MODULE_REGISTRY.get(moduleId);
         if (modDef && typeof modDef.onParamChange === 'function' && this.moduleStates[moduleId]) {
-          modDef.onParamChange(this.moduleStates[moduleId], mod, key, prevVal, clamped, this.frame ? this.frame.shared : null);
+          modDef.onParamChange(
+            this.moduleStates[moduleId],
+            this.effectiveParams[moduleId] || mod,
+            key,
+            prevVal,
+            clamped,
+            this.frame ? this.frame.shared : null
+          );
         }
       }
 
@@ -1187,12 +1204,19 @@ export class SpectralProcessor {
       const base = this.params[id];
       const eff = this.effectiveParams[id];
       if (!base || !eff) continue;
+      let changed = false;
       const keys = Object.keys(base);
       for (let k = 0; k < keys.length; k++) {
         const key = keys[k];
         if (!(base[key] instanceof Float32Array)) {
-          eff[key] = base[key];
+          if (eff[key] !== base[key]) {
+            eff[key] = base[key];
+            changed = true;
+          }
         }
+      }
+      if (changed) {
+        this._rebuildModulatedModule(id);
       }
     }
   }
@@ -1323,26 +1347,29 @@ export class SpectralProcessor {
     }
   }
 
-  _onModulatedDestChanged(moduleId, key, _effVal) {
+  _rebuildModulatedModule(moduleId) {
     const effMod = this.effectiveParams[moduleId];
     const st = this.moduleStates[moduleId];
     if (!effMod || !st) return;
-    if (moduleId === 'blur' && (key === 'attack' || key === 'release')) {
-      MODULE_REGISTRY.get('blur').updateParameters(st, effMod, this.frame.shared);
-    } else if (moduleId === 'delay' && key === 'spread') {
-      MODULE_REGISTRY.get('delay').updateParameters(st, effMod, this.frame.shared, this.transport);
-    } else if (moduleId === 'quantizer' && (key === 'depth' || key === 'sharpness')) {
-      MODULE_REGISTRY.get('quantizer').updateParameters(st, effMod, this.frame.shared);
-    } else if (moduleId === 'pan' && key === 'width') {
-      MODULE_REGISTRY.get('pan').updateParameters(st, effMod, this.frame.shared);
-    } else if (moduleId === 'vocoder' && key === 'release') {
+    const shared = this.frame ? this.frame.shared : null;
+    if (moduleId === 'vocoder') {
       MODULE_REGISTRY.get('vocoder').updateCoeffs(st, effMod);
+    } else if (moduleId === 'resonator') {
+      MODULE_REGISTRY.get('resonator').updateScalarCoefficients(st, effMod);
+    } else if (moduleId === 'bloom') {
+      MODULE_REGISTRY.get('bloom').updateDecayParameters(st, effMod);
+    } else if (moduleId === 'delay') {
+      MODULE_REGISTRY.get('delay').updateParameters(st, effMod, shared, this.transport);
     } else {
       const modDef = MODULE_REGISTRY.get(moduleId);
-      if (modDef && typeof modDef.onParamChange === 'function') {
-        modDef.onParamChange(st, effMod, key, undefined, _effVal, this.frame ? this.frame.shared : null);
+      if (modDef && typeof modDef.updateParameters === 'function') {
+        modDef.updateParameters(st, effMod, shared);
       }
     }
+  }
+
+  _onModulatedDestChanged(moduleId, _key, _effVal) {
+    this._rebuildModulatedModule(moduleId);
   }
 
   /**
@@ -1369,6 +1396,7 @@ export class SpectralProcessor {
         const idx = parseInt(dst.slice(6), 10) - 1;
         if (idx >= 0 && idx < this.midiCCValues.length) {
           this.midiCCValues[idx] = mapped01;
+          this.midiCCActive[idx] = 1;
         }
         return;
       }
@@ -1606,8 +1634,19 @@ export class SpectralProcessor {
     }
 
     // 1b. On-demand generalized mono Sidechain B forward FFT (only when Live B consumer, B capture, or B modulation requires it)
-    if (this.modulationMatrix._dirty) {
+    if (this.modulationMatrix._dirty || this.modulationMatrix._lastMacroVersion !== this.macroEngine.version) {
       this.modulationMatrix.compile(this.macroEngine);
+    }
+    if (this.modulationMatrix.hasPendingRestores()) {
+      const restoredDw = this.modulationMatrix.restoreDroppedDestinations(
+        this.params,
+        this.effectiveParams,
+        this._dryWetTarget,
+        this._boundOnModModuleDirty
+      );
+      if (restoredDw !== null) {
+        this._effectiveDryWetTarget = restoredDw;
+      }
     }
     let activeSpecMask = this.modulationMatrix.spectralSourceMask;
     if (this.triggerEngine.needsSpectralFlux()) {
@@ -1693,9 +1732,13 @@ export class SpectralProcessor {
         this.spectralSources,
         this.macroEngine,
         this.stepSequencer,
-        this.midiCCValues
+        this.midiCCValues,
+        this.scConnected,
+        this.midiCCActive
       );
       this.modulationMatrix.applyModOfModRoutes(this.lfoEngine);
+    } else {
+      this.lfoEngine.resetEffectiveConfig();
     }
 
     if (this.transport._justStarted) {
@@ -1715,7 +1758,7 @@ export class SpectralProcessor {
         this.spectralSources,
         this.stepSequencer,
         this.memorySequencer,
-        (route) => this._dispatchTriggerAction(route)
+        this._boundDispatchTrigger
       );
     }
     this.transport.consumeStartFlag();
@@ -1728,13 +1771,16 @@ export class SpectralProcessor {
         this.spectralSources,
         this.macroEngine,
         this.stepSequencer,
-        this.midiCCValues
+        this.midiCCValues,
+        this.scConnected,
+        this.midiCCActive
       );
       this._effectiveDryWetTarget = this.modulationMatrix.evaluateToEffectiveParams(
         this.params,
         this.effectiveParams,
         this._dryWetTarget,
-        (modId, key, effVal) => this._onModulatedDestChanged(modId, key, effVal)
+        this._boundOnModModuleDirty,
+        true
       );
     } else {
       this._effectiveDryWetTarget = this._dryWetTarget;
@@ -1833,9 +1879,7 @@ export class SpectralProcessor {
     const hopSize = this.hopSize;
     const mask = this.ringMask;
 
-    const dryWetTarget = this._dryWetTarget;
     let wetMix = this.dryWetCurrent;
-    const smoothDryWet = this.paramSmoothingEnabled && Math.abs(dryWetTarget - wetMix) > 1e-6;
     const dwAlpha = this.dryWetSampleAlpha;
     const dwOneMinusAlpha = 1 - dwAlpha;
     const limiterOn = this.masterLimiterEnabled;

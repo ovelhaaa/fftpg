@@ -273,7 +273,7 @@ function buildHarmonicBloomMask(numBins, fftSize, sampleRate, root, scaleName, o
   }
 }
 
-export function updateBloomParameters(state, parameters) {
+export function updateBloomDecayParameters(state, parameters) {
   const numBins = state.meta.numBins;
   const hopSec = state.meta.hopSize / state.meta.sampleRate;
   const binHz = state.meta.sampleRate / state.meta.fftSize;
@@ -293,19 +293,21 @@ export function updateBloomParameters(state, parameters) {
   for (let k = 0; k < numBins; k++) {
     const freq = Math.max(80, k * binHz);
     const normF = clamp((Math.log2(freq) - logMin) / logSpan, 0, 1);
-    // Damping shortens high-frequency T60 smoothly without collapsing to 0
     const effT60 = Math.max(0.08, decaySec * (1.0 - damping * 0.85 * normF * normF));
     const ampDec = Math.exp((-LN_1000 * hopSec) / effT60);
     binDecay[k] = ampDec;
     binDecayEnergy[k] = ampDec * ampDec;
   }
 
-  // Time-normalized diffusion rate per hop (0 .. 0.42 max neighbor bleed per hop)
   const diffParam = clamp(finiteOr(parameters.diffusion, 0), 0, 1);
   state.coefficients.diffusionStep = clamp(diffParam * (1.0 - Math.exp(-hopSec * 28.0)) * 0.48, 0, 0.42);
+}
+
+export function updateBloomParameters(state, parameters) {
+  updateBloomDecayParameters(state, parameters);
 
   buildHarmonicBloomMask(
-    numBins,
+    state.meta.numBins,
     state.meta.fftSize,
     state.meta.sampleRate,
     clamp(Math.round(finiteOr(parameters.root, 0)), 0, 11),
@@ -428,14 +430,9 @@ export function stepBloomSmoother(state, parameters, alpha, snap) {
 }
 
 export function onBloomParamChange(state, parameters, key) {
-  if (
-    key === 'attack' ||
-    key === 'decay' ||
-    key === 'damping' ||
-    key === 'diffusion' ||
-    key === 'root' ||
-    key === 'scale'
-  ) {
+  if (key === 'attack' || key === 'decay' || key === 'damping' || key === 'diffusion') {
+    updateBloomDecayParameters(state, parameters);
+  } else if (key === 'root' || key === 'scale') {
     updateBloomParameters(state, parameters);
   } else if (key === 'bypass' && parameters.bypass) {
     state.persistent.hasPrevPhase = false;
@@ -715,6 +712,7 @@ export const bloomModule = Object.freeze({
   prepare: prepareBloom,
   reset: resetBloom,
   updateParameters: updateBloomParameters,
+  updateDecayParameters: updateBloomDecayParameters,
   process: processBloom,
   processBypass: processBloomBypass,
   estimateResources: estimateBloomResources,

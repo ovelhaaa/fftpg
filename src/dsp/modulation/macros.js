@@ -10,9 +10,32 @@
  */
 
 import { clamp, finiteOr } from '../core/math.js';
+import { getParameterModulationSpec } from '../registry/parameter-schema.js';
 
 export const MACRO_COUNT = 4;
 export const MACRO_IDS = Object.freeze(['macro1', 'macro2', 'macro3', 'macro4']);
+export const MAX_MACRO_ASSIGNMENTS_PER_MACRO = 8;
+export const MAX_TOTAL_MACRO_ASSIGNMENTS = 32;
+
+const MACRO_MOD_OF_MOD_DESTS = new Set([
+  'lfo1.depth',
+  'lfo2.depth',
+  'lfo3.depth',
+  'lfo4.depth',
+  'lfo1.rateHz',
+  'lfo2.rateHz',
+  'lfo3.rateHz',
+  'lfo4.rateHz',
+]);
+
+export function isValidMacroDestination(destinationId) {
+  if (typeof destinationId !== 'string') return false;
+  if (MACRO_MOD_OF_MOD_DESTS.has(destinationId)) return true;
+  const dot = destinationId.indexOf('.');
+  if (dot <= 0 || dot >= destinationId.length - 1) return false;
+  const spec = getParameterModulationSpec(destinationId.slice(0, dot), destinationId.slice(dot + 1));
+  return Boolean(spec && spec.supported);
+}
 
 export function createDefaultMacroConfig(index = 0) {
   return {
@@ -27,6 +50,8 @@ export function createDefaultMacroConfig(index = 0) {
 
 export class MacroEngine {
   constructor() {
+    this.version = 0;
+    this._onChange = null;
     this.macros = [];
     for (let i = 0; i < MACRO_COUNT; i++) {
       const cfg = createDefaultMacroConfig(i);
@@ -37,6 +62,21 @@ export class MacroEngine {
         smoothedValue: cfg.value,
       });
     }
+  }
+
+  _notifyMutation() {
+    this.version++;
+    if (typeof this._onChange === 'function') {
+      this._onChange();
+    }
+  }
+
+  _countOtherAssignments(excludeIndex) {
+    let total = 0;
+    for (let i = 0; i < MACRO_COUNT; i++) {
+      if (i !== excludeIndex) total += this.macros[i].config.assignments.length;
+    }
+    return total;
   }
 
   getMacro(idOrIndex) {
@@ -80,10 +120,15 @@ export class MacroEngine {
   setAssignments(idOrIndex, assignments) {
     const macro = this.getMacro(idOrIndex);
     if (!macro || !Array.isArray(assignments)) return false;
+    const otherTotal = this._countOtherAssignments(macro.index);
+    const maxAllowed = Math.max(
+      0,
+      Math.min(MAX_MACRO_ASSIGNMENTS_PER_MACRO, MAX_TOTAL_MACRO_ASSIGNMENTS - otherTotal)
+    );
     const clean = [];
-    for (let i = 0; i < Math.min(16, assignments.length); i++) {
+    for (let i = 0; i < assignments.length && clean.length < maxAllowed; i++) {
       const a = assignments[i];
-      if (!a || typeof a.destinationId !== 'string') continue;
+      if (!a || !isValidMacroDestination(a.destinationId)) continue;
       clean.push({
         destinationId: a.destinationId,
         min: clamp(finiteOr(a.min, 0), 0, 1),
@@ -93,13 +138,16 @@ export class MacroEngine {
       });
     }
     macro.config.assignments = clean;
+    this._notifyMutation();
     return true;
   }
 
   addAssignment(idOrIndex, assignment) {
     const macro = this.getMacro(idOrIndex);
-    if (!macro || !assignment || typeof assignment.destinationId !== 'string') return false;
-    if (macro.config.assignments.length >= 16) return false;
+    if (!macro || !assignment || !isValidMacroDestination(assignment.destinationId)) return false;
+    if (macro.config.assignments.length >= MAX_MACRO_ASSIGNMENTS_PER_MACRO) return false;
+    const total = this._countOtherAssignments(macro.index) + macro.config.assignments.length;
+    if (total >= MAX_TOTAL_MACRO_ASSIGNMENTS) return false;
     macro.config.assignments.push({
       destinationId: assignment.destinationId,
       min: clamp(finiteOr(assignment.min, 0), 0, 1),
@@ -107,6 +155,7 @@ export class MacroEngine {
       invert: Boolean(assignment.invert),
       curve: typeof assignment.curve === 'string' ? assignment.curve : 'linear',
     });
+    this._notifyMutation();
     return true;
   }
 
@@ -115,7 +164,11 @@ export class MacroEngine {
     if (!macro) return false;
     const before = macro.config.assignments.length;
     macro.config.assignments = macro.config.assignments.filter((a) => a.destinationId !== destinationId);
-    return macro.config.assignments.length !== before;
+    if (macro.config.assignments.length !== before) {
+      this._notifyMutation();
+      return true;
+    }
+    return false;
   }
 
   resetToDefaults(snap = true) {

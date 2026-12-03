@@ -751,19 +751,72 @@ export function stepResonatorSmoother(state, parameters, alpha, snap) {
     state.persistent.smoothedExciteGain * alpha + parameters.exciteGain * oneMinusA;
 }
 
+/**
+ * Updates per-mode decay, rotation, tilt weight, and stereo spread scalars
+ * for the active modal bank WITHOUT rebuilding 64x7 trig kernels or clearing mode states.
+ */
+export function updateResonatorScalarCoefficients(state, parameters) {
+  const coeff = state.coefficients;
+  const activeCount = coeff.activeModeCount;
+  if (activeCount <= 0) return;
+
+  const { sampleRate, hopSize } = state.meta;
+  const hopSec = hopSize / sampleRate;
+  const maxFreq = sampleRate * 0.46;
+
+  const baseDecay = clamp(finiteOr(parameters.decay, 2.8), 0.08, 15.0);
+  const damping = clamp(finiteOr(parameters.damping, 0.35), 0, 1);
+  const tilt = clamp(finiteOr(parameters.harmonicTilt, -0.25), -1, 1);
+  const spread = clamp(finiteOr(parameters.spread, 0), 0, 1);
+  const rotPair = state.scratch.pair;
+
+  const logMin = Math.log2(80);
+  const logMax = Math.log2(Math.min(16000, maxFreq));
+  const logSpan = Math.max(1.0, logMax - logMin);
+
+  for (let idx = 0; idx < activeCount; idx++) {
+    const f = coeff.modeFreqHz[idx];
+    const rawW = coeff.modeBaseWeight[idx];
+
+    const normF = clamp((Math.log2(Math.max(80, f)) - logMin) / logSpan, 0, 1);
+    const effT60 = Math.max(0.04, baseDecay * (1.0 - damping * 0.85 * normF * normF));
+    const rho = t60ToHopDecay(effT60, hopSec);
+    coeff.modeRho[idx] = rho;
+
+    computeModePhaseRotation(f, sampleRate, hopSize, rotPair);
+    coeff.modeRotRe[idx] = rho * rotPair[0];
+    coeff.modeRotIm[idx] = rho * rotPair[1];
+
+    const normIdx = activeCount > 1 ? idx / (activeCount - 1) : 0;
+    const tiltGain = Math.pow(2.0, tilt * (normIdx - 0.35) * 2.0);
+    coeff.modeWeight[idx] = rawW * clamp(tiltGain, 0.12, 3.0);
+
+    if (spread <= 1e-5) {
+      coeff.modePanL[idx] = 1.0;
+      coeff.modePanR[idx] = 1.0;
+    } else {
+      const sign = idx % 2 === 0 ? -1.0 : 1.0;
+      const pan = sign * spread * (0.35 + 0.65 * normIdx);
+      const angle = QUARTER_PI * (1.0 + pan);
+      coeff.modePanL[idx] = Math.cos(angle) * Math.SQRT2;
+      coeff.modePanR[idx] = Math.sin(angle) * Math.SQRT2;
+    }
+  }
+}
+
 export function onResonatorParamChange(state, parameters, key) {
+  if (key === 'decay' || key === 'damping' || key === 'harmonicTilt' || key === 'spread') {
+    updateResonatorScalarCoefficients(state, parameters);
+    return;
+  }
   if (
     key === 'mode' ||
     key === 'root' ||
     key === 'octave' ||
     key === 'chord' ||
     key === 'scale' ||
-    key === 'decay' ||
     key === 'partials' ||
-    key === 'harmonicTilt' ||
-    key === 'damping' ||
-    key === 'inharmonicity' ||
-    key === 'spread'
+    key === 'inharmonicity'
   ) {
     if (key === 'mode' || key === 'partials') {
       state.persistent.lastMemoryRevision = -1;
@@ -1132,6 +1185,7 @@ export const resonatorModule = Object.freeze({
   prepare: prepareResonator,
   reset: resetResonator,
   updateParameters: updateResonatorParameters,
+  updateScalarCoefficients: updateResonatorScalarCoefficients,
   process: processResonator,
   processBypass: processResonatorBypass,
   estimateResources: estimateResonatorResources,

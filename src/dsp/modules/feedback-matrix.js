@@ -468,12 +468,19 @@ export function stepFeedbackMatrixSmoother(state, parameters, alpha, snap) {
 }
 
 export function onFeedbackMatrixParamChange(state, parameters, key) {
+  if (key === 'diffusion') {
+    const hopSec = state.meta.hopSize / state.meta.sampleRate;
+    const mode = parameters.mode || 'upward';
+    const diffusion = clamp(finiteOr(parameters.diffusion, 0.2), 0, 1);
+    const baseDiff = mode === 'diffuse' ? Math.max(0.35, diffusion) : diffusion;
+    state.coefficients.diffusionStep = clamp(baseDiff * (1.0 - Math.exp(-hopSec * 24.0)) * 0.45, 0, 0.45);
+    return;
+  }
   if (
     key === 'mode' ||
     key === 'interval' ||
     key === 'center' ||
-    key === 'damping' ||
-    key === 'diffusion'
+    key === 'damping'
   ) {
     updateFeedbackMatrixParameters(state, parameters);
   }

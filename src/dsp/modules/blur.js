@@ -212,25 +212,23 @@ export function processBlur(frame, state, parameters) {
   applyBlurChannel(frame.magR, frame.phaseR, numBins, state.persistent.channels[1], state, parameters, omega);
 }
 
+function resetBlurBypassChannel(ch, mArr, pArr, numBins) {
+  const prevBlurPhase = ch.prevBlurPhase;
+  const envMag = ch.envMag;
+  for (let k = 0; k < numBins; k++) {
+    prevBlurPhase[k] = pArr[k];
+    envMag[k] = mArr[k];
+  }
+  ch.hasPrevBlurPhase = true;
+  ch.wasFrozen = false;
+  ch.freezeMix = 0;
+}
+
 export function processBlurBypass(frame, state) {
   const numBins = frame.numBins;
   const chans = state.persistent.channels;
-  const mArrs = [frame.magL, frame.magR];
-  const pArrs = [frame.phaseL, frame.phaseR];
-  for (let c = 0; c < 2; c++) {
-    const ch = chans[c];
-    const mArr = mArrs[c];
-    const pArr = pArrs[c];
-    const prevBlurPhase = ch.prevBlurPhase;
-    const envMag = ch.envMag;
-    for (let k = 0; k < numBins; k++) {
-      prevBlurPhase[k] = pArr[k];
-      envMag[k] = mArr[k];
-    }
-    ch.hasPrevBlurPhase = true;
-    ch.wasFrozen = false;
-    ch.freezeMix = 0;
-  }
+  resetBlurBypassChannel(chans[0], frame.magL, frame.phaseL, numBins);
+  resetBlurBypassChannel(chans[1], frame.magR, frame.phaseR, numBins);
 }
 
 export function estimateBlurResources(config) {

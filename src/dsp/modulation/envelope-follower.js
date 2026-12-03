@@ -241,6 +241,8 @@ export class EnvelopeFollowerEngine {
       const env = this.envelopes[i];
       const cfg = env.config;
       if (!cfg.enabled) {
+        env.envState = 0;
+        env.gateOpen = false;
         env.currentValue = 0;
         continue;
       }

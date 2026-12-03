@@ -294,18 +294,26 @@ export function updateDiffusionReverbParameters(state, parameters) {
     lowDecayScale = 1.05;
   }
 
-  // Per-hop base decay table
-  buildFrequencyDecayTable(
-    numBins,
-    fftSize,
-    sampleRate,
-    hopSize,
-    decaySec,
-    effDamping,
-    lowDecayScale,
-    coeff.binHopDecay,
-    null
-  );
+  const decayChanged =
+    !coeff.initialized ||
+    coeff._lastMode !== mode ||
+    coeff._lastDecay !== decaySec ||
+    coeff._lastDamping !== rawDamping;
+
+  if (decayChanged) {
+    // Per-hop base decay table
+    buildFrequencyDecayTable(
+      numBins,
+      fftSize,
+      sampleRate,
+      hopSize,
+      decaySec,
+      effDamping,
+      lowDecayScale,
+      coeff.binHopDecay,
+      null
+    );
+  }
 
   // Compute integer frame delays for each of the 4 layers and detect discrete tap changes
   let delaysChanged = false;
@@ -343,25 +351,32 @@ export function updateDiffusionReverbParameters(state, parameters) {
   }
 
   // Per-layer delay-compensated decay: rho_l[k] = binHopDecay[k]^(delay_l)
-  // Guarantees consistent T60 across all Size settings!
-  if (arch === 'compact') {
-    coeff.layerBinDecay[0].set(coeff.binHopDecay);
-    coeff.layerBinDecay[1].set(coeff.binHopDecay);
-    coeff.layerBinDecay[2].set(coeff.binHopDecay);
-    coeff.layerBinDecay[3].set(coeff.binHopDecay);
-  } else {
-    for (let l = 0; l < REVERB_NUM_LAYERS; l++) {
-      const d = coeff.layerDelays[l];
-      const dst = coeff.layerBinDecay[l];
-      if (d === 1) {
-        dst.set(coeff.binHopDecay);
-      } else {
-        for (let k = 0; k < numBins; k++) {
-          dst[k] = Math.pow(coeff.binHopDecay[k], d);
+  // Only recomputed when decay curve or layer delays actually changed!
+  if (decayChanged || delaysChanged || coeff._lastArch !== arch) {
+    if (arch === 'compact') {
+      coeff.layerBinDecay[0].set(coeff.binHopDecay);
+      coeff.layerBinDecay[1].set(coeff.binHopDecay);
+      coeff.layerBinDecay[2].set(coeff.binHopDecay);
+      coeff.layerBinDecay[3].set(coeff.binHopDecay);
+    } else {
+      for (let l = 0; l < REVERB_NUM_LAYERS; l++) {
+        const d = coeff.layerDelays[l];
+        const dst = coeff.layerBinDecay[l];
+        if (d === 1) {
+          dst.set(coeff.binHopDecay);
+        } else {
+          for (let k = 0; k < numBins; k++) {
+            dst[k] = Math.pow(coeff.binHopDecay[k], d);
+          }
         }
       }
     }
   }
+
+  coeff._lastMode = mode;
+  coeff._lastDecay = decaySec;
+  coeff._lastDamping = rawDamping;
+  coeff._lastArch = arch;
 
   // Pre-delay in integer frames (sized dynamically to support full 150 ms across all FFT/overlap)
   const nextPreDelayFrames = clamp(Math.round(preDelaySec / hopSec), 0, preDelayRingFrames - 1);
@@ -534,12 +549,17 @@ export function stepDiffusionReverbSmoother(state, parameters, alpha, snap) {
 }
 
 export function onDiffusionReverbParamChange(state, parameters, key) {
+  if (key === 'diffusion') {
+    const hopSec = state.meta.hopSize / state.meta.sampleRate;
+    const diffusion = clamp(finiteOr(parameters.diffusion, 0.45), 0, 1);
+    state.coefficients.diffusionStep = clamp(diffusion * (1.0 - Math.exp(-hopSec * 24.0)) * 0.5, 0, 0.45);
+    return;
+  }
   if (
     key === 'mode' ||
     key === 'architecture' ||
     key === 'decay' ||
     key === 'size' ||
-    key === 'diffusion' ||
     key === 'damping' ||
     key === 'preDelay'
   ) {

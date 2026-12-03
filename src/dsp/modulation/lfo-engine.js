@@ -132,6 +132,10 @@ export class LfoEngine {
         index: i,
         id: cfg.id,
         config: cfg,
+        effectiveRateHz: cfg.rateHz,
+        effectiveDepth: cfg.depth,
+        effectiveFreqHz: 0,
+        syncRateLimited: false,
         phase: 0,
         lastSyncCycle: -1,
         rngState: cfg.seed,
@@ -145,6 +149,14 @@ export class LfoEngine {
       };
       this._initRandomState(lfo);
       this.lfos.push(lfo);
+    }
+  }
+
+  resetEffectiveConfig() {
+    for (let i = 0; i < LFO_COUNT; i++) {
+      const lfo = this.lfos[i];
+      lfo.effectiveRateHz = lfo.config.rateHz;
+      lfo.effectiveDepth = lfo.config.depth;
     }
   }
 
@@ -172,6 +184,12 @@ export class LfoEngine {
     switch (key) {
       case 'enabled':
         cfg.enabled = Boolean(value);
+        if (!cfg.enabled) {
+          lfo.smoothedValue = 0;
+          lfo.currentValue = 0;
+          lfo.syncRateLimited = false;
+          lfo.effectiveFreqHz = 0;
+        }
         return true;
       case 'waveform':
         if (!LFO_WAVEFORMS.includes(value)) return false;
@@ -188,6 +206,7 @@ export class LfoEngine {
       case 'rateHz':
         if (typeof value !== 'number' || !Number.isFinite(value)) return false;
         cfg.rateHz = clamp(value, 0.01, 20.0);
+        lfo.effectiveRateHz = cfg.rateHz;
         return true;
       case 'division':
         if (!isValidMusicalDivision(value)) return false;
@@ -204,6 +223,7 @@ export class LfoEngine {
       case 'depth':
         if (typeof value !== 'number' || !Number.isFinite(value)) return false;
         cfg.depth = clamp(value, 0, 1);
+        lfo.effectiveDepth = cfg.depth;
         return true;
       case 'offset':
         if (typeof value !== 'number' || !Number.isFinite(value)) return false;
@@ -299,16 +319,23 @@ export class LfoEngine {
       lfo.cycledThisStep = false;
 
       if (!cfg.enabled) {
+        lfo.smoothedValue = 0;
         lfo.currentValue = 0;
+        lfo.syncRateLimited = false;
+        lfo.effectiveFreqHz = 0;
         continue;
       }
 
       const phaseOffset = cfg.phaseOffsetDeg / 360.0;
+      const effCfgRateHz = clamp(finiteOr(lfo.effectiveRateHz, cfg.rateHz), 0.01, 20.0);
+      const effCfgDepth = clamp(finiteOr(lfo.effectiveDepth, cfg.depth), 0, 1);
       let evalPhase = lfo.phase + phaseOffset;
 
       if (cfg.rateMode === 'sync') {
         const divBeats = divisionToBeats(cfg.division, tsNum, tsDen);
         const phaseDelta = playing && divBeats > 0 ? deltaBeats / divBeats : 0;
+        lfo.effectiveFreqHz = safeDt > 0 ? phaseDelta / safeDt : 0;
+        lfo.syncRateLimited = false;
         const prevFloor = Math.floor(lfo.phase);
         if (cfg.resetMode === 'transportStart' && playing && divBeats > 0) {
           // Locked to absolute musical beat position
@@ -340,8 +367,10 @@ export class LfoEngine {
         }
         evalPhase = lfo.phase + phaseOffset;
       } else if (cfg.rateMode === 'oneShot') {
+        const effRateHz = Math.min(effCfgRateHz, safeDt > 0 ? 0.45 / safeDt : 20.0);
+        lfo.effectiveFreqHz = lfo.oneShotActive ? effRateHz : 0;
+        lfo.syncRateLimited = false;
         if (lfo.oneShotActive) {
-          const effRateHz = Math.min(cfg.rateHz, safeDt > 0 ? 0.45 / safeDt : 20.0);
           lfo.phase += effRateHz * safeDt;
           if (lfo.phase >= 1.0) {
             lfo.phase = 1.0;
@@ -352,7 +381,9 @@ export class LfoEngine {
         evalPhase = Math.min(0.999999, lfo.phase) + phaseOffset;
       } else {
         // Free-running Hz mode (respects Nyquist of control rate)
-        const effRateHz = Math.min(cfg.rateHz, safeDt > 0 ? 0.45 / safeDt : 20.0);
+        const effRateHz = Math.min(effCfgRateHz, safeDt > 0 ? 0.45 / safeDt : 20.0);
+        lfo.effectiveFreqHz = effRateHz;
+        lfo.syncRateLimited = false;
         const prevFloor = Math.floor(lfo.phase);
         lfo.phase += effRateHz * safeDt;
         const nextFloor = Math.floor(lfo.phase);
@@ -370,7 +401,7 @@ export class LfoEngine {
 
       const rawBipolar = evaluateWaveformBipolar(cfg.waveform, evalPhase, lfo);
       let rawOut = cfg.polarity === 'unipolar' ? 0.5 * (rawBipolar + 1.0) : rawBipolar;
-      rawOut = rawOut * cfg.depth + cfg.offset;
+      rawOut = rawOut * effCfgDepth + cfg.offset;
       rawOut = cfg.polarity === 'unipolar' ? clamp(rawOut, 0, 1) : clamp(rawOut, -1, 1);
 
       if (cfg.smoothingMs > 0.1 && safeDt > 0) {
