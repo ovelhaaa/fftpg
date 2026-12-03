@@ -3471,6 +3471,407 @@ export const FACTORY_PRESETS = [
       },
     }),
   },
+
+  // --- M7 Creative Presets (78..95): Spectral Time & Transformation ---
+
+  {
+    id: 'm7-granular-cloud',
+    milestone: 'm7',
+    name: 'M7: Nuvem Granular Espectral',
+    description: 'Nuvem densa de grãos espectrais difusos com jitter de posição e espalhamento estéreo.',
+    usageInstructions: 'Toque acordes sustentados ou voz e ajuste Position (Idade) e Density no Granulator.',
+    recommendedSource: 'Guitarra, sintetizador ou voz ao vivo',
+    memoryNotes: 'Timeline Standard 2.0s Estéreo (~1.5 MB em FFT 2048).',
+    recordingInstructions: 'Módulo captura continuamente em buffer circular sem precisar apertar REC.',
+    bpm: 96,
+    recommendedStft: { fftSize: 2048, overlap: 4 },
+    state: buildPresetState({
+      presetName: 'M7: Nuvem Granular Espectral',
+      global: { fftSize: 2048, overlap: 4, windowType: 'hann', dryWet: 1.0 },
+      modules: {
+        granulator: { bypass: false, capacityProfile: 'standard', source: 'moduleInput', mix: 0.72, grainSizeMs: 240, density: 12, position: 0.25, positionJitter: 0.45, rate: 0.75, reverseProb: 0.35, pitchSemitones: 0, pitchJitter: 0.25, envelope: 'gaussian', phaseMode: 'diffuse', spread: 0.85, stereoMode: 'panPerGrain' },
+        diffusionReverb: { bypass: false, mix: 0.35, decay: 3.6, diffusion: 0.7, damping: 0.35, width: 0.9 },
+      },
+    }),
+  },
+  {
+    id: 'm7-crystalline-grains',
+    milestone: 'm7',
+    name: 'M7: Grãos Cristalinos (+12/+7)',
+    description: 'Grãos agudos transpostos uma oitava acima com fase propagada coerente e brilho aéreo.',
+    usageInstructions: 'Excelente sobre notas dedilhadas, piano ou pad harmônico.',
+    recommendedSource: 'Piano, violão ou synth plucked',
+    memoryNotes: 'Timeline Standard 2.0s Estéreo (magPhaseIf).',
+    recordingInstructions: 'Use Hold History para congelar uma nuvem cintilante instantânea.',
+    bpm: 105,
+    recommendedStft: { fftSize: 2048, overlap: 4 },
+    state: buildPresetState({
+      presetName: 'M7: Grãos Cristalinos (+12/+7)',
+      global: { fftSize: 2048, overlap: 4, windowType: 'hann', dryWet: 1.0 },
+      modules: {
+        granulator: { bypass: false, capacityProfile: 'standard', source: 'moduleInput', mix: 0.65, grainSizeMs: 160, density: 14, position: 0.15, positionJitter: 0.25, rate: 1.0, pitchSemitones: 12, pitchJitter: 0.5, envelope: 'hann', phaseMode: 'propagate', bandMode: 'band', freqMin: 300, freqMax: 14000, spread: 0.75 },
+        resonator: { bypass: false, mode: 'chord', root: 0, chord: 'fifths', excitation: 'continuous', mix: 0.25, decay: 1.8, resonance: 0.45 },
+      },
+    }),
+  },
+  {
+    id: 'm7-frozen-texture-scan',
+    milestone: 'm7',
+    name: 'M7: Varredura de Textura Congelada',
+    description: 'Modo Scan contínuo sobre histórico espectral longo com grãos suaves e smear sutil.',
+    usageInstructions: 'Ative Hold History após tocar uma frase para varrer a fotografia temporal livremente.',
+    recommendedSource: 'Voz, cordas ou ruído texturizado',
+    memoryNotes: 'Timeline Extended 4.0s Estéreo (8 vozes).',
+    recordingInstructions: 'Clique em Hold History depois de alimentar o histórico por 2–4 segundos.',
+    bpm: 84,
+    recommendedStft: { fftSize: 2048, overlap: 4 },
+    state: buildPresetState({
+      presetName: 'M7: Varredura de Textura Congelada',
+      global: { fftSize: 2048, overlap: 4, windowType: 'hann', dryWet: 1.0 },
+      modules: {
+        granulator: { bypass: false, capacityProfile: 'extended', source: 'moduleInput', mix: 0.8, grainSizeMs: 280, density: 10, position: 0.5, positionMode: 'scan', positionJitter: 0.15, rate: 0.5, envelope: 'trapezoid', phaseMode: 'propagate', spread: 0.7 },
+        smear: { bypass: false, amount: 0.4, freqWidth: 0.22, timeWidth: 0.5, direction: 'symmetric', kernel: 'gaussian', phaseMode: 'coherentSpread', mix: 0.55 },
+      },
+    }),
+  },
+  {
+    id: 'm7-rhythmic-grain-pulse',
+    milestone: 'm7',
+    name: 'M7: Pulso Granular Sincronizado',
+    description: 'Disparo de grãos em colcheias (1/8) sincronizadas ao Global Transport com variação de banda aleatória.',
+    usageInstructions: 'Inicie o Transport Global (Play) em 120 BPM para pulsação estrita em 1/8.',
+    recommendedSource: 'Acorde sustentado ou drone contínuo',
+    memoryNotes: 'Timeline Standard 2.0s.',
+    recordingInstructions: 'Requer Transport em Play para o clock síncrono de disparo.',
+    bpm: 120,
+    recommendedStft: { fftSize: 1024, overlap: 4 },
+    state: buildPresetState({
+      presetName: 'M7: Pulso Granular Sincronizado',
+      global: { fftSize: 1024, overlap: 4, windowType: 'hann', dryWet: 1.0 },
+      modules: {
+        granulator: { bypass: false, capacityProfile: 'standard', source: 'moduleInput', mix: 0.78, grainSizeMs: 110, density: 8, syncMode: 'sync', syncDivision: '1/8', position: 0.12, positionJitter: 0.2, rate: 1.0, envelope: 'exp', phaseMode: 'propagate', bandMode: 'randomBand', freqMin: 180, freqMax: 10000, spread: 0.8, stereoMode: 'panPerGrain' },
+      },
+      modulation: {
+        transport: { bpm: 120, playing: true, timeSignatureNumerator: 4, timeSignatureDenominator: 4 },
+      },
+    }),
+  },
+  {
+    id: 'm7-spectral-tape-loop',
+    milestone: 'm7',
+    name: 'M7: Loop Espectral de Fita 1×',
+    description: 'Looper espectral calibrado em 1× com crossfade suave nas emendas (seamMs = 24 ms).',
+    usageInstructions: 'Clique em REC no card do Spectral Looper (quantizado no compasso ou imediato) e ouça o loop fiel em seguida.',
+    recommendedSource: 'Frase melódica, guitarra ou loop rítmico',
+    memoryNotes: 'Timeline Standard 4.0s Estéreo (~3 MB em FFT 2048).',
+    recordingInstructions: 'Aperte REC; ao atingir 1 compasso a 120 BPM (2.0 s), entra automaticamente em PLAY.',
+    bpm: 120,
+    recommendedStft: { fftSize: 2048, overlap: 4 },
+    state: buildPresetState({
+      presetName: 'M7: Loop Espectral de Fita 1×',
+      global: { fftSize: 2048, overlap: 4, windowType: 'hann', dryWet: 1.0 },
+      modules: {
+        looper: { bypass: false, capacityProfile: 'standard', lengthMode: 'musical', musicalLength: '1bar', quantize: 'immediate', speed: 1.0, direction: 'forward', seamMs: 24, overdubMode: 'replace', feedback: 0.9, mix: 0.85 },
+      },
+      modulation: {
+        transport: { bpm: 120, playing: true, timeSignatureNumerator: 4, timeSignatureDenominator: 4 },
+      },
+    }),
+  },
+  {
+    id: 'm7-halfspeed-ghost-loop',
+    milestone: 'm7',
+    name: 'M7: Loop Fantasma 0.5× Reverso',
+    description: 'Reprodução reversa em meia velocidade com reverberação difusa para texturas cinematográficas.',
+    usageInstructions: 'Grave um ciclo com REC e explore Loop Start/End após iniciar PLAY.',
+    recommendedSource: 'Notas de guitarra, sinos ou voz',
+    memoryNotes: 'Timeline Standard 4.0s Estéreo.',
+    recordingInstructions: 'Aperte REC, aguarde o fim do ciclo (ou aperte PLAY) para ouvir a leitura reversa a 0.5x.',
+    bpm: 92,
+    recommendedStft: { fftSize: 2048, overlap: 4 },
+    state: buildPresetState({
+      presetName: 'M7: Loop Fantasma 0.5× Reverso',
+      global: { fftSize: 2048, overlap: 4, windowType: 'hann', dryWet: 1.0 },
+      modules: {
+        looper: { bypass: false, capacityProfile: 'standard', lengthMode: 'fixedSec', fixedLengthSec: 2.0, quantize: 'immediate', speed: 0.5, direction: 'reverse', seamMs: 36, mix: 0.9 },
+        diffusionReverb: { bypass: false, mix: 0.45, decay: 4.5, diffusion: 0.72, damping: 0.45, width: 0.9 },
+      },
+    }),
+  },
+  {
+    id: 'm7-overdub-drone-looper',
+    milestone: 'm7',
+    name: 'M7: Drone Espectral em Overdub',
+    description: 'Overdub em modo Energy Blend com feedback de 88% e Smear suave formando drones evolutivos.',
+    usageInstructions: 'Grave uma base curta com REC e depois entre em OVD para empilhar camadas harmônicas sem estourar o ganho.',
+    recommendedSource: 'Qualquer fonte melódica ou percussiva',
+    memoryNotes: 'Timeline Extended 8.0s Estéreo.',
+    recordingInstructions: 'Sequência sugerida: REC → (entra em PLAY) → OVD enquanto adiciona notas esparsas.',
+    bpm: 100,
+    recommendedStft: { fftSize: 2048, overlap: 4 },
+    state: buildPresetState({
+      presetName: 'M7: Drone Espectral em Overdub',
+      global: { fftSize: 2048, overlap: 4, windowType: 'hann', dryWet: 1.0 },
+      modules: {
+        looper: { bypass: false, capacityProfile: 'extended', lengthMode: 'fixedSec', fixedLengthSec: 3.0, quantize: 'immediate', speed: 1.0, direction: 'pingPong', overdubMode: 'energy', overdubGain: 0.45, feedback: 0.88, seamMs: 30, mix: 0.9 },
+        smear: { bypass: false, amount: 0.35, freqWidth: 0.25, timeWidth: 0.4, direction: 'symmetric', kernel: 'gaussian', mix: 0.5 },
+      },
+    }),
+  },
+  {
+    id: 'm7-loop-into-granulator',
+    milestone: 'm7',
+    name: 'M7: Looper → Granulator (loopOut)',
+    description: 'O Granulator lê o barramento loopOut emitido em tempo real pelo Spectral Looper e o fragmenta em oitava acima.',
+    usageInstructions: 'Grave um loop no card Looper; assim que tocar, o Granulator passa a granular diretamente o conteúdo do loop.',
+    recommendedSource: 'Loop rítmico, arpejo ou voz',
+    memoryNotes: 'Duas Timelines independentes (Looper Standard + Granulator Standard).',
+    recordingInstructions: 'Aperte REC no Looper primeiro; quando entrar em PLAY o Granulator recebe loopOut.',
+    bpm: 112,
+    recommendedStft: { fftSize: 2048, overlap: 4 },
+    state: buildPresetState({
+      presetName: 'M7: Looper → Granulator (loopOut)',
+      global: { fftSize: 2048, overlap: 4, windowType: 'hann', dryWet: 1.0 },
+      chainOrder: ['looper', 'granulator', 'diffusionReverb'],
+      modules: {
+        looper: { bypass: false, capacityProfile: 'standard', lengthMode: 'fixedSec', fixedLengthSec: 2.0, quantize: 'immediate', speed: 1.0, direction: 'forward', seamMs: 20, mix: 0.8 },
+        granulator: { bypass: false, capacityProfile: 'standard', source: 'loopOut', mix: 0.65, grainSizeMs: 140, density: 11, position: 0.2, positionJitter: 0.3, rate: 1.0, pitchSemitones: 12, envelope: 'hann', phaseMode: 'propagate', spread: 0.8 },
+        diffusionReverb: { bypass: false, mix: 0.28, decay: 2.8, diffusion: 0.65 },
+      },
+    }),
+  },
+  {
+    id: 'm7-liquid-spectral-smear',
+    milestone: 'm7',
+    name: 'M7: Smear Espectral Líquido',
+    description: 'Borramento O(K) Gaussiano no espectro e em 8 taps temporais com LFO modulando a largura espectral.',
+    usageInstructions: 'Deslize Freq Width e Time Width para controlar a liquidez do timbre.',
+    recommendedSource: 'Pads, voz, violoncelo ou sintetizadores ricos',
+    memoryNotes: 'Sem Timeline (custo O(K) constante).',
+    recordingInstructions: 'Processamento em tempo real contínuo.',
+    bpm: 110,
+    recommendedStft: { fftSize: 2048, overlap: 4 },
+    state: buildPresetState({
+      presetName: 'M7: Smear Espectral Líquido',
+      global: { fftSize: 2048, overlap: 4, windowType: 'hann', dryWet: 1.0 },
+      modules: {
+        smear: { bypass: false, amount: 0.72, freqWidth: 0.55, timeWidth: 0.68, direction: 'symmetric', kernel: 'gaussian', transientProtection: 0.25, phaseMode: 'coherentSpread', energyMode: 'energy', mix: 0.85 },
+      },
+      modulation: {
+        lfos: [
+          { id: 'lfo1', enabled: true, waveform: 'sine', rateMode: 'free', rateHz: 0.28, depth: 1.0, bipolar: true },
+        ],
+        routes: [
+          { id: 'route_smear_fw', enabled: true, sourceId: 'lfo1', destinationId: 'smear.freqWidth', polarity: 'bipolar', amount: 0.25, curve: 'linear' },
+        ],
+      },
+    }),
+  },
+  {
+    id: 'm7-transient-safe-smear',
+    milestone: 'm7',
+    name: 'M7: Smear com Proteção de Transientes',
+    description: 'Borramento intenso na sustentação mantendo ataques nítidos via detector de Spectral Flux.',
+    usageInstructions: 'Ideal em bateria, violão percutido ou piano rítmico.',
+    recommendedSource: 'Bateria, percussão ou dedilhado com ataques claros',
+    memoryNotes: 'Sem Timeline (O(K) embarcado-friendly).',
+    recordingInstructions: 'Processamento em tempo real.',
+    bpm: 118,
+    recommendedStft: { fftSize: 1024, overlap: 4 },
+    state: buildPresetState({
+      presetName: 'M7: Smear com Proteção de Transientes',
+      global: { fftSize: 1024, overlap: 4, windowType: 'hann', dryWet: 1.0 },
+      modules: {
+        smear: { bypass: false, amount: 0.78, freqWidth: 0.48, timeWidth: 0.75, direction: 'symmetric', kernel: 'triangle', transientProtection: 0.92, phaseMode: 'coherentSpread', energyMode: 'energy', mix: 0.82 },
+      },
+    }),
+  },
+  {
+    id: 'm7-harmonic-upward-smear',
+    milestone: 'm7',
+    name: 'M7: Smear Harmônico Ascendente',
+    description: 'Direção harmônica propagando energia para 2× e 3× com leve brilho reverberado.',
+    usageInstructions: 'Experimente em baixos ou notas graves para sintetizar aura harmônica superior.',
+    recommendedSource: 'Baixo, cello ou sintetizador grave',
+    memoryNotes: 'Sem Timeline.',
+    recordingInstructions: 'Processamento em tempo real.',
+    bpm: 100,
+    recommendedStft: { fftSize: 2048, overlap: 4 },
+    state: buildPresetState({
+      presetName: 'M7: Smear Harmônico Ascendente',
+      global: { fftSize: 2048, overlap: 4, windowType: 'hann', dryWet: 1.0 },
+      modules: {
+        smear: { bypass: false, amount: 0.68, freqWidth: 0.42, lowWidth: 0.6, highWidth: 1.5, timeWidth: 0.45, direction: 'harmonic', kernel: 'gaussian', transientProtection: 0.4, phaseMode: 'coherentSpread', mix: 0.8 },
+        diffusionReverb: { bypass: false, mix: 0.28, decay: 2.5, diffusion: 0.6 },
+      },
+    }),
+  },
+  {
+    id: 'm7-kaleidoscope-scramble',
+    milestone: 'm7',
+    name: 'M7: Caleidoscópio Espectral',
+    description: 'Espelhamento simétrico em modo kaleidoscope com conservação explícita de energia em bandas logarítmicas.',
+    usageInstructions: 'Mude Group Size e veja o mapa esparso se reorganizar instantaneamente.',
+    recommendedSource: 'Sintetizador polifônico ou voz',
+    memoryNotes: 'Mapa esparso O(K), PRNG isolado.',
+    recordingInstructions: 'Processamento determinístico reproduzível por Seed.',
+    bpm: 110,
+    recommendedStft: { fftSize: 2048, overlap: 4 },
+    state: buildPresetState({
+      presetName: 'M7: Caleidoscópio Espectral',
+      global: { fftSize: 2048, overlap: 4, windowType: 'hann', dryWet: 1.0 },
+      modules: {
+        scrambler: { bypass: false, mode: 'kaleidoscope', amount: 0.9, groupSize: 6, groupingMode: 'logBands', freqMin: 120, freqMax: 12000, seed: 2025, evolution: 'static', transitionMs: 60, phaseMode: 'propagate', mix: 0.78 },
+      },
+    }),
+  },
+  {
+    id: 'm7-evolving-band-shuffle',
+    milestone: 'm7',
+    name: 'M7: Band Shuffle em Evolução Sincronizada',
+    description: 'Permutações bijetivas de bandas logarítmicas sorteando novo mapa a cada 1/2 compasso com crossfade suave.',
+    usageInstructions: 'Deixe o Transport em Play e ajuste Transition (ms) para suavizar ou endurecer as trocas.',
+    recommendedSource: 'Drone contínuo, acordes ou pad',
+    memoryNotes: 'Zero Timeline.',
+    recordingInstructions: 'Requer Transport em Play para evolução síncrona.',
+    bpm: 116,
+    recommendedStft: { fftSize: 2048, overlap: 4 },
+    state: buildPresetState({
+      presetName: 'M7: Band Shuffle em Evolução Sincronizada',
+      global: { fftSize: 2048, overlap: 4, windowType: 'hann', dryWet: 1.0 },
+      modules: {
+        scrambler: { bypass: false, mode: 'bandShuffle', amount: 1.0, groupSize: 5, groupingMode: 'logBands', freqMin: 90, freqMax: 11000, seed: 42, evolution: 'sync', syncDivision: '1/2', transitionMs: 120, phaseMode: 'propagate', mix: 0.85 },
+        smear: { bypass: false, amount: 0.25, freqWidth: 0.15, timeWidth: 0.3, mix: 0.45 },
+      },
+      modulation: {
+        transport: { bpm: 116, playing: true, timeSignatureNumerator: 4, timeSignatureDenominator: 4 },
+      },
+    }),
+  },
+  {
+    id: 'm7-octave-swap-glitch',
+    milestone: 'm7',
+    name: 'M7: Octave Swap Rítmico',
+    description: 'Troca bijetiva de oitavas adjacentes com Step Sequencer alternando Amount rítmico.',
+    usageInstructions: 'Inicie o Transport para groove espectral alternando o registro das oitavas.',
+    recommendedSource: 'Bateria eletrônica, baixo ou synth',
+    memoryNotes: 'Zero Timeline.',
+    recordingInstructions: 'Requer Transport em Play.',
+    bpm: 124,
+    recommendedStft: { fftSize: 1024, overlap: 4 },
+    state: buildPresetState({
+      presetName: 'M7: Octave Swap Rítmico',
+      global: { fftSize: 1024, overlap: 4, windowType: 'hann', dryWet: 1.0 },
+      modules: {
+        scrambler: { bypass: false, mode: 'harmonicShuffle', amount: 0.85, groupSize: 4, groupingMode: 'logBands', freqMin: 80, freqMax: 14000, evolution: 'static', transitionMs: 25, phaseMode: 'propagate', mix: 0.8 },
+      },
+      modulation: {
+        transport: { bpm: 124, playing: true, timeSignatureNumerator: 4, timeSignatureDenominator: 4 },
+        stepSequencers: [
+          {
+            id: 'seq1',
+            enabled: true,
+            length: 8,
+            division: '1/8',
+            glide: 0.1,
+            steps: [
+              { value: 0.9, probability: 1, enabled: true },
+              { value: 0.2, probability: 1, enabled: true },
+              { value: 0.85, probability: 1, enabled: true },
+              { value: 0.0, probability: 1, enabled: true },
+              { value: 1.0, probability: 1, enabled: true },
+              { value: 0.3, probability: 1, enabled: true },
+              { value: 0.75, probability: 1, enabled: true },
+              { value: 0.1, probability: 1, enabled: true },
+            ],
+          },
+        ],
+        routes: [
+          { id: 'route_scr_seq', enabled: true, sourceId: 'seq1', destinationId: 'scrambler.amount', polarity: 'unipolar', amount: 0.9, curve: 'linear' },
+        ],
+      },
+    }),
+  },
+  {
+    id: 'm7-fifth-octave-harmonizer',
+    milestone: 'm7',
+    name: 'M7: Harmonizer Quinta + Oitava',
+    description: 'Duas vozes harmônicas limpas (+7 st e +12 st) em estéreo equilibrado sobre análise compartilhada.',
+    usageInstructions: 'Toque melodias simples (guitarra ou voz) para obter harmonia paralela em quinta e oitava.',
+    recommendedSource: 'Melodia monofônica (voz, guitarra, synth lead)',
+    memoryNotes: 'Análise única por canal com Phase Lock de picos.',
+    recordingInstructions: 'Processamento em tempo real.',
+    bpm: 110,
+    recommendedStft: { fftSize: 2048, overlap: 4 },
+    state: buildPresetState({
+      presetName: 'M7: Harmonizer Quinta + Oitava',
+      global: { fftSize: 2048, overlap: 4, windowType: 'hann', dryWet: 1.0 },
+      modules: {
+        harmonizer: { bypass: false, mode: 'fixed', v1Enabled: true, v1Semitones: 7, v1Fine: 0, v1Gain: 0.75, v1Pan: -0.4, v2Enabled: true, v2Semitones: 12, v2Fine: 4, v2Gain: 0.55, v2Pan: 0.4, v3Enabled: false, v4Enabled: false, phaseLock: 'peak', transientMode: 'dryBias', transientProtection: 0.45, normMode: 'energy', dryLevel: 0.85, mix: 0.68 },
+      },
+    }),
+  },
+  {
+    id: 'm7-major-chord-stack',
+    milestone: 'm7',
+    name: 'M7: Harmonizer Acorde Maior 4 Vozes',
+    description: 'Empilhamento completo em tríade maior aberta (+4, +7, +12, -12 st) em modo Chord Stack.',
+    usageInstructions: 'Escolha outro acorde em Acorde (Minor, Sus4, Dom7, Maj7) para re-harmonizar qualquer nota.',
+    recommendedSource: 'Nota única, melodia lenta ou voz',
+    memoryNotes: '4 vozes ativas com normalização RMS Energy.',
+    recordingInstructions: 'Processamento em tempo real.',
+    bpm: 98,
+    recommendedStft: { fftSize: 2048, overlap: 4 },
+    state: buildPresetState({
+      presetName: 'M7: Harmonizer Acorde Maior 4 Vozes',
+      global: { fftSize: 2048, overlap: 4, windowType: 'hann', dryWet: 1.0 },
+      modules: {
+        harmonizer: { bypass: false, mode: 'chordStack', chordPreset: 'major', v1Enabled: true, v1Gain: 0.75, v1Pan: -0.5, v2Enabled: true, v2Gain: 0.75, v2Pan: 0.5, v3Enabled: true, v3Gain: 0.55, v3Pan: -0.2, v4Enabled: true, v4Gain: 0.6, v4Pan: 0.2, phaseLock: 'peak', normMode: 'energy', glideMs: 25, dryLevel: 0.75, mix: 0.72 },
+      },
+    }),
+  },
+  {
+    id: 'm7-formant-vocal-choir',
+    milestone: 'm7',
+    name: 'M7: Coro Vocal com Preservação de Formantes',
+    description: 'Harmonizador a 4 vozes (-12, +4, +7, +12) mantendo o envelope de formantes fixo (85%) para evitar efeito esquilo.',
+    usageInstructions: 'Ideal para voz cantada/falada ou instrumentos acústicos ricos em formantes.',
+    recommendedSource: 'Voz humana ou sopro/cordas',
+    memoryNotes: 'Envelope logarítmico compartilhado único por canal.',
+    recordingInstructions: 'Processamento em tempo real.',
+    bpm: 90,
+    recommendedStft: { fftSize: 2048, overlap: 4 },
+    state: buildPresetState({
+      presetName: 'M7: Coro Vocal com Preservação de Formantes',
+      global: { fftSize: 2048, overlap: 4, windowType: 'hann', dryWet: 1.0 },
+      modules: {
+        harmonizer: { bypass: false, mode: 'fixed', v1Enabled: true, v1Semitones: 4, v1Fine: -6, v1Gain: 0.72, v1Pan: -0.45, v2Enabled: true, v2Semitones: 7, v2Fine: 5, v2Gain: 0.7, v2Pan: 0.45, v3Enabled: true, v3Semitones: 12, v3Fine: 0, v3Gain: 0.45, v3Pan: -0.7, v4Enabled: true, v4Semitones: -12, v4Fine: 0, v4Gain: 0.55, v4Pan: 0.7, phaseLock: 'peak', formantPreserve: 0.85, transientMode: 'dryBias', glideMs: 35, normMode: 'energy', dryLevel: 0.8, mix: 0.72 },
+        diffusionReverb: { bypass: false, mix: 0.26, decay: 2.8, diffusion: 0.68, damping: 0.42 },
+      },
+    }),
+  },
+  {
+    id: 'm7-shimmer-harmonizer-chain',
+    milestone: 'm7',
+    name: 'M7: Cadeia Harmonizer → Smear → Reverb',
+    description: 'Cadeia prioritária completa sem FFT intermediária: Harmonizer (+7/+12) → Smear líquido → Diffusion Reverb.',
+    usageInstructions: 'Experimente notas curtas e deixe a cadeia construir um tapete celestial contínuo.',
+    recommendedSource: 'Guitarra, piano ou synth',
+    memoryNotes: 'Sem Timeline (apenas buffers O(K) e FDN).',
+    recordingInstructions: 'Processamento em tempo real.',
+    bpm: 94,
+    recommendedStft: { fftSize: 2048, overlap: 4 },
+    state: buildPresetState({
+      presetName: 'M7: Cadeia Harmonizer → Smear → Reverb',
+      global: { fftSize: 2048, overlap: 4, windowType: 'hann', dryWet: 1.0 },
+      chainOrder: ['harmonizer', 'smear', 'diffusionReverb'],
+      modules: {
+        harmonizer: { bypass: false, mode: 'fixed', v1Enabled: true, v1Semitones: 7, v1Gain: 0.68, v1Pan: -0.4, v2Enabled: true, v2Semitones: 12, v2Gain: 0.65, v2Pan: 0.4, v3Enabled: false, v4Enabled: false, phaseLock: 'peak', normMode: 'energy', dryLevel: 0.8, mix: 0.62 },
+        smear: { bypass: false, amount: 0.5, freqWidth: 0.3, timeWidth: 0.52, direction: 'upward', kernel: 'gaussian', transientProtection: 0.5, phaseMode: 'coherentSpread', mix: 0.68 },
+        diffusionReverb: { bypass: false, mode: 'harmonicSpace', mix: 0.48, decay: 4.8, diffusion: 0.74, damping: 0.35, width: 0.92 },
+      },
+    }),
+  },
 ];
 
 /**
@@ -3614,6 +4015,10 @@ export const M6_PRESET_IDS = Object.freeze(
 
 export const M6_1_PRESET_IDS = Object.freeze(
   FACTORY_PRESETS.filter((p) => p.milestone === 'm6_1').map((p) => p.id)
+);
+
+export const M7_PRESET_IDS = Object.freeze(
+  FACTORY_PRESETS.filter((p) => p.milestone === 'm7').map((p) => p.id)
 );
 
 export function cloneState(state) {

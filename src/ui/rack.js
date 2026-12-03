@@ -3699,12 +3699,27 @@ export class ModularRackUI {
         'Modo Duração',
         [
           ['free', 'Free (Manual)'],
-          ['fixedSeconds', 'Segundos Fixos'],
-          ['bars', 'Compassos (BPM)'],
-          ['beats', 'Tempos (BPM)'],
+          ['fixedSec', 'Segundos Fixos'],
+          ['musical', 'Musical (BPM)'],
         ],
         mod.lengthMode,
         (v) => emit('lengthMode', v)
+      )
+    );
+    body.appendChild(this.createSliderControl({ id: 'ctrl-loop-fixed', label: 'Duração Fixa', min: 0.25, max: 8, step: 0.05, value: mod.fixedLengthSec, format: (v) => `${v.toFixed(2)} s`, onInput: (v) => emit('fixedLengthSec', v) }));
+    body.appendChild(
+      this._makeSelectRow(
+        'ctrl-loop-muslen',
+        'Duração Musical',
+        [
+          ['1beat', '1 Beat'],
+          ['2beats', '2 Beats'],
+          ['1bar', '1 Compasso'],
+          ['2bars', '2 Compassos'],
+          ['4bars', '4 Compassos'],
+        ],
+        mod.musicalLength,
+        (v) => emit('musicalLength', v)
       )
     );
     body.appendChild(
@@ -3713,6 +3728,7 @@ export class ModularRackUI {
         'Quantização',
         [
           ['immediate', 'Imediato'],
+          ['subdivision', 'Subdivisão'],
           ['beat', 'Beat'],
           ['bar', 'Compasso (Bar)'],
         ],
@@ -3746,11 +3762,11 @@ export class ModularRackUI {
         'ctrl-loop-overdubmode',
         'Modo Overdub',
         [
-          ['replaceDecay', 'Replace + Feedback'],
-          ['energyBlend', 'Energy Blend (Equal)'],
-          ['peakHold', 'Peak Hold (Soft)'],
-          ['additive', 'Additive (Capped)'],
-          ['harmonicMask', 'Harmonic Mask'],
+          ['replace', 'Replace + Feedback'],
+          ['magMix', 'Magnitude Blend'],
+          ['energy', 'Energy (RMS Preserving)'],
+          ['complex', 'Complex Summing'],
+          ['max', 'Peak Max Hold'],
         ],
         mod.overdubMode,
         (v) => emit('overdubMode', v)
@@ -3856,19 +3872,19 @@ export class ModularRackUI {
         'Modo de Permutação',
         [
           ['bandShuffle', 'Band Shuffle (Bijetivo)'],
-          ['localSwap', 'Local Swap'],
-          ['reverseRange', 'Reverse Range'],
+          ['binShuffle', 'Bin Shuffle (Fino)'],
+          ['blockReverse', 'Block Reverse (Inverter)'],
+          ['pairSwap', 'Pair Swap (Troca Pares)'],
           ['rotate', 'Rotate (Cyclic)'],
-          ['octaveSwap', 'Octave Swap'],
+          ['harmonicShuffle', 'Harmonic Shuffle'],
           ['kaleidoscope', 'Kaleidoscope'],
-          ['jitterMap', 'Jitter Map'],
         ],
         mod.mode,
         (v) => emit('mode', v)
       )
     );
     body.appendChild(this.createSliderControl({ id: 'ctrl-scr-amount', label: 'Amount', min: 0, max: 1, step: 0.01, value: mod.amount, format: (v) => `${Math.round(v * 100)}%`, onInput: (v) => emit('amount', v) }));
-    body.appendChild(this.createSliderControl({ id: 'ctrl-scr-gsize', label: 'Group Size', min: 1, max: 32, step: 1, value: mod.groupSize, format: (v) => `${Math.round(v)}`, onInput: (v) => emit('groupSize', Math.round(v)) }));
+    body.appendChild(this.createSliderControl({ id: 'ctrl-scr-gsize', label: 'Group Size', min: 1, max: 64, step: 1, value: mod.groupSize, format: (v) => `${Math.round(v)}`, onInput: (v) => emit('groupSize', Math.round(v)) }));
     body.appendChild(
       this._makeSelectRow(
         'ctrl-scr-grouping',
@@ -3907,7 +3923,7 @@ export class ModularRackUI {
           ['static', 'Static (Fixo)'],
           ['free', 'Free Rate (Hz)'],
           ['sync', 'Tempo Sync'],
-          ['triggerOnly', 'Trigger Only'],
+          ['trigger', 'Trigger Only'],
         ],
         mod.evolution,
         (v) => emit('evolution', v)
@@ -3930,8 +3946,8 @@ export class ModularRackUI {
         'Política de Fase',
         [
           ['propagate', 'Propagate (Coerente)'],
-          ['transport', 'Transport Source'],
-          ['preserveDest', 'Preserve Dest'],
+          ['transported', 'Transported Source'],
+          ['destination', 'Preserve Destination'],
           ['diffuse', 'Diffuse'],
         ],
         mod.phaseMode,
