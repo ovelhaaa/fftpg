@@ -16,7 +16,7 @@ import crypto from 'node:crypto';
 import { performance } from 'node:perf_hooks';
 import { createDspBundle } from '../src/dsp/dsp-core.js';
 import { createSpectralLabWorkletProcessorClass } from '../src/dsp/worklet-loader.js';
-import { FACTORY_PRESETS, createDefaultState, cloneState } from '../src/dsp/presets.js';
+import { FACTORY_PRESETS, buildFactoryMemoryAsset, createDefaultState, cloneState } from '../src/dsp/presets.js';
 import { DEFAULT_PRNG_SEED, generateReferenceSignal } from '../src/dsp/fixtures.js';
 
 const { SpectralProcessor } = createDspBundle();
@@ -438,9 +438,124 @@ function main() {
         engine.applyFullState(st);
       },
     },
+    // --- M4 Memory, Selective Freeze & Infinite Bloom Benchmarks ---
     {
-      id: 'all-14-active-48k',
-      name: 'Stress: All 14 Modules Active (48 kHz, N=2048, ov=4)',
+      id: 'm4-memory-bank-full',
+      name: 'M4 Memory Bank: All 8 Slots Populated (Neutral)',
+      sampleRate: 48000,
+      fftSize: 2048,
+      overlap: 4,
+      useSidechain: false,
+      setup: (engine) => {
+        buildIsolated('neutral')(engine);
+        const kinds = ['organEnvelope', 'harmonicChordMask', 'vocalFormants', 'crystallineBell'];
+        for (let i = 0; i < 8; i++) {
+          engine.importMemoryAsset(`M${i + 1}`, buildFactoryMemoryAsset(kinds[i % kinds.length], engine.fftSize, engine.sampleRate));
+        }
+      },
+    },
+    {
+      id: 'm4-math-memory-m1',
+      name: 'M4 Math: Memory M1 (0x Live SC FFT)',
+      sampleRate: 48000,
+      fftSize: 2048,
+      overlap: 4,
+      useSidechain: false,
+      setup: (engine) => {
+        engine.importMemoryAsset('M1', buildFactoryMemoryAsset('harmonicChordMask', engine.fftSize, engine.sampleRate));
+        buildIsolated('math', { source: 'M1', operation: 'geometricMean', amount: 1.0, normalization: 'energyMatch' })(engine);
+      },
+    },
+    {
+      id: 'm4-morph-memory-m1',
+      name: 'M4 Morph: Envelope Memory M1 (0x Live SC FFT)',
+      sampleRate: 48000,
+      fftSize: 2048,
+      overlap: 4,
+      useSidechain: false,
+      setup: (engine) => {
+        engine.importMemoryAsset('M1', buildFactoryMemoryAsset('organEnvelope', engine.fftSize, engine.sampleRate));
+        buildIsolated('morph', { source: 'M1', mode: 'envelope', morph: 0.65, envResolution: 24, envSmooth: 2 })(engine);
+      },
+    },
+    {
+      id: 'm4-freeze-coherent',
+      name: 'M4 Selective Freeze: Coherent (Full)',
+      sampleRate: 48000,
+      fftSize: 2048,
+      overlap: 4,
+      useSidechain: false,
+      setup: (engine) => {
+        buildIsolated('selectiveFreeze', { selectMode: 'full', phaseMode: 'coherent', hold: true, amount: 0.95 })(engine);
+      },
+    },
+    {
+      id: 'm4-freeze-diffuse',
+      name: 'M4 Selective Freeze: Diffuse (Peak)',
+      sampleRate: 48000,
+      fftSize: 2048,
+      overlap: 4,
+      useSidechain: false,
+      setup: (engine) => {
+        buildIsolated('selectiveFreeze', { selectMode: 'peak', phaseMode: 'diffuse', diffusion: 0.5, hold: true, amount: 0.9 })(engine);
+      },
+    },
+    {
+      id: 'm4-bloom-max',
+      name: 'M4 Bloom: Max Infinite (No Diffusion)',
+      sampleRate: 48000,
+      fftSize: 2048,
+      overlap: 4,
+      useSidechain: false,
+      setup: buildIsolated('bloom', { mode: 'max', infinite: true, diffusion: 0, mix: 0.8 }),
+    },
+    {
+      id: 'm4-bloom-energy',
+      name: 'M4 Bloom: Energy (No Diffusion)',
+      sampleRate: 48000,
+      fftSize: 2048,
+      overlap: 4,
+      useSidechain: false,
+      setup: buildIsolated('bloom', { mode: 'energy', infinite: false, decay: 12, diffusion: 0, damping: 0.4, mix: 0.8 }),
+    },
+    {
+      id: 'm4-bloom-diffusion',
+      name: 'M4 Bloom: Energy + O(K) Diffusion + Damping',
+      sampleRate: 48000,
+      fftSize: 2048,
+      overlap: 4,
+      useSidechain: false,
+      setup: buildIsolated('bloom', { mode: 'energy', infinite: false, decay: 12, diffusion: 0.5, damping: 0.5, mix: 0.8 }),
+    },
+    {
+      id: 'm4-combo-bloom-math-morph',
+      name: 'M4 Combo: Bloom + Math(M1) + Morph(M2)',
+      sampleRate: 48000,
+      fftSize: 2048,
+      overlap: 4,
+      useSidechain: false,
+      setup: (engine) => {
+        engine.importMemoryAsset('M1', buildFactoryMemoryAsset('harmonicChordMask', engine.fftSize, engine.sampleRate));
+        engine.importMemoryAsset('M2', buildFactoryMemoryAsset('organEnvelope', engine.fftSize, engine.sampleRate));
+        const st = createDefaultState();
+        for (const id of Object.keys(st.modules)) (st.modules as any)[id].bypass = !['bloom', 'math', 'morph'].includes(id);
+        st.modules.math.source = 'M1';
+        st.modules.morph.source = 'M2';
+        st.modules.bloom.mode = 'energy';
+        st.modules.bloom.diffusion = 0.35;
+        engine.applyFullState(st);
+      },
+    },
+    { id: 'm4-bloom-n512-ov2', name: 'M4 Bloom Energy+Diff (48k, N=512, ov=2)', sampleRate: 48000, fftSize: 512, overlap: 2, useSidechain: false, setup: buildIsolated('bloom', { mode: 'energy', diffusion: 0.4, damping: 0.5 }) },
+    { id: 'm4-bloom-n1024-ov4', name: 'M4 Bloom Energy+Diff (48k, N=1024, ov=4)', sampleRate: 48000, fftSize: 1024, overlap: 4, useSidechain: false, setup: buildIsolated('bloom', { mode: 'energy', diffusion: 0.4, damping: 0.5 }) },
+    { id: 'm4-bloom-n4096-ov4', name: 'M4 Bloom Energy+Diff (48k, N=4096, ov=4)', sampleRate: 48000, fftSize: 4096, overlap: 4, useSidechain: false, setup: buildIsolated('bloom', { mode: 'energy', diffusion: 0.4, damping: 0.5 }) },
+    { id: 'm4-bloom-ov8', name: 'M4 Bloom Energy+Diff (48k, N=2048, ov=8)', sampleRate: 48000, fftSize: 2048, overlap: 8, useSidechain: false, setup: buildIsolated('bloom', { mode: 'energy', diffusion: 0.4, damping: 0.5 }) },
+    { id: 'm4-bloom-44k', name: 'M4 Bloom Energy+Diff (44.1k, N=2048, ov=4)', sampleRate: 44100, fftSize: 2048, overlap: 4, useSidechain: false, setup: buildIsolated('bloom', { mode: 'energy', diffusion: 0.4, damping: 0.5 }) },
+    { id: 'm4-bloom-96k', name: 'M4 Bloom Energy+Diff (96k, N=2048, ov=4)', sampleRate: 96000, fftSize: 2048, overlap: 4, useSidechain: false, setup: buildIsolated('bloom', { mode: 'energy', diffusion: 0.4, damping: 0.5 }) },
+
+    {
+      id: 'all-16-active-48k',
+      name: 'Stress: All 16 Modules Active (48 kHz, N=2048, ov=4)',
       sampleRate: 48000,
       fftSize: 2048,
       overlap: 4,
@@ -455,8 +570,8 @@ function main() {
       },
     },
     {
-      id: 'all-14-active-96k',
-      name: 'Stress: All 14 Modules Active (96 kHz, N=2048, ov=4)',
+      id: 'all-16-active-96k',
+      name: 'Stress: All 16 Modules Active (96 kHz, N=2048, ov=4)',
       sampleRate: 96000,
       fftSize: 2048,
       overlap: 4,
