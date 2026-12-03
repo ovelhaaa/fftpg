@@ -265,7 +265,10 @@ class AuditionApp {
       const m6ModulationCases = Array.isArray(this.comparison.m6ModulationCases)
         ? this.comparison.m6ModulationCases
         : [];
-      this.cases = [...comparedCases, ...transitionCases, ...m3CreativeCases, ...m4MemoryCases, ...m5ResonanceSpaceCases, ...m6ModulationCases];
+      const m7TemporalCases = Array.isArray(this.comparison.m7TemporalCases)
+        ? this.comparison.m7TemporalCases
+        : [];
+      this.cases = [...comparedCases, ...transitionCases, ...m3CreativeCases, ...m4MemoryCases, ...m5ResonanceSpaceCases, ...m6ModulationCases, ...m7TemporalCases];
 
       if (this.cases.length === 0) {
         throw new Error('Nenhum caso encontrado em comparison.json');
@@ -441,6 +444,7 @@ class AuditionApp {
     if (c.category === 'm4-memory-bloom') return { label: 'M4 Memory/Bloom', cls: 'aud-tag-smooth' };
     if (c.category === 'm5-resonance-space') return { label: 'M5 Resonance/Space', cls: 'aud-tag-smooth' };
     if (c.category === 'm6-modulation-sequencing') return { label: 'M6 Modulação', cls: 'aud-tag-priority' };
+    if (c.category === 'm7-spectral-time-transformation') return { label: 'M7 Tempo/Transf.', cls: 'aud-tag-priority' };
 
     const maxDiff = c.delta?.maxAbsDiff;
     const text = c.classification || '';

@@ -463,6 +463,12 @@ async function run() {
       return document.querySelectorAll('#cases-tbody .aud-case-row').length;
     })()`);
     assert.equal(m6DemoCount, 10, 'Audition Lab must filter all 10 M6 modulation demos');
+    const m7DemoCount = await cdp.evalJs<number>(`(() => {
+      const btnM7 = document.querySelector('[data-cat="m7-spectral-time-transformation"]');
+      btnM7.click();
+      return document.querySelectorAll('#cases-tbody .aud-case-row').length;
+    })()`);
+    assert.equal(m7DemoCount, 10, 'Audition Lab must filter all 10 M7 temporal demos');
 
     assert.equal(
       cdp.pageExceptions.length,

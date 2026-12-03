@@ -1872,6 +1872,195 @@ function renderM6AuditionCases(bundle: { Radix2FFT: any; SpectralProcessor: any 
   return results;
 }
 
+const M7_AUDITION_DURATION_SEC = 16;
+
+function renderM7AuditionCases(bundle: { Radix2FFT: any; SpectralProcessor: any }, m7OutDir: string, origOutDir: string) {
+  fs.mkdirSync(m7OutDir, { recursive: true });
+  fs.mkdirSync(origOutDir, { recursive: true });
+
+  const specs: Array<{
+    id: string;
+    name: string;
+    signalId: string;
+    note: string;
+    configure: (e: any) => any;
+    events: TimedEngineEvent[];
+  }> = [
+    {
+      id: 'm7-01-granulator-cloud',
+      name: 'M7 Demo 01: Spectral Granulator (Nuvem Estéreo)',
+      signalId: 'harmonicChords',
+      note: 'Granulator capturando continuamente na Spectral Timeline (Standard 2.0s Mag+Phase+Omega) com difusão estéreo.',
+      configure: (e) => applyPresetWithFactoryAssets(e, 'm7-granular-cloud'),
+      events: [],
+    },
+    {
+      id: 'm7-02-granulator-sync-hold',
+      name: 'M7 Demo 02: Granulator Sync + Hold History',
+      signalId: 'musicalArpStrings',
+      note: 'Disparo de grãos em 1/8 no Global Transport com travamento temporal via Hold History entre 6s e 11s.',
+      configure: (e) => applyPresetWithFactoryAssets(e, 'm7-rhythmic-grain-pulse'),
+      events: [
+        { timeSec: 6.0, action: (e) => e.setModuleParam('granulator', 'holdHistory', true) },
+        { timeSec: 11.0, action: (e) => e.setModuleParam('granulator', 'holdHistory', false) },
+      ],
+    },
+    {
+      id: 'm7-03-looper-tape-1x',
+      name: 'M7 Demo 03: Spectral Looper 1× + Overdub',
+      signalId: 'musicalArpStrings',
+      note: 'Looper espectral em 1 compasso @ 120 BPM: REC em 0.2s, reprodução fiel em 1x e OVD aditivo limitado entre 7.5s e 12s.',
+      configure: (e) => applyPresetWithFactoryAssets(e, 'm7-spectral-tape-loop'),
+      events: [
+        { timeSec: 0.2, action: (e) => e.sendLooperCommand('record') },
+        { timeSec: 7.5, action: (e) => e.sendLooperCommand('overdub') },
+        { timeSec: 12.0, action: (e) => e.sendLooperCommand('play') },
+      ],
+    },
+    {
+      id: 'm7-04-looper-reverse-half',
+      name: 'M7 Demo 04: Spectral Looper 0.5× Reverso + Reverb',
+      signalId: 'harmonicChords',
+      note: 'Leitura reversa em meia velocidade com costura cossenoidal (36 ms) alimentando Diffusion Reverb.',
+      configure: (e) => applyPresetWithFactoryAssets(e, 'm7-halfspeed-ghost-loop'),
+      events: [
+        { timeSec: 0.2, action: (e) => e.sendLooperCommand('record') },
+      ],
+    },
+    {
+      id: 'm7-05-smear-transient-safe',
+      name: 'M7 Demo 05: Spectral Smear com Proteção de Transientes',
+      signalId: 'percTextureCombo',
+      note: 'Borramento O(K) Triangle em frequência e 8 taps causais preservando ataques percussivos via Spectral Flux.',
+      configure: (e) => applyPresetWithFactoryAssets(e, 'm7-transient-safe-smear'),
+      events: [],
+    },
+    {
+      id: 'm7-06-scrambler-evolving',
+      name: 'M7 Demo 06: Spectral Scrambler (Band Shuffle Sync + Reseed)',
+      signalId: 'harmonicChords',
+      note: 'Permutação bijetiva em bandas logarítmicas evoluindo a cada 1/2 compasso + Reseed manual em 8s.',
+      configure: (e) => applyPresetWithFactoryAssets(e, 'm7-evolving-band-shuffle'),
+      events: [
+        { timeSec: 8.0, action: (e) => e.reseedScrambler(9001) },
+      ],
+    },
+    {
+      id: 'm7-07-harmonizer-chord-formant',
+      name: 'M7 Demo 07: Spectral Harmonizer 4 Vozes (Formant Preserve)',
+      signalId: 'organFormantChoir',
+      note: 'Harmonizador Phase Vocoder 4 vozes de análise única compartilhada com preservação de formantes em 85%.',
+      configure: (e) => applyPresetWithFactoryAssets(e, 'm7-formant-vocal-choir'),
+      events: [
+        { timeSec: 8.0, action: (e) => e.setModuleParam('harmonizer', 'mode', 'chordStack') },
+      ],
+    },
+    {
+      id: 'm7-08-chain-looper-granulator',
+      name: 'M7 Cadeia 08: Spectral Looper → Granulator (loopOut)',
+      signalId: 'musicalArpStrings',
+      note: 'Barramento loopOut sem FFT extra: Looper grava 2s e alimenta diretamente o Granulator (+12 st) + Diffusion Reverb.',
+      configure: (e) => applyPresetWithFactoryAssets(e, 'm7-loop-into-granulator'),
+      events: [
+        { timeSec: 0.2, action: (e) => e.sendLooperCommand('record') },
+      ],
+    },
+    {
+      id: 'm7-09-chain-harmonizer-smear-reverb',
+      name: 'M7 Cadeia 09: Harmonizer → Smear → Diffusion Reverb',
+      signalId: 'musicalArpStrings',
+      note: 'Cadeia prioritária shimmer sem FFT intermediária: Harmonizer (+7/+12) → Smear Ascendente → Diffusion Reverb.',
+      configure: (e) => applyPresetWithFactoryAssets(e, 'm7-shimmer-harmonizer-chain'),
+      events: [],
+    },
+    {
+      id: 'm7-10-chain-scrambler-smear-resonator',
+      name: 'M7 Cadeia 10: Scrambler → Smear → Resonator (Multi-transform)',
+      signalId: 'percTextureCombo',
+      note: 'Permutação bijetiva Kaleidoscope → Smear líquido → Harmonic Resonator em Minor 9.',
+      configure: (e) => {
+        const st = applyPresetWithFactoryAssets(e, 'm7-kaleidoscope-scramble');
+        e.setChainOrder(['scrambler', 'smear', 'resonator', ...e.chainOrder.filter((x: string) => !['scrambler', 'smear', 'resonator'].includes(x))]);
+        e.setModuleParam('smear', 'bypass', false);
+        e.setModuleParam('smear', 'amount', 0.45);
+        e.setModuleParam('smear', 'mix', 0.6);
+        e.setModuleParam('resonator', 'bypass', false);
+        e.setModuleParam('resonator', 'mode', 'chord');
+        e.setModuleParam('resonator', 'chord', 'minor9');
+        e.setModuleParam('resonator', 'mix', 0.42);
+        return st;
+      },
+      events: [],
+    },
+  ];
+
+  const results = [];
+  for (const spec of specs) {
+    const sig = generateReferenceSignal(spec.signalId, SAMPLE_RATE, M7_AUDITION_DURATION_SEC, DEFAULT_PRNG_SEED);
+    const engine = new bundle.SpectralProcessor(SAMPLE_RATE, {
+      fftSize: 2048,
+      overlap: 4,
+      windowType: 'hann',
+      dryWet: 1.0,
+    });
+    const st = spec.configure(engine);
+    const fftSize = st?.global?.fftSize || 2048;
+    const overlap = st?.global?.overlap || 4;
+
+    const { outL, outR } = renderWithTimedEvents(
+      engine,
+      sig.left,
+      sig.right,
+      null,
+      null,
+      spec.events,
+      SAMPLE_RATE,
+      128
+    );
+
+    const wavRelPath = `regression-audio/m7/${spec.id}.wav`;
+    fs.writeFileSync(path.join(m7OutDir, `${spec.id}.wav`), encodeStereoWav16(outL, outR, SAMPLE_RATE));
+
+    const origKey = `${spec.signalId}-16s`;
+    const origRelPath = `regression-audio/original/${origKey}.wav`;
+    const origAbsPath = path.join(origOutDir, `${origKey}.wav`);
+    if (!fs.existsSync(origAbsPath)) {
+      fs.writeFileSync(origAbsPath, encodeStereoWav16(sig.left, sig.right, SAMPLE_RATE));
+    }
+
+    results.push({
+      id: spec.id,
+      name: spec.name,
+      category: 'm7-spectral-time-transformation',
+      priority: spec.id.includes('-chain-'),
+      status: 'ok',
+      signalId: spec.signalId,
+      signalLabel: sig.description,
+      signalDescription: sig.description,
+      durationSec: M7_AUDITION_DURATION_SEC,
+      config: {
+        sampleRate: SAMPLE_RATE,
+        fftSize,
+        overlap,
+        windowType: st?.global?.windowType || 'hann',
+        dryWet: st?.global?.dryWet ?? 1.0,
+        latencySamples: fftSize - 1,
+      },
+      baselineWavPath: null,
+      currentWavPath: wavRelPath,
+      originalWavPath: origRelPath,
+      baselineMetrics: null,
+      currentMetrics: computeAudioMetrics(outL, outR, bundle.Radix2FFT),
+      delta: null,
+      float32Diff: null,
+      comparisonPrecision: 'm7-audition',
+      classification: 'M7 — Tempo & Transformação Espectral (Audição Direta)',
+      expectedChangeNote: spec.note,
+    });
+  }
+  return results;
+}
+
 function classifyDifference(
   caseId: string,
   rmsDeltaDb: number,
@@ -2103,6 +2292,7 @@ async function runRenderLabel(
   let m4MemoryCases: any[] = [];
   let m5ResonanceSpaceCases: any[] = [];
   let m6ModulationCases: any[] = [];
+  let m7TemporalCases: any[] = [];
   if (label === 'current') {
     transitionCases = renderTransitionAuditionCases(
       bundle.Radix2FFT,
@@ -2129,6 +2319,11 @@ async function runRenderLabel(
       path.resolve('public/regression-audio/m6'),
       origOutDir
     );
+    m7TemporalCases = renderM7AuditionCases(
+      bundle,
+      path.resolve('public/regression-audio/m7'),
+      origOutDir
+    );
   }
 
   const manifest = {
@@ -2144,6 +2339,7 @@ async function runRenderLabel(
     m4MemoryCases,
     m5ResonanceSpaceCases,
     m6ModulationCases,
+    m7TemporalCases,
   };
 
   const manifestPath = path.join(regDir, `${label}-metrics.json`);
@@ -2469,6 +2665,7 @@ export function compareManifests(options: {
     m4MemoryCases: Array.isArray(current.m4MemoryCases) ? current.m4MemoryCases : [],
     m5ResonanceSpaceCases: Array.isArray(current.m5ResonanceSpaceCases) ? current.m5ResonanceSpaceCases : [],
     m6ModulationCases: Array.isArray(current.m6ModulationCases) ? current.m6ModulationCases : [],
+    m7TemporalCases: Array.isArray(current.m7TemporalCases) ? current.m7TemporalCases : [],
   };
 
   if (options.outputPath) {
