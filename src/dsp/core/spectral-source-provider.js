@@ -13,7 +13,7 @@
 
 import { MEMORY_SLOT_IDS } from './spectral-memory-bank.js';
 
-export const SPECTRAL_SOURCE_IDS = Object.freeze(['liveB', ...MEMORY_SLOT_IDS]);
+export const SPECTRAL_SOURCE_IDS = Object.freeze(['liveB', ...MEMORY_SLOT_IDS, 'memSeq']);
 
 /**
  * Allocates a reusable source descriptor once during module prepare().
@@ -43,9 +43,49 @@ export function createSpectralSourceDescriptor() {
  * Populates `outDesc` in-place with the resolved spectral source for `sourceId`.
  * Strictly zero heap allocations.
  */
-export function resolveSpectralSource(sourceId, frame, memoryBank, outDesc) {
+export function resolveSpectralSource(sourceId, frame, memoryBank, outDesc, memorySequencer = null) {
   const id = typeof sourceId === 'string' ? sourceId : 'liveB';
   outDesc.sourceId = id;
+
+  if (id === 'memSeq') {
+    outDesc.isLiveSidechain = false;
+    const seqDesc =
+      (memorySequencer && memorySequencer.outputDescriptor) ||
+      (frame && frame.memorySequencerDescriptor) ||
+      null;
+    if (!seqDesc || !seqDesc.valid) {
+      outDesc.available = false;
+      outDesc.valid = false;
+      outDesc.silent = true;
+      outDesc.revision = seqDesc ? seqDesc.revision : 0;
+      outDesc.representation = seqDesc ? seqDesc.representation : 'magnitude';
+      outDesc.channels = 1;
+      outDesc.hasPhase = false;
+      outDesc.hasInstantFreq = false;
+      outDesc.magnitude = null;
+      outDesc.magnitudeR = null;
+      outDesc.phase = null;
+      outDesc.phaseR = null;
+      outDesc.instantaneousFrequency = null;
+      outDesc.instantaneousFrequencyR = null;
+      return outDesc;
+    }
+    outDesc.available = seqDesc.available;
+    outDesc.valid = seqDesc.valid;
+    outDesc.silent = seqDesc.silent;
+    outDesc.revision = seqDesc.revision;
+    outDesc.representation = seqDesc.representation;
+    outDesc.channels = seqDesc.channels;
+    outDesc.hasPhase = seqDesc.hasPhase;
+    outDesc.hasInstantFreq = seqDesc.hasInstantFreq;
+    outDesc.magnitude = seqDesc.magnitude;
+    outDesc.magnitudeR = seqDesc.magnitudeR;
+    outDesc.phase = seqDesc.phase;
+    outDesc.phaseR = seqDesc.phaseR;
+    outDesc.instantaneousFrequency = seqDesc.instantaneousFrequency;
+    outDesc.instantaneousFrequencyR = seqDesc.instantaneousFrequencyR;
+    return outDesc;
+  }
 
   if (id === 'liveB') {
     const sc = frame && frame.sidechain;

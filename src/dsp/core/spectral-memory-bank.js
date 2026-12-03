@@ -1155,22 +1155,42 @@ export class SpectralMemoryBank {
   }
 
   /**
-   * Computes exact analytical memory accounting for the Memory Bank (M4/M5).
+   * Computes exact analytical memory accounting for the Memory Bank (M4/M5/M6.0 Sec 11).
+   * Explicitly accounts for `slot.origin` preserved grid snapshots alongside adapted buffers,
+   * capture scratch, occupied data, and specialized export estimate.
    */
   estimateMemoryUsage() {
     const K = this.numBins;
-    // Per slot: mag, magR, phase, phaseR, omegaInstant, omegaInstantR + envBands, envBandsR
+    // Per slot adapted buffers: mag, magR, phase, phaseR, omegaInstant, omegaInstantR + envBands, envBandsR
     const perSlotAllocatedBytes = 6 * K * F32 + 2 * MAX_ENV_BANDS * F32;
     const allSlotsAllocatedBytes = this.slotCount * perSlotAllocatedBytes;
+    const adaptedSlotsAllocatedBytes = allSlotsAllocatedBytes;
     // Capture scratch: 11 * K F32 + 2 * MAX_ENV_BANDS F32
     const captureScratchBytes = 11 * K * F32 + 2 * MAX_ENV_BANDS * F32;
     const envTableBytes = K * (F32 + I32) + MAX_ENV_BANDS * I32;
-    const totalAllocatedBytes = allSlotsAllocatedBytes + captureScratchBytes + envTableBytes;
 
     let occupiedSlots = 0;
     let occupiedDataBytes = 0;
+    let originSlotCount = 0;
+    let originAssetsBytes = 0;
+
     for (let i = 0; i < this.slots.length; i++) {
       const s = this.slots[i];
+      if (s.origin) {
+        originSlotCount++;
+        if (s.origin.mag && ArrayBuffer.isView(s.origin.mag)) {
+          originAssetsBytes += s.origin.mag.byteLength;
+        }
+        if (s.origin.magR && ArrayBuffer.isView(s.origin.magR)) {
+          originAssetsBytes += s.origin.magR.byteLength;
+        }
+        if (s.origin.envBands && ArrayBuffer.isView(s.origin.envBands)) {
+          originAssetsBytes += s.origin.envBands.byteLength;
+        }
+        if (s.origin.envBandsR && ArrayBuffer.isView(s.origin.envBandsR)) {
+          originAssetsBytes += s.origin.envBandsR.byteLength;
+        }
+      }
       if (!s.occupied) continue;
       occupiedSlots++;
       const chMul = s.channels === 2 ? 2 : 1;
@@ -1185,16 +1205,24 @@ export class SpectralMemoryBank {
       }
     }
 
+    const totalAllocatedBytes =
+      adaptedSlotsAllocatedBytes + originAssetsBytes + captureScratchBytes + envTableBytes;
+    const specializedEstimateBytes = occupiedDataBytes;
+
     return {
       slotCount: this.slotCount,
       occupiedSlots,
+      originSlotCount,
       numBins: K,
       perSlotAllocatedBytes,
       allSlotsAllocatedBytes,
+      adaptedSlotsAllocatedBytes,
+      originAssetsBytes,
       captureScratchBytes,
       envTableBytes,
       totalAllocatedBytes,
       occupiedDataBytes,
+      specializedEstimateBytes,
     };
   }
 

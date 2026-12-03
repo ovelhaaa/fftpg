@@ -22,9 +22,9 @@ import {
 } from './migrations.js';
 import { FACTORY_PRESETS, LEGACY_M2_PRESET_IDS, createDefaultState, cloneState } from '../dsp/presets.js';
 
-test('M2/M3/M4 IR: Lossless round-trip across all factory presets (12 M2 + 16 M3 + 15 M4 = 43)', () => {
+test('M2/M3/M4/M5/M6 IR: Lossless round-trip across all factory presets (12 M2 + 16 M3 + 15 M4 + 18 M5 + 8 M6 = 69)', () => {
   assert.equal(LEGACY_M2_PRESET_IDS.length, 12);
-  assert.equal(FACTORY_PRESETS.length, 61);
+  assert.equal(FACTORY_PRESETS.length, 69);
 
   for (const preset of FACTORY_PRESETS) {
     const ir1 = legacyPresetToSpectralIR(preset);

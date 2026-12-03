@@ -164,6 +164,10 @@ export function stateToSpectralIR(state, metadataOverrides = {}) {
     chain,
   };
 
+  if (src.modulation && typeof src.modulation === 'object') {
+    ir.modulation = JSON.parse(JSON.stringify(src.modulation));
+  }
+
   const validation = validateSpectralIR(ir);
   if (!validation.valid) {
     throw new Error(`Generated Spectral IR failed validation: ${validation.errors.join('; ')}`);
@@ -222,6 +226,10 @@ export function spectralIRToState(ir) {
     }
   }
   state.chainOrder = chainIds;
+
+  if (ir.modulation && typeof ir.modulation === 'object') {
+    state.modulation = JSON.parse(JSON.stringify(ir.modulation));
+  }
 
   return state;
 }

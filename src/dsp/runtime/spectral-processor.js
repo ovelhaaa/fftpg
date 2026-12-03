@@ -44,6 +44,16 @@ import {
   resolveStatePolicy,
   findStatefulModulesAffectedByReorder,
 } from './state-lifecycle.js';
+import { GlobalTransport, TapTempoEngine } from '../modulation/transport.js';
+import { LfoEngine } from '../modulation/lfo-engine.js';
+import { EnvelopeFollowerEngine } from '../modulation/envelope-follower.js';
+import { SpectralModulationSources } from '../modulation/spectral-sources.js';
+import { MacroEngine } from '../modulation/macros.js';
+import { ModulationMatrix } from '../modulation/modulation-matrix.js';
+import { StepSequencerEngine } from '../modulation/step-sequencer.js';
+import { SpectralMemorySequencer } from '../modulation/memory-sequencer.js';
+import { MusicalTriggerEngine } from '../modulation/trigger-engine.js';
+import { MidiLearnManager } from '../modulation/midi-learn.js';
 
 export class SpectralProcessor {
   /**
@@ -108,12 +118,25 @@ export class SpectralProcessor {
     }
 
     // Module parameters initialized from single source of truth (typed arrays for curves)
+    // `params` ALWAYS stores Base Values; `effectiveParams` stores modulated Effective Values (M6 Sec 48)
     /** @type {Record<string, any>} */
     this.params = {};
+    /** @type {Record<string, any>} */
+    this.effectiveParams = {};
     for (let i = 0; i < VALID_MODULE_IDS.length; i++) {
       const id = VALID_MODULE_IDS[i];
       this.params[id] = createDefaultModuleParams(id, { typedArrays: true });
+      this.effectiveParams[id] = createDefaultModuleParams(id, { typedArrays: true });
+      // Share typed curve arrays between base and effective (curves are structural/non-modulatable)
+      const pKeys = Object.keys(this.params[id]);
+      for (let k = 0; k < pKeys.length; k++) {
+        const pk = pKeys[k];
+        if (this.params[id][pk] instanceof Float32Array) {
+          this.effectiveParams[id][pk] = this.params[id][pk];
+        }
+      }
     }
+    this._effectiveDryWetTarget = initDryWet;
 
     // Module state instances & precomputed execution plan
     /** @type {Record<string, any>} */
@@ -124,12 +147,60 @@ export class SpectralProcessor {
     this.memoryBank = null;
     this.selectedVisMemSlot = null;
 
+    // M6 Modulation, Transport, Sequencing, Trigger & MIDI Learn subsystems
+    this.transport = new GlobalTransport(this.sampleRate, initialConfig.transport || {});
+    this.tapTempo = new TapTempoEngine();
+    this.lfoEngine = new LfoEngine();
+    this.envelopeEngine = new EnvelopeFollowerEngine();
+    this.spectralSources = new SpectralModulationSources({
+      sampleRate: this.sampleRate,
+      fftSize: this.fftSize,
+    });
+    this.macroEngine = new MacroEngine();
+    this.modulationMatrix = new ModulationMatrix();
+    this.stepSequencer = new StepSequencerEngine();
+    this.memorySequencer = new SpectralMemorySequencer({
+      sampleRate: this.sampleRate,
+      fftSize: this.fftSize,
+      overlap: this.overlap,
+    });
+    this.triggerEngine = new MusicalTriggerEngine();
+    this.midiLearn = new MidiLearnManager();
+    this.midiCCValues = new Float32Array(4);
+
+    // Pre-allocated hop-level time-domain envelope metrics (zero hot-path allocations)
+    this._hopMetrics = {
+      inPeakL: 0,
+      inPeakR: 0,
+      inRmsL: 0,
+      inRmsR: 0,
+      scPeak: 0,
+      scRms: 0,
+      outPeakL: 0,
+      outPeakR: 0,
+      outRmsL: 0,
+      outRmsR: 0,
+    };
+    this._hopAccInPeakL = 0;
+    this._hopAccInPeakR = 0;
+    this._hopAccInSqL = 0;
+    this._hopAccInSqR = 0;
+    this._hopAccScPeak = 0;
+    this._hopAccScSq = 0;
+    this._hopAccOutPeakL = 0;
+    this._hopAccOutPeakR = 0;
+    this._hopAccOutSqL = 0;
+    this._hopAccOutSqR = 0;
+    this._hopAccSamples = 0;
+
     // Reusable zero-allocation process context passed to each module
     this._processContext = {
       inStftLoop: false,
       paramSmoothingEnabled: this.paramSmoothingEnabled,
       diagnostics: this.diagnostics,
       memoryBank: null,
+      transport: this.transport,
+      memorySequencer: this.memorySequencer,
     };
 
     // Telemetry / visualizer throttle
@@ -269,6 +340,7 @@ export class SpectralProcessor {
       this.diagnostics.invalidParamEvents++;
     }
     this._dryWetTarget = clamped;
+    this._effectiveDryWetTarget = clamped;
     if (snap || this.frameIndex === 0 || !this.paramSmoothingEnabled) {
       this.dryWetCurrent = clamped;
     }
@@ -333,8 +405,9 @@ export class SpectralProcessor {
       const modDef = MODULE_REGISTRY.get(id);
       const state = this.moduleStates[id];
       const params = this.params[id];
-      if (modDef && state && params) {
-        plan.push({ id, modDef, state, params });
+      const effectiveParams = this.effectiveParams[id];
+      if (modDef && state && params && effectiveParams) {
+        plan.push({ id, modDef, state, params, effectiveParams });
       }
     }
     this.executionPlan = plan;
@@ -486,13 +559,16 @@ export class SpectralProcessor {
     this.scFrameIndex = -1;
     this.rngState = DEFAULT_RNG_SEEDS.shared;
 
-    // 3b. Initialize or safely reconfigure shared Spectral Memory Bank (M4)
+    // 3b. Initialize or safely reconfigure shared Spectral Memory Bank (M4) & M6 spectral subsystems
     if (!this.memoryBank) {
       this.memoryBank = new SpectralMemoryBank(frameConfig);
     } else {
       this.memoryBank.reconfigure(frameConfig);
     }
     this._processContext.memoryBank = this.memoryBank;
+    if (this.spectralSources) this.spectralSources.configure(frameConfig);
+    if (this.memorySequencer) this.memorySequencer.configure(frameConfig);
+    if (this.transport) this.transport.setSampleRate(this.sampleRate);
 
     // 4. Prepare all modular spectral DSP instances via MODULE_REGISTRY
     this.moduleStates = {};
@@ -555,17 +631,17 @@ export class SpectralProcessor {
     const snap = !this.paramSmoothingEnabled || this.frameIndex <= 1;
     const a = this.frameSmoothAlpha;
 
-    MODULE_REGISTRY.get('filter').stepSmoother(this.moduleStates.filter, this.params.filter.bypass, a, snap);
-    MODULE_REGISTRY.get('delay').stepSmoothers(this.moduleStates.delay, this.params.delay, a, snap);
-    MODULE_REGISTRY.get('pitch').stepSmoothers(this.moduleStates.pitch, this.params.pitch, a, snap);
-    MODULE_REGISTRY.get('warp').stepSmoother(this.moduleStates.warp, this.params.warp, a, snap);
-    MODULE_REGISTRY.get('vocoder').stepSmoother(this.moduleStates.vocoder, this.params.vocoder, a, snap);
+    MODULE_REGISTRY.get('filter').stepSmoother(this.moduleStates.filter, this.effectiveParams.filter.bypass, a, snap);
+    MODULE_REGISTRY.get('delay').stepSmoothers(this.moduleStates.delay, this.effectiveParams.delay, a, snap);
+    MODULE_REGISTRY.get('pitch').stepSmoothers(this.moduleStates.pitch, this.effectiveParams.pitch, a, snap);
+    MODULE_REGISTRY.get('warp').stepSmoother(this.moduleStates.warp, this.effectiveParams.warp, a, snap);
+    MODULE_REGISTRY.get('vocoder').stepSmoother(this.moduleStates.vocoder, this.effectiveParams.vocoder, a, snap);
 
     const plan = this.executionPlan;
     for (let i = 0; i < plan.length; i++) {
       const step = plan[i];
       if (typeof step.modDef.stepFrameSmoother === 'function') {
-        step.modDef.stepFrameSmoother(step.state, step.params, a, snap);
+        step.modDef.stepFrameSmoother(step.state, step.effectiveParams, a, snap);
       }
     }
   }
@@ -824,6 +900,9 @@ export class SpectralProcessor {
       }
       const prevVal = mod[key];
       mod[key] = value;
+      if (this.effectiveParams && this.effectiveParams[moduleId]) {
+        this.effectiveParams[moduleId][key] = value;
+      }
 
       // Explicit lifecycle transitions on bypass changes (M1.1 Sec 5 & Sec 11 / M3)
       if (key === 'bypass' && prevVal !== value) {
@@ -854,8 +933,18 @@ export class SpectralProcessor {
       }
       const prevVal = mod[key];
       mod[key] = value;
+      if (this.effectiveParams && this.effectiveParams[moduleId]) {
+        this.effectiveParams[moduleId][key] = value;
+      }
       if (moduleId === 'quantizer' && key === 'scale') {
         this.updateQuantizerGains();
+      } else if (moduleId === 'delay' && (key === 'syncMode' || key === 'syncDivision')) {
+        MODULE_REGISTRY.get('delay').updateParameters(
+          this.moduleStates.delay,
+          this.params.delay,
+          this.frame.shared,
+          this.transport
+        );
       } else if (moduleId === 'pan' && key === 'mode') {
         this.updatePanAngles();
       } else if (moduleId === 'vocoder') {
@@ -889,6 +978,9 @@ export class SpectralProcessor {
       }
       const prevVal = mod[key];
       mod[key] = clamped;
+      if (this.effectiveParams && this.effectiveParams[moduleId]) {
+        this.effectiveParams[moduleId][key] = clamped;
+      }
 
       if (moduleId === 'blur' && (key === 'attack' || key === 'release')) {
         this.updateBlurCoeffs();
@@ -1050,8 +1142,292 @@ export class SpectralProcessor {
       }
     }
 
+    // M6 Modulation & Transport recall (clears old routes when loading a static preset cleanly)
+    if (state.modulation && typeof state.modulation === 'object') {
+      this.applyModulationState(state.modulation, { snap: true });
+    } else if (options && options.resetModulation !== false) {
+      this.resetModulationConfig();
+    }
+
     this.snapSmoothers();
     return true;
+  }
+
+  // --- M6 Modulation, Transport, Sequencing, Trigger & MIDI Control APIs ---
+
+  resetModulationConfig() {
+    this.modulationMatrix.clearRoutes();
+    this.triggerEngine.clearRoutes();
+    this.lfoEngine.resetAll();
+    for (let i = 0; i < this.lfoEngine.lfos.length; i++) {
+      this.lfoEngine.setParam(i, 'enabled', false);
+    }
+    this.envelopeEngine.resetAll();
+    for (let i = 0; i < this.envelopeEngine.envelopes.length; i++) {
+      this.envelopeEngine.setParam(i, 'enabled', false);
+    }
+    this.macroEngine.resetToDefaults(true);
+    for (let i = 0; i < this.macroEngine.macros.length; i++) {
+      this.macroEngine.setAssignments(i, []);
+    }
+    this.stepSequencer.resetAll();
+    for (let i = 0; i < this.stepSequencer.sequencers.length; i++) {
+      this.stepSequencer.setParam(i, 'enabled', false);
+    }
+    this.memorySequencer.reset();
+    this.memorySequencer.setParam('enabled', false);
+    this._syncAllEffectiveParamsToBase();
+    this.modulationMatrix.compile(this.macroEngine);
+  }
+
+  _syncAllEffectiveParamsToBase() {
+    this._effectiveDryWetTarget = this._dryWetTarget;
+    for (let i = 0; i < VALID_MODULE_IDS.length; i++) {
+      const id = VALID_MODULE_IDS[i];
+      const base = this.params[id];
+      const eff = this.effectiveParams[id];
+      if (!base || !eff) continue;
+      const keys = Object.keys(base);
+      for (let k = 0; k < keys.length; k++) {
+        const key = keys[k];
+        if (!(base[key] instanceof Float32Array)) {
+          eff[key] = base[key];
+        }
+      }
+    }
+  }
+
+  exportModulationState() {
+    return {
+      transport: {
+        bpm: this.transport.bpm,
+        playing: this.transport.playing,
+        timeSignatureNumerator: this.transport.timeSignatureNumerator,
+        timeSignatureDenominator: this.transport.timeSignatureDenominator,
+      },
+      lfos: this.lfoEngine.exportConfig(),
+      envelopes: this.envelopeEngine.exportConfig(),
+      spectralSources: this.spectralSources.exportConfig(),
+      macros: this.macroEngine.exportConfig(),
+      routes: this.modulationMatrix.exportConfig(),
+      stepSequencers: this.stepSequencer.exportConfig(),
+      memorySequencer: this.memorySequencer.exportConfig(),
+      triggers: this.triggerEngine.exportConfig(),
+      midiBindings: this.midiLearn.exportConfig(),
+    };
+  }
+
+  applyModulationState(modState, options = {}) {
+    if (!modState || typeof modState !== 'object') return false;
+    const snap = options.snap !== false;
+    if (modState.transport) this.transport.applyConfig(modState.transport);
+    if (modState.lfos) this.lfoEngine.importConfig(modState.lfos);
+    if (modState.envelopes) this.envelopeEngine.importConfig(modState.envelopes);
+    if (modState.spectralSources) this.spectralSources.importConfig(modState.spectralSources);
+    if (modState.macros) this.macroEngine.importConfig(modState.macros, snap);
+    if (modState.routes) this.modulationMatrix.importConfig(modState.routes);
+    if (modState.stepSequencers) this.stepSequencer.importConfig(modState.stepSequencers);
+    if (modState.memorySequencer) this.memorySequencer.importConfig(modState.memorySequencer);
+    if (modState.triggers) this.triggerEngine.importConfig(modState.triggers);
+    if (modState.midiBindings) this.midiLearn.importConfig(modState.midiBindings);
+    this._syncAllEffectiveParamsToBase();
+    this.modulationMatrix.compile(this.macroEngine);
+    return true;
+  }
+
+  tapTempoBeat(timestampMs, options = {}) {
+    const res = this.tapTempo.tap(timestampMs);
+    if (res.accepted && res.bpm !== null) {
+      this.transport.setBpm(res.bpm);
+      if (options.resyncPhase) {
+        this.transport.resyncPhase(0);
+      }
+    }
+    return res;
+  }
+
+  _dispatchTriggerAction(route) {
+    switch (route.destination) {
+      case 'selectiveFreezeCapture':
+        this.triggerSelectiveFreezeCapture();
+        break;
+      case 'selectiveFreezeHold':
+        this.setModuleParam(
+          'selectiveFreeze',
+          'hold',
+          route.toggleMode ? !this.params.selectiveFreeze.hold : true
+        );
+        break;
+      case 'memoryCapture': {
+        if (!this.memoryBank) break;
+        const slot = this.memoryBank.getSlot(route.captureSlotId);
+        // Protect personal occupied slots unless explicitly configured with allowOverwritePersonal (M6 Sec 80)
+        if (slot && slot.occupied && !slot.isFactory && !route.allowOverwritePersonal) {
+          this.triggerEngine.blockedOverwriteCount++;
+          break;
+        }
+        this.requestMemoryCapture(route.captureSlotId, {
+          capturePoint: route.capturePoint,
+          captureMode: route.captureMode,
+          representation: route.captureRepresentation,
+        });
+        break;
+      }
+      case 'bloomClear':
+        this.clearBloomMemory();
+        break;
+      case 'bloomHold':
+        this.setModuleParam(
+          'bloom',
+          'hold',
+          route.toggleMode ? !this.params.bloom.hold : true
+        );
+        break;
+      case 'resonatorClear':
+        this.clearResonatorMemory();
+        break;
+      case 'reverbFreeze':
+        this.setModuleParam(
+          'diffusionReverb',
+          'freeze',
+          route.toggleMode ? !this.params.diffusionReverb.freeze : true
+        );
+        break;
+      case 'reverbClear':
+        this.clearDiffusionReverbMemory();
+        break;
+      case 'feedbackMatrixClear':
+        this.clearFeedbackMatrixMemory();
+        break;
+      case 'lfo1Reset':
+        this.lfoEngine.resetLfo(0, false);
+        break;
+      case 'lfo2Reset':
+        this.lfoEngine.resetLfo(1, false);
+        break;
+      case 'lfo3Reset':
+        this.lfoEngine.resetLfo(2, false);
+        break;
+      case 'lfo4Reset':
+        this.lfoEngine.resetLfo(3, false);
+        break;
+      case 'seq1Reset':
+        this.stepSequencer.resetSequencer(0);
+        break;
+      case 'seq2Reset':
+        this.stepSequencer.resetSequencer(1);
+        break;
+      case 'memSeqReset':
+        this.memorySequencer.reset();
+        break;
+    }
+  }
+
+  _onModulatedDestChanged(moduleId, key, _effVal) {
+    const effMod = this.effectiveParams[moduleId];
+    const st = this.moduleStates[moduleId];
+    if (!effMod || !st) return;
+    if (moduleId === 'blur' && (key === 'attack' || key === 'release')) {
+      MODULE_REGISTRY.get('blur').updateParameters(st, effMod, this.frame.shared);
+    } else if (moduleId === 'delay' && key === 'spread') {
+      MODULE_REGISTRY.get('delay').updateParameters(st, effMod, this.frame.shared, this.transport);
+    } else if (moduleId === 'quantizer' && (key === 'depth' || key === 'sharpness')) {
+      MODULE_REGISTRY.get('quantizer').updateParameters(st, effMod, this.frame.shared);
+    } else if (moduleId === 'pan' && key === 'width') {
+      MODULE_REGISTRY.get('pan').updateParameters(st, effMod, this.frame.shared);
+    } else if (moduleId === 'vocoder' && key === 'release') {
+      MODULE_REGISTRY.get('vocoder').updateCoeffs(st, effMod);
+    } else {
+      const modDef = MODULE_REGISTRY.get(moduleId);
+      if (modDef && typeof modDef.onParamChange === 'function') {
+        modDef.onParamChange(st, effMod, key, undefined, _effVal, this.frame ? this.frame.shared : null);
+      }
+    }
+  }
+
+  /**
+   * Consumes a platform-independent Normalized Control Event (M6 Part L).
+   */
+  handleMidiControlEvent(event) {
+    if (!event) return { learnedBinding: null, matchedCount: 0 };
+    if (event.type === 'noteOn') {
+      this.lfoEngine.onNoteEvent();
+      this.triggerEngine.notifyMidiNoteOn();
+    } else if (event.type === 'noteOff') {
+      this.triggerEngine.notifyMidiNoteOff();
+    } else if (event.type === 'cc') {
+      this.triggerEngine.notifyMidiCC(event.value);
+    }
+
+    return this.midiLearn.processEvent(event, (binding, mapped01, ev) => {
+      const dst = binding.destination;
+      if (dst.startsWith('macro')) {
+        this.macroEngine.setValue(dst, mapped01, false);
+        return;
+      }
+      if (dst.startsWith('midiCC')) {
+        const idx = parseInt(dst.slice(6), 10) - 1;
+        if (idx >= 0 && idx < this.midiCCValues.length) {
+          this.midiCCValues[idx] = mapped01;
+        }
+        return;
+      }
+      if (dst === 'tapTempo') {
+        if (ev.type === 'noteOn' || mapped01 >= 0.5) {
+          this.tapTempoBeat(ev.timestampMs || this.transport.getDspTimeSeconds() * 1000);
+        }
+        return;
+      }
+      if (dst === 'freeze') {
+        this.setModuleParam('selectiveFreeze', 'hold', mapped01 >= 0.5);
+        return;
+      }
+      if (dst === 'capture') {
+        if (ev.type === 'noteOn' || mapped01 >= 0.5) {
+          this.triggerSelectiveFreezeCapture();
+        }
+        return;
+      }
+      if (dst === 'transportToggle') {
+        if (ev.type === 'noteOn' || mapped01 >= 0.5) {
+          if (this.transport.playing) this.transport.pause();
+          else this.transport.start();
+        }
+        return;
+      }
+      if (dst === 'transportStart') {
+        this.transport.start();
+        return;
+      }
+      if (dst === 'transportStop') {
+        this.transport.stop();
+        return;
+      }
+      if (dst === 'transportRestart') {
+        this.transport.restart();
+        return;
+      }
+      if (dst === 'seqReset') {
+        this.stepSequencer.resetAll();
+        this.memorySequencer.reset();
+        return;
+      }
+      // Continuous module parameter destination (e.g., 'morph.morph', 'global.dryWet')
+      const dot = dst.indexOf('.');
+      if (dot > 0) {
+        const modId = dst.slice(0, dot);
+        const key = dst.slice(dot + 1);
+        if (modId === 'global' && key === 'dryWet') {
+          this.setDryWet(mapped01);
+        } else {
+          const spec = PARAM_SPECS[modId] && PARAM_SPECS[modId][key];
+          if (spec && (spec.type === 'number' || spec.type === 'int')) {
+            const phys = spec.min + mapped01 * (spec.max - spec.min);
+            this.setModuleParam(modId, key, phys);
+          }
+        }
+      }
+    });
   }
 
   // --- Backwards-compatible direct single-channel helpers (zero duplicated DSP math) ---
@@ -1229,8 +1605,19 @@ export class SpectralProcessor {
       this.memoryBank.processCapturePoint('inputA', frame);
     }
 
-    // 1b. On-demand generalized mono Sidechain B forward FFT (only when Live B consumer or B capture requires it)
-    const needSc = this.sidechainRequired || Boolean(this.memoryBank && this.memoryBank.needsSidechainCapture());
+    // 1b. On-demand generalized mono Sidechain B forward FFT (only when Live B consumer, B capture, or B modulation requires it)
+    if (this.modulationMatrix._dirty) {
+      this.modulationMatrix.compile(this.macroEngine);
+    }
+    let activeSpecMask = this.modulationMatrix.spectralSourceMask;
+    if (this.triggerEngine.needsSpectralFlux()) {
+      activeSpecMask |= 16; // spectralFlux bit
+    }
+    const needSc =
+      this.sidechainRequired ||
+      Boolean(this.memoryBank && this.memoryBank.needsSidechainCapture()) ||
+      this.envelopeEngine.needsSidechain() ||
+      this.spectralSources.needsSidechain(activeSpecMask);
     frame.sidechain.required = needSc;
     frame.sidechain.connected = this.scConnected;
     if (needSc) {
@@ -1265,6 +1652,94 @@ export class SpectralProcessor {
       preAccum[k] += 0.5 * (magL[k] + magR[k]);
     }
 
+    // 2b. M6 Deterministic Modulation & Sequencing Frame Pipeline (M6 Sec 57)
+    const hopSec = this.hopSize / this.sampleRate;
+    const invHopN = this._hopAccSamples > 0 ? 1.0 / this._hopAccSamples : 0;
+    const hm = this._hopMetrics;
+    hm.inPeakL = this._hopAccInPeakL;
+    hm.inPeakR = this._hopAccInPeakR;
+    hm.inRmsL = Math.sqrt(this._hopAccInSqL * invHopN);
+    hm.inRmsR = Math.sqrt(this._hopAccInSqR * invHopN);
+    hm.scPeak = this._hopAccScPeak;
+    hm.scRms = Math.sqrt(this._hopAccScSq * invHopN);
+    hm.outPeakL = this._hopAccOutPeakL;
+    hm.outPeakR = this._hopAccOutPeakR;
+    hm.outRmsL = Math.sqrt(this._hopAccOutSqL * invHopN);
+    hm.outRmsR = Math.sqrt(this._hopAccOutSqR * invHopN);
+    this._hopAccInPeakL = 0;
+    this._hopAccInPeakR = 0;
+    this._hopAccInSqL = 0;
+    this._hopAccInSqR = 0;
+    this._hopAccScPeak = 0;
+    this._hopAccScSq = 0;
+    this._hopAccOutPeakL = 0;
+    this._hopAccOutPeakR = 0;
+    this._hopAccOutSqL = 0;
+    this._hopAccOutSqR = 0;
+    this._hopAccSamples = 0;
+
+    // Evaluate temporal & spectral modulators in deterministic order
+    this.macroEngine.step(hopSec);
+    this.envelopeEngine.step(hopSec, hm, frame);
+    if (activeSpecMask !== 0) {
+      this.spectralSources.evaluateFrame(frame, hopSec, activeSpecMask);
+    }
+
+    // Apply unidirectional mod-of-mod (e.g. ENV/MACRO -> LFO depth/rate) before stepping LFOs
+    if (this.modulationMatrix._compiledModOfMod.length > 0) {
+      this.modulationMatrix.updateSourceValues(
+        this.lfoEngine,
+        this.envelopeEngine,
+        this.spectralSources,
+        this.macroEngine,
+        this.stepSequencer,
+        this.midiCCValues
+      );
+      this.modulationMatrix.applyModOfModRoutes(this.lfoEngine);
+    }
+
+    if (this.transport._justStarted) {
+      this.lfoEngine.onTransportStart();
+    }
+    this.lfoEngine.step(hopSec, this.transport);
+    this.stepSequencer.step(this.transport);
+    this.memorySequencer.step(this.transport, this.memoryBank, hopSec);
+    frame.memorySequencerDescriptor = this.memorySequencer.outputDescriptor;
+
+    // Evaluate discrete musical triggers
+    if (this.triggerEngine.routes.length > 0) {
+      this.triggerEngine.step(
+        this.transport,
+        this.lfoEngine,
+        this.envelopeEngine,
+        this.spectralSources,
+        this.stepSequencer,
+        this.memorySequencer,
+        (route) => this._dispatchTriggerAction(route)
+      );
+    }
+    this.transport.consumeStartFlag();
+
+    // Resolve Modulation Matrix -> writes ONLY to `effectiveParams` (preserves Base Values in `params`)
+    if (this.modulationMatrix.usesAnyRoute) {
+      this.modulationMatrix.updateSourceValues(
+        this.lfoEngine,
+        this.envelopeEngine,
+        this.spectralSources,
+        this.macroEngine,
+        this.stepSequencer,
+        this.midiCCValues
+      );
+      this._effectiveDryWetTarget = this.modulationMatrix.evaluateToEffectiveParams(
+        this.params,
+        this.effectiveParams,
+        this._dryWetTarget,
+        (modId, key, effVal) => this._onModulatedDestChanged(modId, key, effVal)
+      );
+    } else {
+      this._effectiveDryWetTarget = this._dryWetTarget;
+    }
+
     // 3. Advance frame-level time-constant parameter smoothers once per frame
     this.stepFrameSmoothers();
 
@@ -1272,24 +1747,30 @@ export class SpectralProcessor {
     const ctx = this._processContext;
     ctx.inStftLoop = true;
     ctx.paramSmoothingEnabled = this.paramSmoothingEnabled;
+    ctx.transport = this.transport;
+    ctx.memorySequencer = this.memorySequencer;
 
     const plan = this.executionPlan;
     const planLen = plan.length;
     for (let i = 0; i < planLen; i++) {
       const step = plan[i];
       if (step.params.bypass) {
-        step.modDef.processBypass(frame, step.state, step.params, ctx);
+        step.modDef.processBypass(frame, step.state, step.effectiveParams, ctx);
       } else {
-        step.modDef.process(frame, step.state, step.params, ctx);
+        step.modDef.process(frame, step.state, step.effectiveParams, ctx);
       }
     }
 
     this._inStftLoop = false;
     ctx.inStftLoop = false;
 
-    // 5. Capture Post-FX spectrum for visualizer & Output capture point (available on next frame)
+    // 5. Capture Post-FX spectrum for visualizer, Output capture point, and next-frame output modulators
     if (this.memoryBank) {
       this.memoryBank.processCapturePoint('output', frame);
+    }
+    this.envelopeEngine.captureOutputFrame(frame, hm.outPeakL, hm.outPeakR, hm.outRmsL, hm.outRmsR);
+    if (activeSpecMask !== 0) {
+      this.spectralSources.captureOutputFrame(frame, hopSec, activeSpecMask);
     }
     const postAccum = this.visPostAccum;
     for (let k = 0; k < numBins; k++) {
@@ -1382,6 +1863,10 @@ export class SpectralProcessor {
       const absXR = xR < 0 ? -xR : xR;
       if (absXL > localPeakIn) localPeakIn = absXL;
       if (absXR > localPeakIn) localPeakIn = absXR;
+      if (absXL > this._hopAccInPeakL) this._hopAccInPeakL = absXL;
+      if (absXR > this._hopAccInPeakR) this._hopAccInPeakR = absXR;
+      this._hopAccInSqL += xL * xL;
+      this._hopAccInSqR += xR * xR;
 
       // 2. Continuously read & sanitize Sidechain B (even when Vocoder is bypassed, M1.3)
       let sc = 0;
@@ -1403,6 +1888,8 @@ export class SpectralProcessor {
         }
         const absSc = sc < 0 ? -sc : sc;
         if (absSc > localPeakSc) localPeakSc = absSc;
+        if (absSc > this._hopAccScPeak) this._hopAccScPeak = absSc;
+        this._hopAccScSq += sc * sc;
       }
 
       // 3. Synchronized write to all three rings at the exact same writePos
@@ -1413,22 +1900,25 @@ export class SpectralProcessor {
       scRing[writePos] = sc;
 
       hopCounter++;
+      this._hopAccSamples++;
 
-      // 4. Shared hop boundary -> execute synchronized stereo STFT frame
+      // 4. Shared hop boundary -> advance GlobalTransport sample clock & execute synchronized stereo STFT frame
       if (hopCounter === hopSize) {
         hopCounter = 0;
         this.writePos = writePos;
         ch0.writePos = writePos;
         ch1.writePos = writePos;
+        this.transport.advanceSamples(hopSize);
         const frameStart = (writePos + 1 - N) & mask;
         this.processStereoStftFrame(frameStart);
       }
 
-      // 5. Latency-compensated Dry/Wet mix & output protection stage (M1.10)
-      if (smoothDryWet) {
-        wetMix = wetMix * dwAlpha + dryWetTarget * dwOneMinusAlpha;
+      // 5. Latency-compensated Dry/Wet mix & output protection stage (M1.10 / M6 effectiveDryWet)
+      const effDwTarget = this._effectiveDryWetTarget;
+      if (this.paramSmoothingEnabled && Math.abs(effDwTarget - wetMix) > 1e-6) {
+        wetMix = wetMix * dwAlpha + effDwTarget * dwOneMinusAlpha;
       } else {
-        wetMix = dryWetTarget;
+        wetMix = effDwTarget;
       }
       const dryMix = 1 - wetMix;
 
@@ -1467,6 +1957,10 @@ export class SpectralProcessor {
       const absYR = yR < 0 ? -yR : yR;
       if (absYL > localPeakOut) localPeakOut = absYL;
       if (outBufR && absYR > localPeakOut) localPeakOut = absYR;
+      if (absYL > this._hopAccOutPeakL) this._hopAccOutPeakL = absYL;
+      if (absYR > this._hopAccOutPeakR) this._hopAccOutPeakR = absYR;
+      this._hopAccOutSqL += yL * yL;
+      this._hopAccOutSqR += yR * yR;
 
       writePos = (writePos + 1) & mask;
     }
@@ -1477,7 +1971,8 @@ export class SpectralProcessor {
     ch1.writePos = writePos;
     ch0.hopCounter = hopCounter;
     ch1.hopCounter = hopCounter;
-    this.dryWetCurrent = Math.abs(dryWetTarget - wetMix) <= 1e-6 ? dryWetTarget : wetMix;
+    const finalDwTarget = this._effectiveDryWetTarget;
+    this.dryWetCurrent = Math.abs(finalDwTarget - wetMix) <= 1e-6 ? finalDwTarget : wetMix;
 
     // Mirror extra output channels (> 2) safely if present (zero allocation)
     if (outCount > 2) {

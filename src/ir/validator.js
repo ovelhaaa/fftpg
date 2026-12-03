@@ -12,6 +12,9 @@ import {
   validateStftConfig,
 } from '../dsp/registry/parameter-schema.js';
 import { MODULE_REGISTRY } from '../dsp/registry/module-registry.js';
+import { TRANSPORT_MIN_BPM, TRANSPORT_MAX_BPM } from '../dsp/modulation/transport.js';
+import { MOD_SOURCE_IDS, resolveDestinationSpec } from '../dsp/modulation/modulation-matrix.js';
+import { TRIGGER_SOURCES, TRIGGER_DESTINATIONS } from '../dsp/modulation/trigger-engine.js';
 
 export const SPECTRAL_IR_SCHEMA_VERSION = 1;
 export const SPECTRAL_IR_KIND = 'fftpg.spectral-ir';
@@ -80,6 +83,7 @@ const ALLOWED_TOP_LEVEL_KEYS = new Set([
   'global',
   'routing',
   'chain',
+  'modulation',
 ]);
 
 const ALLOWED_ROUTING_INPUTS = new Set(['mainStereo', 'sidechain']);
@@ -361,6 +365,67 @@ export function validateSpectralIR(ir) {
         const key = expectedKeys[k];
         if (!Object.prototype.hasOwnProperty.call(node.parameters, key)) {
           errors.push(`${nodePath}.parameters.${key}: missing required parameter for module "${id}"`);
+        }
+      }
+    }
+  }
+
+  // Optional M6 declarative modulation section
+  if (ir.modulation !== undefined) {
+    if (!isPlainObject(ir.modulation)) {
+      errors.push('ir.modulation: must be a plain object');
+    } else {
+      const m = ir.modulation;
+      if (m.transport !== undefined) {
+        if (!isPlainObject(m.transport)) {
+          errors.push('ir.modulation.transport: must be a plain object');
+        } else if (
+          m.transport.bpm !== undefined &&
+          (typeof m.transport.bpm !== 'number' ||
+            !Number.isFinite(m.transport.bpm) ||
+            m.transport.bpm < TRANSPORT_MIN_BPM ||
+            m.transport.bpm > TRANSPORT_MAX_BPM)
+        ) {
+          errors.push(`ir.modulation.transport.bpm: out of range [${TRANSPORT_MIN_BPM}, ${TRANSPORT_MAX_BPM}]`);
+        }
+      }
+      if (m.routes !== undefined) {
+        if (!Array.isArray(m.routes)) {
+          errors.push('ir.modulation.routes: must be an array');
+        } else {
+          for (let i = 0; i < m.routes.length; i++) {
+            const r = m.routes[i];
+            if (!isPlainObject(r)) {
+              errors.push(`ir.modulation.routes[${i}]: must be a plain object`);
+              continue;
+            }
+            if (!MOD_SOURCE_IDS.includes(r.sourceId)) {
+              errors.push(`ir.modulation.routes[${i}].sourceId: unknown source "${String(r.sourceId)}"`);
+            }
+            const destCheck = resolveDestinationSpec(r.destinationId, r.sourceId);
+            if (!destCheck.valid) {
+              errors.push(`ir.modulation.routes[${i}].destinationId: ${destCheck.reason}`);
+            }
+          }
+        }
+      }
+      if (m.triggers !== undefined) {
+        if (!Array.isArray(m.triggers)) {
+          errors.push('ir.modulation.triggers: must be an array');
+        } else {
+          for (let i = 0; i < m.triggers.length; i++) {
+            const t = m.triggers[i];
+            if (!isPlainObject(t)) {
+              errors.push(`ir.modulation.triggers[${i}]: must be a plain object`);
+              continue;
+            }
+            if (!TRIGGER_SOURCES.includes(t.source)) {
+              errors.push(`ir.modulation.triggers[${i}].source: unknown source "${String(t.source)}"`);
+            }
+            if (!TRIGGER_DESTINATIONS.includes(t.destination)) {
+              errors.push(`ir.modulation.triggers[${i}].destination: unknown destination "${String(t.destination)}"`);
+            }
+          }
         }
       }
     }

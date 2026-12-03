@@ -735,6 +735,53 @@ export class WorkletTransitionController {
         this.engine.clearFeedbackMatrixMemory();
         break;
 
+      // M6 Modulation, Transport, Sequencing, Trigger & MIDI Learn commands
+      case 'transportControl': {
+        const action = msg.action;
+        if (action === 'start') this.engine.transport.start();
+        else if (action === 'pause') this.engine.transport.pause();
+        else if (action === 'stop') this.engine.transport.stop();
+        else if (action === 'restart') this.engine.transport.restart();
+        else if (action === 'reset') this.engine.transport.reset();
+        else if (action === 'resync') this.engine.transport.resyncPhase(msg.targetBeat || 0);
+        if (msg.bpm !== undefined) this.engine.transport.setBpm(msg.bpm);
+        if (msg.timeSignatureNumerator !== undefined || msg.timeSignatureDenominator !== undefined) {
+          this.engine.transport.setTimeSignature(
+            msg.timeSignatureNumerator,
+            msg.timeSignatureDenominator
+          );
+        }
+        break;
+      }
+
+      case 'tapTempo':
+        this.engine.tapTempoBeat(msg.timestampMs, msg.options || {});
+        break;
+
+      case 'setModulationState':
+        this.engine.applyModulationState(msg.modulation, msg.options || {});
+        break;
+
+      case 'setMacroValue':
+        this.engine.macroEngine.setValue(msg.macroId, msg.value, Boolean(msg.snap));
+        break;
+
+      case 'triggerManual':
+        this.engine.triggerEngine.fireManual(msg.routeId || null);
+        break;
+
+      case 'midiControlEvent':
+        this.engine.handleMidiControlEvent(msg.event);
+        break;
+
+      case 'midiLearnArm':
+        this.engine.midiLearn.armLearn(msg.destination, msg.options || {});
+        break;
+
+      case 'midiLearnCancel':
+        this.engine.midiLearn.cancelLearn();
+        break;
+
       default:
         break;
     }

@@ -459,8 +459,8 @@ test('Modular AudioWorklet processor instantiates cleanly and presets serialize/
   const sm = smoothCurve([0, -60, 0], -60, 6);
   assert.equal(sm[1], -30);
 
-  // Preset JSON round-trip for all factory presets (12 M2 + 16 M3 + 15 M4 + 18 M5 = 61)
-  assert.equal(FACTORY_PRESETS.length, 61);
+  // Preset JSON round-trip for all factory presets (12 M2 + 16 M3 + 15 M4 + 18 M5 + 8 M6 = 69)
+  assert.equal(FACTORY_PRESETS.length, 69);
   for (const preset of FACTORY_PRESETS) {
     const json = serializePresetJson(preset.state);
     const restored = parseAndValidatePresetJson(json);

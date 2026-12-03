@@ -33,8 +33,36 @@ const REVERB_PRNG_SEED = 0x3c91a5e7;
 export const REVERB_NUM_LAYERS = 4;
 export const REVERB_RING_FRAMES = 8; // Power of 2 (mask = 7), supports delays 1..7 frames
 export const REVERB_RING_MASK = REVERB_RING_FRAMES - 1;
-export const REVERB_PREDELAY_RING_FRAMES = 16; // Power of 2 (mask = 15), up to ~160ms at 48k/2048/ov4
+export const REVERB_MAX_PREDELAY_SEC = 0.15;
+export const REVERB_PREDELAY_RING_FRAMES = 16; // Minimum power-of-2 ring frames (legacy default)
 export const REVERB_PREDELAY_MASK = REVERB_PREDELAY_RING_FRAMES - 1;
+
+// Shared 4096-entry sine LUT for fast FDN phase rotations (0.00077 rad max error, zero per-instance RAM)
+const TRIG_LUT_SIZE = 4096;
+const TRIG_LUT_MASK = TRIG_LUT_SIZE - 1;
+const TRIG_LUT_QUARTER = TRIG_LUT_SIZE >> 2;
+const TRIG_LUT_SCALE = TRIG_LUT_SIZE / TWO_PI;
+const SIN_LUT = new Float32Array(TRIG_LUT_SIZE);
+for (let i = 0; i < TRIG_LUT_SIZE; i++) {
+  SIN_LUT[i] = Math.sin((i * TWO_PI) / TRIG_LUT_SIZE);
+}
+
+/**
+ * Computes power-of-2 pre-delay ring capacity sufficient for the full 150 ms
+ * parameter range at any (sampleRate, fftSize, overlap) configuration.
+ */
+export function computePreDelayRingFrames(sampleRate, fftSize, overlap) {
+  const sr = Number.isFinite(sampleRate) && sampleRate > 0 ? sampleRate : 48000;
+  const n = Number.isFinite(fftSize) && fftSize > 0 ? fftSize : 2048;
+  const ov = Number.isFinite(overlap) && overlap > 0 ? overlap : 4;
+  const hopSize = n / ov;
+  const needed = Math.ceil((REVERB_MAX_PREDELAY_SEC * sr) / hopSize) + 2;
+  let cap = REVERB_PREDELAY_RING_FRAMES;
+  while (cap < needed && cap < 256) {
+    cap <<= 1;
+  }
+  return cap;
+}
 
 export const REVERB_MODES = Object.freeze([
   'cloud',
@@ -75,7 +103,7 @@ export const DIFFUSION_REVERB_PARAM_SPECS = Object.freeze({
     values: REVERB_ARCHITECTURES,
     default: 'multiLayer',
     unit: null,
-    mutability: 'realtime',
+    mutability: 'structural',
     smoothing: null,
     affectsResources: true,
     requiresReset: false,
@@ -124,7 +152,7 @@ export const DIFFUSION_REVERB_PARAM_SPECS = Object.freeze({
     default: 0.7,
     unit: 'ratio',
     mutability: 'realtime',
-    smoothing: null,
+    smoothing: { kind: 'frame-exponential', tauMs: 18 },
     affectsResources: false,
     requiresReset: false,
     isTopological: false,
@@ -196,7 +224,7 @@ export const DIFFUSION_REVERB_PARAM_SPECS = Object.freeze({
     default: 0.65,
     unit: 'ratio',
     mutability: 'realtime',
-    smoothing: null,
+    smoothing: { kind: 'frame-exponential', tauMs: 18 },
     affectsResources: false,
     requiresReset: false,
     isTopological: false,
@@ -240,7 +268,7 @@ export const diffusionReverbDescriptor = Object.freeze({
 const BASE_LAYER_DELAYS = [2, 3, 5, 7];
 
 export function updateDiffusionReverbParameters(state, parameters) {
-  const { numBins, fftSize, sampleRate, hopSize } = state.meta;
+  const { numBins, fftSize, sampleRate, hopSize, preDelayRingFrames } = state.meta;
   const hopSec = hopSize / sampleRate;
   const coeff = state.coefficients;
 
@@ -250,7 +278,7 @@ export function updateDiffusionReverbParameters(state, parameters) {
   const rawDamping = clamp(finiteOr(parameters.damping, 0.45), 0, 1);
   const size = clamp(finiteOr(parameters.size, 0.65), 0, 1);
   const diffusion = clamp(finiteOr(parameters.diffusion, 0.45), 0, 1);
-  const preDelaySec = clamp(finiteOr(parameters.preDelay, 0.02), 0, 0.15);
+  const preDelaySec = clamp(finiteOr(parameters.preDelay, 0.02), 0, REVERB_MAX_PREDELAY_SEC);
 
   // Mode-specific tonal shaping of damping & low-end retention
   let effDamping = rawDamping;
@@ -279,7 +307,13 @@ export function updateDiffusionReverbParameters(state, parameters) {
     null
   );
 
-  // Compute integer frame delays for each of the 4 layers
+  // Compute integer frame delays for each of the 4 layers and detect discrete tap changes
+  let delaysChanged = false;
+  const prevD0 = coeff.layerDelays[0];
+  const prevD1 = coeff.layerDelays[1];
+  const prevD2 = coeff.layerDelays[2];
+  const prevD3 = coeff.layerDelays[3];
+
   if (arch === 'compact') {
     coeff.layerDelays[0] = 1;
     coeff.layerDelays[1] = 1;
@@ -292,21 +326,61 @@ export function updateDiffusionReverbParameters(state, parameters) {
     }
   }
 
+  if (
+    coeff.initialized &&
+    (prevD0 !== coeff.layerDelays[0] ||
+      prevD1 !== coeff.layerDelays[1] ||
+      prevD2 !== coeff.layerDelays[2] ||
+      prevD3 !== coeff.layerDelays[3])
+  ) {
+    delaysChanged = true;
+    state.persistent.prevLayerDelays[0] = prevD0;
+    state.persistent.prevLayerDelays[1] = prevD1;
+    state.persistent.prevLayerDelays[2] = prevD2;
+    state.persistent.prevLayerDelays[3] = prevD3;
+    state.persistent.delayXfadeFrames = 4;
+    state.persistent.delayXfadeTotal = 4;
+  }
+
   // Per-layer delay-compensated decay: rho_l[k] = binHopDecay[k]^(delay_l)
   // Guarantees consistent T60 across all Size settings!
-  for (let l = 0; l < REVERB_NUM_LAYERS; l++) {
-    const d = coeff.layerDelays[l];
-    const dst = coeff.layerBinDecay[l];
-    for (let k = 0; k < numBins; k++) {
-      dst[k] = Math.pow(coeff.binHopDecay[k], d);
+  if (arch === 'compact') {
+    coeff.layerBinDecay[0].set(coeff.binHopDecay);
+    coeff.layerBinDecay[1].set(coeff.binHopDecay);
+    coeff.layerBinDecay[2].set(coeff.binHopDecay);
+    coeff.layerBinDecay[3].set(coeff.binHopDecay);
+  } else {
+    for (let l = 0; l < REVERB_NUM_LAYERS; l++) {
+      const d = coeff.layerDelays[l];
+      const dst = coeff.layerBinDecay[l];
+      if (d === 1) {
+        dst.set(coeff.binHopDecay);
+      } else {
+        for (let k = 0; k < numBins; k++) {
+          dst[k] = Math.pow(coeff.binHopDecay[k], d);
+        }
+      }
     }
   }
 
-  // Pre-delay in integer frames
-  coeff.preDelayFrames = clamp(Math.round(preDelaySec / hopSec), 0, REVERB_PREDELAY_RING_FRAMES - 1);
+  // Pre-delay in integer frames (sized dynamically to support full 150 ms across all FFT/overlap)
+  const nextPreDelayFrames = clamp(Math.round(preDelaySec / hopSec), 0, preDelayRingFrames - 1);
+  if (coeff.initialized && nextPreDelayFrames !== coeff.preDelayFrames) {
+    state.persistent.prevPreDelayFrames = coeff.preDelayFrames;
+    state.persistent.preDelayXfadeFrames = 4;
+    state.persistent.preDelayXfadeTotal = 4;
+  }
+  coeff.preDelayFrames = nextPreDelayFrames;
 
   // Time-normalized spectral diffusion step (strictly in [0, 0.45] for smooth non-expansive spread)
   coeff.diffusionStep = clamp(diffusion * (1.0 - Math.exp(-hopSec * 24.0)) * 0.5, 0, 0.45);
+  coeff.isCompact = arch === 'compact';
+  coeff.initialized = true;
+  if (delaysChanged && state.persistent.lastArchitecture && state.persistent.lastArchitecture !== arch) {
+    // Structural architecture change: smooth fade clear prevents reading unpopulated multi-frame taps
+    clearDiffusionReverbState(state, { immediate: false });
+  }
+  state.persistent.lastArchitecture = arch;
 }
 
 export function prepareDiffusionReverb(config, _shared, parameters) {
@@ -314,8 +388,10 @@ export function prepareDiffusionReverb(config, _shared, parameters) {
   const hopSize = config.fftSize / config.overlap;
   const p = parameters || {};
 
+  const preDelayRingFrames = computePreDelayRingFrames(config.sampleRate, config.fftSize, config.overlap);
+  const preDelayMask = preDelayRingFrames - 1;
   const layerRingSize = REVERB_RING_FRAMES * numBins;
-  const preDelayRingSize = REVERB_PREDELAY_RING_FRAMES * numBins;
+  const preDelayRingSize = preDelayRingFrames * numBins;
 
   const makeChannelState = () => {
     const layers = [];
@@ -342,12 +418,21 @@ export function prepareDiffusionReverb(config, _shared, parameters) {
   const state = {
     persistent: {
       smoothedMix: p.mix !== undefined ? p.mix : DIFFUSION_REVERB_PARAM_SPECS.mix.default,
+      smoothedDensity: p.density !== undefined ? p.density : DIFFUSION_REVERB_PARAM_SPECS.density.default,
+      smoothedWidth: p.width !== undefined ? p.width : DIFFUSION_REVERB_PARAM_SPECS.width.default,
       ringWritePos: 0,
       preDelayWritePos: 0,
       lfoPhase: 0,
       rngState: REVERB_PRNG_SEED,
       clearing: false,
       clearFade: 1.0,
+      prevLayerDelays: new Int32Array(BASE_LAYER_DELAYS),
+      delayXfadeFrames: 0,
+      delayXfadeTotal: 4,
+      prevPreDelayFrames: 0,
+      preDelayXfadeFrames: 0,
+      preDelayXfadeTotal: 4,
+      lastArchitecture: p.architecture || DIFFUSION_REVERB_PARAM_SPECS.architecture.default,
       channels: [makeChannelState(), makeChannelState()],
     },
     scratch: {
@@ -361,10 +446,6 @@ export function prepareDiffusionReverb(config, _shared, parameters) {
       wetImR: new Float32Array(numBins),
       diffScratchRe: new Float32Array(numBins),
       diffScratchIm: new Float32Array(numBins),
-      layerReadRe: new Float32Array(REVERB_NUM_LAYERS),
-      layerReadIm: new Float32Array(REVERB_NUM_LAYERS),
-      layerMixRe: new Float32Array(REVERB_NUM_LAYERS),
-      layerMixIm: new Float32Array(REVERB_NUM_LAYERS),
     },
     coefficients: {
       binHopDecay: new Float32Array(numBins).fill(0.95),
@@ -372,6 +453,8 @@ export function prepareDiffusionReverb(config, _shared, parameters) {
       layerDelays: new Int32Array(BASE_LAYER_DELAYS),
       preDelayFrames: 0,
       diffusionStep: 0.1,
+      isCompact: (p.architecture || DIFFUSION_REVERB_PARAM_SPECS.architecture.default) === 'compact',
+      initialized: false,
     },
     meta: {
       numBins,
@@ -379,6 +462,9 @@ export function prepareDiffusionReverb(config, _shared, parameters) {
       hopSize,
       sampleRate: config.sampleRate,
       coherentGain: config.coherentGain || 0.5,
+      preDelayRingFrames,
+      preDelayMask,
+      maxPreDelaySec: ((preDelayRingFrames - 1) * hopSize) / config.sampleRate,
     },
   };
 
@@ -400,6 +486,8 @@ export function clearDiffusionReverbState(state, options = {}) {
   if (options && options.immediate) {
     state.persistent.clearing = false;
     state.persistent.clearFade = 1.0;
+    state.persistent.delayXfadeFrames = 0;
+    state.persistent.preDelayXfadeFrames = 0;
     for (let ch = 0; ch < 2; ch++) {
       const c = state.persistent.channels[ch];
       for (let l = 0; l < REVERB_NUM_LAYERS; l++) {
@@ -427,15 +515,22 @@ export function resetDiffusionReverb(state, policy = STATE_POLICIES.RESET, param
   state.persistent.rngState = REVERB_PRNG_SEED;
   if (parameters) {
     state.persistent.smoothedMix = parameters.mix;
+    state.persistent.smoothedDensity = parameters.density;
+    state.persistent.smoothedWidth = parameters.width;
   }
 }
 
 export function stepDiffusionReverbSmoother(state, parameters, alpha, snap) {
   if (snap) {
     state.persistent.smoothedMix = parameters.mix;
+    state.persistent.smoothedDensity = parameters.density;
+    state.persistent.smoothedWidth = parameters.width;
     return;
   }
-  state.persistent.smoothedMix = state.persistent.smoothedMix * alpha + parameters.mix * (1.0 - alpha);
+  const b = 1.0 - alpha;
+  state.persistent.smoothedMix = state.persistent.smoothedMix * alpha + parameters.mix * b;
+  state.persistent.smoothedDensity = state.persistent.smoothedDensity * alpha + parameters.density * b;
+  state.persistent.smoothedWidth = state.persistent.smoothedWidth * alpha + parameters.width * b;
 }
 
 export function onDiffusionReverbParamChange(state, parameters, key) {
@@ -465,12 +560,14 @@ export function processDiffusionReverb(frame, state, parameters, context) {
   const useSmoothed = Boolean(context && context.inStftLoop && context.paramSmoothingEnabled);
   const rawMix = useSmoothed ? state.persistent.smoothedMix : parameters.mix;
   const mix = clamp(Number.isFinite(rawMix) ? rawMix : 0, 0, 1);
+  const rawDensity = useSmoothed ? state.persistent.smoothedDensity : parameters.density;
+  const density = clamp(Number.isFinite(rawDensity) ? rawDensity : 0.7, 0, 1);
+  const rawWidth = useSmoothed ? state.persistent.smoothedWidth : parameters.width;
+  const width = clamp(Number.isFinite(rawWidth) ? rawWidth : 0.65, 0, 1);
 
   const mode = parameters.mode || 'cloud';
-  const density = clamp(finiteOr(parameters.density, 0.7), 0, 1);
   const attack = clamp(finiteOr(parameters.attack, 0.2), 0, 1);
   const modulation = clamp(finiteOr(parameters.modulation, 0.25), 0, 1);
-  const width = clamp(finiteOr(parameters.width, 0.65), 0, 1);
   const freeze = Boolean(parameters.freeze);
 
   // Musical short fade-out clear (~20 ms)
@@ -510,13 +607,53 @@ export function processDiffusionReverb(frame, state, parameters, context) {
   const layerBinDecay = coeff.layerBinDecay;
   const preDelayFrames = coeff.preDelayFrames;
   const diffStep = coeff.diffusionStep;
+  const preDelayCap = state.meta.preDelayRingFrames;
+  const preDelayMask = state.meta.preDelayMask;
 
   const wPos = state.persistent.ringWritePos;
   const preWPos = state.persistent.preDelayWritePos;
-  const preRPos = (preWPos - preDelayFrames + REVERB_PREDELAY_RING_FRAMES) & REVERB_PREDELAY_MASK;
+  const preRPos = (preWPos - preDelayFrames + preDelayCap) & preDelayMask;
   const preWOff = preWPos * numBins;
   const preROff = preRPos * numBins;
   const wOff = wPos * numBins;
+
+  // Dual-read crossfade state for discrete Pre-delay changes
+  let preXfadeActive = false;
+  let preXfadeNew = 1.0;
+  let preXfadeOld = 0.0;
+  let preROffOld = preROff;
+  if (state.persistent.preDelayXfadeFrames > 0) {
+    const rem = state.persistent.preDelayXfadeFrames;
+    const tot = Math.max(1, state.persistent.preDelayXfadeTotal);
+    preXfadeOld = rem / (tot + 1);
+    preXfadeNew = 1.0 - preXfadeOld;
+    const prevPreRPos = (preWPos - state.persistent.prevPreDelayFrames + preDelayCap) & preDelayMask;
+    preROffOld = prevPreRPos * numBins;
+    preXfadeActive = true;
+    state.persistent.preDelayXfadeFrames = rem - 1;
+  }
+
+  // Dual-read crossfade state for discrete Size / Layer delay changes
+  let delayXfadeActive = false;
+  let delayXfadeNew = 1.0;
+  let delayXfadeOld = 0.0;
+  let prevROff0 = 0;
+  let prevROff1 = 0;
+  let prevROff2 = 0;
+  let prevROff3 = 0;
+  if (state.persistent.delayXfadeFrames > 0) {
+    const rem = state.persistent.delayXfadeFrames;
+    const tot = Math.max(1, state.persistent.delayXfadeTotal);
+    delayXfadeOld = rem / (tot + 1);
+    delayXfadeNew = 1.0 - delayXfadeOld;
+    const prevD = state.persistent.prevLayerDelays;
+    prevROff0 = ((wPos - prevD[0] + REVERB_RING_FRAMES) & REVERB_RING_MASK) * numBins;
+    prevROff1 = ((wPos - prevD[1] + REVERB_RING_FRAMES) & REVERB_RING_MASK) * numBins;
+    prevROff2 = ((wPos - prevD[2] + REVERB_RING_FRAMES) & REVERB_RING_MASK) * numBins;
+    prevROff3 = ((wPos - prevD[3] + REVERB_RING_FRAMES) & REVERB_RING_MASK) * numBins;
+    delayXfadeActive = true;
+    state.persistent.delayXfadeFrames = rem - 1;
+  }
 
   // Unitary mixing angle: U(theta) = cos(theta)*I + j*sin(theta)*H_4 (exact ||U||_2 = 1 for all density!)
   const mixTheta = density * HALF_PI;
@@ -539,6 +676,7 @@ export function processDiffusionReverb(frame, state, parameters, context) {
       : 0.06 + 0.14 * modulation; // harmonicSpace: cleaner phase coherence
 
   const glassDispersion = mode === 'glass' ? 0.018 : mode === 'harmonicSpace' ? 0.004 : 0.009;
+  const lfoModTerm = lfoSin * modulation * 0.18;
   const attackAlpha = attack <= 1e-4 ? 0.0 : clamp(0.15 + attack * 0.72, 0, 0.88);
   const oneMinusAtk = 1.0 - attackAlpha;
   const injGain = freeze || state.persistent.clearing ? 0.0 : 0.5; // 1/sqrt(4) = 0.5 splits input energy evenly across 4 layers
@@ -548,144 +686,291 @@ export function processDiffusionReverb(frame, state, parameters, context) {
   const lastBin = numBins - 1;
 
   // 1. Convert input polar -> Cartesian and push into Pre-Delay ring
+  const ch0PreRe = ch0.preRe;
+  const ch0PreIm = ch0.preIm;
+  const ch1PreRe = ch1.preRe;
+  const ch1PreIm = ch1.preIm;
   for (let k = 0; k < numBins; k++) {
-    const rL = magL[k] * Math.cos(phaseL[k]);
-    const iL = magL[k] * Math.sin(phaseL[k]);
-    const rR = magR[k] * Math.cos(phaseR[k]);
-    const iR = magR[k] * Math.sin(phaseR[k]);
+    const mL = magL[k];
+    const pL = phaseL[k];
+    const mR = magR[k];
+    const pR = phaseR[k];
+    const rL = mL * Math.cos(pL);
+    const iL = mL * Math.sin(pL);
+    const rR = mR * Math.cos(pR);
+    const iR = mR * Math.sin(pR);
     inReL[k] = rL;
     inImL[k] = iL;
     inReR[k] = rR;
     inImR[k] = iR;
-    ch0.preRe[preWOff + k] = rL;
-    ch0.preIm[preWOff + k] = iL;
-    ch1.preRe[preWOff + k] = rR;
-    ch1.preIm[preWOff + k] = iR;
+    ch0PreRe[preWOff + k] = rL;
+    ch0PreIm[preWOff + k] = iL;
+    ch1PreRe[preWOff + k] = rR;
+    ch1PreIm[preWOff + k] = iR;
   }
 
   // 2. Step 4-layer Unitary Spectral FDN per stereo channel
   const savedRng = state.persistent.rngState;
   let rng = savedRng;
-  const yRe = sc.layerReadRe;
-  const yIm = sc.layerReadIm;
-  const mRe = sc.layerMixRe;
-  const mIm = sc.layerMixIm;
 
-  // Precompute read offsets for each of the 4 layers
-  const rOff0 = ((wPos - layerDelays[0] + REVERB_RING_FRAMES) & REVERB_RING_MASK) * numBins;
-  const rOff1 = ((wPos - layerDelays[1] + REVERB_RING_FRAMES) & REVERB_RING_MASK) * numBins;
-  const rOff2 = ((wPos - layerDelays[2] + REVERB_RING_FRAMES) & REVERB_RING_MASK) * numBins;
-  const rOff3 = ((wPos - layerDelays[3] + REVERB_RING_FRAMES) & REVERB_RING_MASK) * numBins;
+  const dL0 = layerDelays[0];
+  const dL1 = layerDelays[1];
+  const dL2 = layerDelays[2];
+  const dL3 = layerDelays[3];
+  const rOff0 = ((wPos - dL0 + REVERB_RING_FRAMES) & REVERB_RING_MASK) * numBins;
+  const rOff1 = ((wPos - dL1 + REVERB_RING_FRAMES) & REVERB_RING_MASK) * numBins;
+  const rOff2 = ((wPos - dL2 + REVERB_RING_FRAMES) & REVERB_RING_MASK) * numBins;
+  const rOff3 = ((wPos - dL3 + REVERB_RING_FRAMES) & REVERB_RING_MASK) * numBins;
+
+  const decArr0 = layerBinDecay[0];
+  const decArr1 = layerBinDecay[1];
+  const decArr2 = layerBinDecay[2];
+  const decArr3 = layerBinDecay[3];
+  const isCompactFast = coeff.isCompact && !delayXfadeActive;
+  const oneMinusDen = 1.0 - density;
+  const inv2Pow32 = 1.0 / 4294967296;
+  const lut = SIN_LUT;
 
   for (let ch = 0; ch < 2; ch++) {
-    // Synchronized PRNG when width === 0 guarantees exact mono centering (L === R)!
-    // When width > 0, offset ch1 PRNG deterministically for lush stereo decorrelation.
-    rng = ch === 0 ? savedRng : width <= 1e-5 ? savedRng : (savedRng ^ 0x9e3779b9) >>> 0;
+    // Synchronized PRNG only when both target & smoothed width are 0 (exact mono-in -> mono-out).
+    // Mid/Side width blending below guarantees exact mono centering (L === R) at width === 0 smoothly.
+    const pureMono = width <= 1e-5 && parameters.width <= 1e-5;
+    rng = ch === 0 ? savedRng : pureMono ? savedRng : (savedRng ^ 0x9e3779b9) >>> 0;
 
     const c = ch === 0 ? ch0 : ch1;
-    const L0 = c.layers[0];
-    const L1 = c.layers[1];
-    const L2 = c.layers[2];
-    const L3 = c.layers[3];
+    const L0Re = c.layers[0].ringRe;
+    const L0Im = c.layers[0].ringIm;
+    const L1Re = c.layers[1].ringRe;
+    const L1Im = c.layers[1].ringIm;
+    const L2Re = c.layers[2].ringRe;
+    const L2Im = c.layers[2].ringIm;
+    const L3Re = c.layers[3].ringRe;
+    const L3Im = c.layers[3].ringIm;
     const preRe = c.preRe;
     const preIm = c.preIm;
+    const tailRe = c.tailEnvRe;
+    const tailIm = c.tailEnvIm;
     const wetRe = ch === 0 ? wetReL : wetReR;
     const wetIm = ch === 0 ? wetImL : wetImR;
-    const stereoPhaseSign = ch === 0 ? 1.0 : width <= 1e-5 ? 1.0 : -1.0;
+    const dispSlope = (ch === 0 ? 1.0 : pureMono ? 1.0 : -1.0) * glassDispersion * 0.05;
 
     for (let k = 0; k < numBins; k++) {
       const isRealBin = k === 0 || k === lastBin;
-
-      // Read delayed states from all 4 layers & apply delay-compensated T60 decay + phase dispersion
-      const d0 = freeze ? 1.0 : layerBinDecay[0][k];
-      const d1 = freeze ? 1.0 : layerBinDecay[1][k];
-      const d2 = freeze ? 1.0 : layerBinDecay[2][k];
-      const d3 = freeze ? 1.0 : layerBinDecay[3][k];
+      let y0Re, y0Im, y1Re, y1Im, y2Re, y2Im, y3Re, y3Im;
 
       if (isRealBin) {
-        yRe[0] = L0.ringRe[rOff0 + k] * d0;
-        yIm[0] = 0;
-        yRe[1] = L1.ringRe[rOff1 + k] * d1;
-        yIm[1] = 0;
-        yRe[2] = L2.ringRe[rOff2 + k] * d2;
-        yIm[2] = 0;
-        yRe[3] = L3.ringRe[rOff3 + k] * d3;
-        yIm[3] = 0;
-      } else {
-        // Controlled phase advance + gentle dispersion + deterministic modulation
-        rng = stepXorshift32(rng);
-        const u0 = ((rng >>> 0) / 4294967296 - 0.5) * randWalkScale;
-        const basePhi = omega[k];
-        const disp = stereoPhaseSign * glassDispersion * (k * 0.05) + lfoSin * modulation * 0.18;
+        const d0 = freeze ? 1.0 : decArr0[k];
+        const d1 = freeze ? 1.0 : decArr1[k];
+        const d2 = freeze ? 1.0 : decArr2[k];
+        const d3 = freeze ? 1.0 : decArr3[k];
+        y0Re = L0Re[rOff0 + k] * d0;
+        y1Re = L1Re[rOff1 + k] * d1;
+        y2Re = L2Re[rOff2 + k] * d2;
+        y3Re = L3Re[rOff3 + k] * d3;
+        y0Im = y1Im = y2Im = y3Im = 0;
 
-        for (let l = 0; l < 4; l++) {
-          const lay = l === 0 ? L0 : l === 1 ? L1 : l === 2 ? L2 : L3;
-          const ro = l === 0 ? rOff0 : l === 1 ? rOff1 : l === 2 ? rOff2 : rOff3;
-          const dec = l === 0 ? d0 : l === 1 ? d1 : l === 2 ? d2 : d3;
-          const phi = basePhi * layerDelays[l] + disp * (l + 1) + u0 * (l === 0 ? 1 : l === 1 ? -1 : l === 2 ? 0.7 : -0.7);
-          const cp = Math.cos(phi) * dec;
-          const sp = Math.sin(phi) * dec;
-          const re = lay.ringRe[ro + k];
-          const im = lay.ringIm[ro + k];
-          yRe[l] = re * cp - im * sp;
-          yIm[l] = re * sp + im * cp;
+        const h0Re = 0.5 * (y0Re + y1Re + y2Re + y3Re);
+        const h1Re = 0.5 * (y0Re - y1Re + y2Re - y3Re);
+        const h2Re = 0.5 * (y0Re + y1Re - y2Re - y3Re);
+        const h3Re = 0.5 * (y0Re - y1Re - y2Re + y3Re);
+
+        const m0Re = oneMinusDen * y0Re + density * h0Re;
+        const m1Re = oneMinusDen * y1Re + density * h1Re;
+        const m2Re = oneMinusDen * y2Re + density * h2Re;
+        const m3Re = oneMinusDen * y3Re + density * h3Re;
+
+        const xReRaw = preXfadeActive
+          ? preRe[preROff + k] * preXfadeNew + preRe[preROffOld + k] * preXfadeOld
+          : preRe[preROff + k];
+        const xRe = xReRaw * injGain;
+
+        const wk = wOff + k;
+        L0Re[wk] = m0Re + xRe;
+        L0Im[wk] = 0;
+        L1Re[wk] = m1Re - xRe;
+        L1Im[wk] = 0;
+        L2Re[wk] = m2Re + xRe;
+        L2Im[wk] = 0;
+        L3Re[wk] = m3Re - xRe;
+        L3Im[wk] = 0;
+
+        const tapRe = 0.5 * (m0Re + m1Re + m2Re + m3Re);
+        if (attackAlpha > 0) {
+          tailRe[k] = tailRe[k] * attackAlpha + tapRe * oneMinusAtk;
+          tailIm[k] = 0;
+          wetRe[k] = tailRe[k];
+          wetIm[k] = 0;
+        } else {
+          wetRe[k] = tapRe;
+          wetIm[k] = 0;
         }
+        continue;
+      }
+
+      // Interior complex bin: fast LUT phase rotation + scalar register Hadamard
+      rng = stepXorshift32(rng);
+      const u0 = ((rng >>> 0) * inv2Pow32 - 0.5) * randWalkScale;
+      const basePhi = omega[k];
+      const disp = dispSlope * k + lfoModTerm;
+
+      if (isCompactFast) {
+        // Specialized compact 1-frame path: shared read offset & decay across all 4 layers
+        const dec = freeze ? 1.0 : decArr0[k];
+        const rk = rOff0 + k;
+
+        let f0 = (basePhi + disp + u0) * TRIG_LUT_SCALE;
+        let idx = (f0 < 0 ? (f0 | 0) - 1 : (f0 | 0)) & TRIG_LUT_MASK;
+        let cp = lut[(idx + TRIG_LUT_QUARTER) & TRIG_LUT_MASK] * dec;
+        let sp = lut[idx] * dec;
+        let re = L0Re[rk];
+        let im = L0Im[rk];
+        y0Re = re * cp - im * sp;
+        y0Im = re * sp + im * cp;
+
+        f0 = (basePhi + disp * 2.0 - u0) * TRIG_LUT_SCALE;
+        idx = (f0 < 0 ? (f0 | 0) - 1 : (f0 | 0)) & TRIG_LUT_MASK;
+        cp = lut[(idx + TRIG_LUT_QUARTER) & TRIG_LUT_MASK] * dec;
+        sp = lut[idx] * dec;
+        re = L1Re[rk];
+        im = L1Im[rk];
+        y1Re = re * cp - im * sp;
+        y1Im = re * sp + im * cp;
+
+        f0 = (basePhi + disp * 3.0 + u0 * 0.7) * TRIG_LUT_SCALE;
+        idx = (f0 < 0 ? (f0 | 0) - 1 : (f0 | 0)) & TRIG_LUT_MASK;
+        cp = lut[(idx + TRIG_LUT_QUARTER) & TRIG_LUT_MASK] * dec;
+        sp = lut[idx] * dec;
+        re = L2Re[rk];
+        im = L2Im[rk];
+        y2Re = re * cp - im * sp;
+        y2Im = re * sp + im * cp;
+
+        f0 = (basePhi + disp * 4.0 - u0 * 0.7) * TRIG_LUT_SCALE;
+        idx = (f0 < 0 ? (f0 | 0) - 1 : (f0 | 0)) & TRIG_LUT_MASK;
+        cp = lut[(idx + TRIG_LUT_QUARTER) & TRIG_LUT_MASK] * dec;
+        sp = lut[idx] * dec;
+        re = L3Re[rk];
+        im = L3Im[rk];
+        y3Re = re * cp - im * sp;
+        y3Im = re * sp + im * cp;
+      } else {
+        const d0 = freeze ? 1.0 : decArr0[k];
+        const d1 = freeze ? 1.0 : decArr1[k];
+        const d2 = freeze ? 1.0 : decArr2[k];
+        const d3 = freeze ? 1.0 : decArr3[k];
+
+        let f0 = (basePhi * dL0 + disp + u0) * TRIG_LUT_SCALE;
+        let idx = (f0 < 0 ? (f0 | 0) - 1 : (f0 | 0)) & TRIG_LUT_MASK;
+        let cp = lut[(idx + TRIG_LUT_QUARTER) & TRIG_LUT_MASK] * d0;
+        let sp = lut[idx] * d0;
+        let re = delayXfadeActive
+          ? L0Re[rOff0 + k] * delayXfadeNew + L0Re[prevROff0 + k] * delayXfadeOld
+          : L0Re[rOff0 + k];
+        let im = delayXfadeActive
+          ? L0Im[rOff0 + k] * delayXfadeNew + L0Im[prevROff0 + k] * delayXfadeOld
+          : L0Im[rOff0 + k];
+        y0Re = re * cp - im * sp;
+        y0Im = re * sp + im * cp;
+
+        f0 = (basePhi * dL1 + disp * 2.0 - u0) * TRIG_LUT_SCALE;
+        idx = (f0 < 0 ? (f0 | 0) - 1 : (f0 | 0)) & TRIG_LUT_MASK;
+        cp = lut[(idx + TRIG_LUT_QUARTER) & TRIG_LUT_MASK] * d1;
+        sp = lut[idx] * d1;
+        re = delayXfadeActive
+          ? L1Re[rOff1 + k] * delayXfadeNew + L1Re[prevROff1 + k] * delayXfadeOld
+          : L1Re[rOff1 + k];
+        im = delayXfadeActive
+          ? L1Im[rOff1 + k] * delayXfadeNew + L1Im[prevROff1 + k] * delayXfadeOld
+          : L1Im[rOff1 + k];
+        y1Re = re * cp - im * sp;
+        y1Im = re * sp + im * cp;
+
+        f0 = (basePhi * dL2 + disp * 3.0 + u0 * 0.7) * TRIG_LUT_SCALE;
+        idx = (f0 < 0 ? (f0 | 0) - 1 : (f0 | 0)) & TRIG_LUT_MASK;
+        cp = lut[(idx + TRIG_LUT_QUARTER) & TRIG_LUT_MASK] * d2;
+        sp = lut[idx] * d2;
+        re = delayXfadeActive
+          ? L2Re[rOff2 + k] * delayXfadeNew + L2Re[prevROff2 + k] * delayXfadeOld
+          : L2Re[rOff2 + k];
+        im = delayXfadeActive
+          ? L2Im[rOff2 + k] * delayXfadeNew + L2Im[prevROff2 + k] * delayXfadeOld
+          : L2Im[rOff2 + k];
+        y2Re = re * cp - im * sp;
+        y2Im = re * sp + im * cp;
+
+        f0 = (basePhi * dL3 + disp * 4.0 - u0 * 0.7) * TRIG_LUT_SCALE;
+        idx = (f0 < 0 ? (f0 | 0) - 1 : (f0 | 0)) & TRIG_LUT_MASK;
+        cp = lut[(idx + TRIG_LUT_QUARTER) & TRIG_LUT_MASK] * d3;
+        sp = lut[idx] * d3;
+        re = delayXfadeActive
+          ? L3Re[rOff3 + k] * delayXfadeNew + L3Re[prevROff3 + k] * delayXfadeOld
+          : L3Re[rOff3 + k];
+        im = delayXfadeActive
+          ? L3Im[rOff3 + k] * delayXfadeNew + L3Im[prevROff3 + k] * delayXfadeOld
+          : L3Im[rOff3 + k];
+        y3Re = re * cp - im * sp;
+        y3Im = re * sp + im * cp;
       }
 
       // Exact Unitary 4x4 Hadamard Mixing: h = H_4 * y
-      const h0Re = 0.5 * (yRe[0] + yRe[1] + yRe[2] + yRe[3]);
-      const h1Re = 0.5 * (yRe[0] - yRe[1] + yRe[2] - yRe[3]);
-      const h2Re = 0.5 * (yRe[0] + yRe[1] - yRe[2] - yRe[3]);
-      const h3Re = 0.5 * (yRe[0] - yRe[1] - yRe[2] + yRe[3]);
+      const s01Re = y0Re + y1Re;
+      const d01Re = y0Re - y1Re;
+      const s23Re = y2Re + y3Re;
+      const d23Re = y2Re - y3Re;
+      const h0Re = 0.5 * (s01Re + s23Re);
+      const h1Re = 0.5 * (d01Re + d23Re);
+      const h2Re = 0.5 * (s01Re - s23Re);
+      const h3Re = 0.5 * (d01Re - d23Re);
 
-      const h0Im = 0.5 * (yIm[0] + yIm[1] + yIm[2] + yIm[3]);
-      const h1Im = 0.5 * (yIm[0] - yIm[1] + yIm[2] - yIm[3]);
-      const h2Im = 0.5 * (yIm[0] + yIm[1] - yIm[2] - yIm[3]);
-      const h3Im = 0.5 * (yIm[0] - yIm[1] - yIm[2] + yIm[3]);
+      const s01Im = y0Im + y1Im;
+      const d01Im = y0Im - y1Im;
+      const s23Im = y2Im + y3Im;
+      const d23Im = y2Im - y3Im;
+      const h0Im = 0.5 * (s01Im + s23Im);
+      const h1Im = 0.5 * (d01Im + d23Im);
+      const h2Im = 0.5 * (s01Im - s23Im);
+      const h3Im = 0.5 * (d01Im - d23Im);
 
-      // U(theta) = cos(theta)*I + j*sin(theta)*H_4 (exact unitary ||U||_2 = 1 for complex bins).
-      // For purely real endpoints (DC & Nyquist), convex blend (1-d)*I + d*H_4 has eigenvalues {1, 1-2d} -> ||M||_2 = 1.
-      if (isRealBin) {
-        const oneMinusDen = 1.0 - density;
-        mRe[0] = oneMinusDen * yRe[0] + density * h0Re;
-        mRe[1] = oneMinusDen * yRe[1] + density * h1Re;
-        mRe[2] = oneMinusDen * yRe[2] + density * h2Re;
-        mRe[3] = oneMinusDen * yRe[3] + density * h3Re;
-        mIm[0] = mIm[1] = mIm[2] = mIm[3] = 0;
-      } else {
-        mRe[0] = cosMix * yRe[0] - sinMix * h0Im;
-        mIm[0] = cosMix * yIm[0] + sinMix * h0Re;
-        mRe[1] = cosMix * yRe[1] - sinMix * h1Im;
-        mIm[1] = cosMix * yIm[1] + sinMix * h1Re;
-        mRe[2] = cosMix * yRe[2] - sinMix * h2Im;
-        mIm[2] = cosMix * yIm[2] + sinMix * h2Re;
-        mRe[3] = cosMix * yRe[3] - sinMix * h3Im;
-        mIm[3] = cosMix * yIm[3] + sinMix * h3Re;
-      }
+      // U(theta) = cos(theta)*I + j*sin(theta)*H_4 (exact unitary ||U||_2 = 1)
+      const m0Re = cosMix * y0Re - sinMix * h0Im;
+      const m0Im = cosMix * y0Im + sinMix * h0Re;
+      const m1Re = cosMix * y1Re - sinMix * h1Im;
+      const m1Im = cosMix * y1Im + sinMix * h1Re;
+      const m2Re = cosMix * y2Re - sinMix * h2Im;
+      const m2Im = cosMix * y2Im + sinMix * h2Re;
+      const m3Re = cosMix * y3Re - sinMix * h3Im;
+      const m3Im = cosMix * y3Im + sinMix * h3Re;
 
       // Inject pre-delayed input into the 4 layers with alternating signs for balanced spatial excitation
-      const xRe = preRe[preROff + k] * injGain;
-      const xIm = isRealBin ? 0 : preIm[preROff + k] * injGain;
+      const xRe = (preXfadeActive
+        ? preRe[preROff + k] * preXfadeNew + preRe[preROffOld + k] * preXfadeOld
+        : preRe[preROff + k]) * injGain;
+      const xIm = (preXfadeActive
+        ? preIm[preROff + k] * preXfadeNew + preIm[preROffOld + k] * preXfadeOld
+        : preIm[preROff + k]) * injGain;
 
-      L0.ringRe[wOff + k] = mRe[0] + xRe;
-      L0.ringIm[wOff + k] = mIm[0] + xIm;
-      L1.ringRe[wOff + k] = mRe[1] - xRe;
-      L1.ringIm[wOff + k] = mIm[1] - xIm;
-      L2.ringRe[wOff + k] = mRe[2] + xRe;
-      L2.ringIm[wOff + k] = mIm[2] + xIm;
-      L3.ringRe[wOff + k] = mRe[3] - xRe;
-      L3.ringIm[wOff + k] = mIm[3] - xIm;
+      const wk = wOff + k;
+      L0Re[wk] = m0Re + xRe;
+      L0Im[wk] = m0Im + xIm;
+      L1Re[wk] = m1Re - xRe;
+      L1Im[wk] = m1Im - xIm;
+      L2Re[wk] = m2Re + xRe;
+      L2Im[wk] = m2Im + xIm;
+      L3Re[wk] = m3Re - xRe;
+      L3Im[wk] = m3Im - xIm;
 
       // Tap wet output from the unitary mixed state (0.5 normalization preserves unity RMS energy)
-      const tapRe = 0.5 * (mRe[0] + mRe[1] + mRe[2] + mRe[3]);
-      const tapIm = 0.5 * (mIm[0] + mIm[1] + mIm[2] + mIm[3]);
+      const tapRe = 0.5 * (m0Re + m1Re + m2Re + m3Re);
+      const tapIm = 0.5 * (m0Im + m1Im + m2Im + m3Im);
 
       // Attack smoothing softens initial onset into an atmospheric bloom when attack > 0
       if (attackAlpha > 0) {
-        c.tailEnvRe[k] = c.tailEnvRe[k] * attackAlpha + tapRe * oneMinusAtk;
-        c.tailEnvIm[k] = c.tailEnvIm[k] * attackAlpha + tapIm * oneMinusAtk;
-        wetRe[k] = c.tailEnvRe[k];
-        wetIm[k] = c.tailEnvIm[k];
+        const tRe = tailRe[k] * attackAlpha + tapRe * oneMinusAtk;
+        const tIm = tailIm[k] * attackAlpha + tapIm * oneMinusAtk;
+        tailRe[k] = tRe;
+        tailIm[k] = tIm;
+        wetRe[k] = tRe;
+        wetIm[k] = tIm;
       } else {
         wetRe[k] = tapRe;
         wetIm[k] = tapIm;
@@ -710,22 +995,25 @@ export function processDiffusionReverb(frame, state, parameters, context) {
 
   state.persistent.rngState = rng;
   state.persistent.ringWritePos = (wPos + 1) & REVERB_RING_MASK;
-  state.persistent.preDelayWritePos = (preWPos + 1) & REVERB_PREDELAY_MASK;
+  state.persistent.preDelayWritePos = (preWPos + 1) & preDelayMask;
 
-  // 4. Orthogonal stereo width blending (energy-preserving: cos^2 + sin^2 = 1)
-  //    width = 1.0 -> full independent L/R FDN tails; width = 0 -> centered mono sum (L === R)
-  if (width < 0.999) {
-    const midGain = Math.cos((1.0 - width) * QUARTER_PI_SAFE);
-    const crossGain = Math.sin((1.0 - width) * QUARTER_PI_SAFE);
+  // 4. Coherent Mid/Side stereo width blending (M6.0 Sec 5):
+  //    M = (L + R) / sqrt(2), S = (L - R) / sqrt(2), Sout = width * S
+  //    Lout = (M + Sout) / sqrt(2) = 0.5 * ((1 + width) * L + (1 - width) * R)
+  //    Rout = (M - Sout) / sqrt(2) = 0.5 * ((1 - width) * L + (1 + width) * R)
+  //    Exact unity gain on identical mono signals (0 dB boost), strictly non-expansive for width in [0, 1].
+  if (width < 0.9999) {
+    const keepGain = 0.5 * (1.0 + width);
+    const crossGain = 0.5 * (1.0 - width);
     for (let k = 0; k < numBins; k++) {
       const rL = wetReL[k];
       const iL = wetImL[k];
       const rR = wetReR[k];
       const iR = wetImR[k];
-      wetReL[k] = midGain * rL + crossGain * rR;
-      wetImL[k] = midGain * iL + crossGain * iR;
-      wetReR[k] = midGain * rR + crossGain * rL;
-      wetImR[k] = midGain * iR + crossGain * iL;
+      wetReL[k] = keepGain * rL + crossGain * rR;
+      wetImL[k] = keepGain * iL + crossGain * iR;
+      wetReR[k] = keepGain * rR + crossGain * rL;
+      wetImR[k] = keepGain * iR + crossGain * iL;
     }
   }
 
@@ -752,7 +1040,7 @@ export function processDiffusionReverb(frame, state, parameters, context) {
     return;
   }
 
-  // 6. Complex dry/wet blend back to polar frame
+  // 6. Complex dry/wet blend back to polar frame (using Math.sqrt for fast bounded norm)
   const dry = 1.0 - mix;
   const magKnee = fftSize * 1.1;
   const magCeiling = fftSize * 1.6;
@@ -770,19 +1058,17 @@ export function processDiffusionReverb(frame, state, parameters, context) {
 
     const rL = dry * inReL[k] + mix * wetReL[k];
     const iL = dry * inImL[k] + mix * wetImL[k];
-    const mL = Math.hypot(rL, iL);
+    const mL = Math.sqrt(rL * rL + iL * iL);
     magL[k] = clampSafeMagnitude(mL, magKnee, magCeiling, diagnostics);
-    phaseL[k] = mL > 1e-12 && Number.isFinite(rL) && Number.isFinite(iL) ? Math.atan2(iL, rL) : phaseL[k];
+    phaseL[k] = mL > 1e-12 && Number.isFinite(mL) ? Math.atan2(iL, rL) : phaseL[k];
 
     const rR = dry * inReR[k] + mix * wetReR[k];
     const iR = dry * inImR[k] + mix * wetImR[k];
-    const mR = Math.hypot(rR, iR);
+    const mR = Math.sqrt(rR * rR + iR * iR);
     magR[k] = clampSafeMagnitude(mR, magKnee, magCeiling, diagnostics);
-    phaseR[k] = mR > 1e-12 && Number.isFinite(rR) && Number.isFinite(iR) ? Math.atan2(iR, rR) : phaseR[k];
+    phaseR[k] = mR > 1e-12 && Number.isFinite(mR) ? Math.atan2(iR, rR) : phaseR[k];
   }
 }
-
-const QUARTER_PI_SAFE = Math.PI * 0.25;
 
 export function processDiffusionReverbBypass(_frame, _state) {
   // No-op in bypass; state lifecycle policy handles reset/preserve cleanly
@@ -790,20 +1076,24 @@ export function processDiffusionReverbBypass(_frame, _state) {
 
 export function estimateDiffusionReverbResources(config, params = null) {
   const numBins = (config.fftSize >> 1) + 1;
+  const hopSize = config.fftSize / config.overlap;
   const f32Buf = numBins * F32;
   const arch = params && params.architecture ? params.architecture : 'multiLayer';
+  const preDelayRingFrames = computePreDelayRingFrames(config.sampleRate, config.fftSize, config.overlap);
+  const maxPreDelayFrames = preDelayRingFrames - 1;
+  const maxPreDelayMs = ((maxPreDelayFrames * hopSize) / config.sampleRate) * 1000;
 
-  // Persistent: 2ch * (4 layers * 8 frames * 2 F32 + 16 preDelay frames * 2 F32 + 2 tailEnv)
+  // Persistent: 2ch * (4 layers * 8 frames * 2 F32 + preDelayRingFrames * 2 F32 + 2 tailEnv) + prevLayerDelays(4 I32)
   const fdnRingsBytes = 2 * REVERB_NUM_LAYERS * REVERB_RING_FRAMES * 2 * f32Buf;
-  const preDelayBytes = 2 * REVERB_PREDELAY_RING_FRAMES * 2 * f32Buf;
+  const preDelayBytes = 2 * preDelayRingFrames * 2 * f32Buf;
   const tailEnvBytes = 2 * 2 * f32Buf;
-  const persistentBytes = fdnRingsBytes + preDelayBytes + tailEnvBytes;
+  const persistentBytes = fdnRingsBytes + preDelayBytes + tailEnvBytes + REVERB_NUM_LAYERS * Int32Array.BYTES_PER_ELEMENT;
 
   // Compact specialized estimate: 4 layers * 1 frame * 2ch * 2 F32 = 16 * numBins * F32
   const compactSpecializedStateBytes = 2 * REVERB_NUM_LAYERS * 2 * f32Buf;
 
-  // Scratch: 10 * numBins F32 + 4 * 4 F32
-  const scratchBytes = 10 * f32Buf + 16 * F32;
+  // Scratch: 10 * numBins F32
+  const scratchBytes = 10 * f32Buf;
 
   // Coefficients: (1 + 4) * numBins F32 + 4 I32
   const coefficientBytes = (1 + REVERB_NUM_LAYERS) * f32Buf + REVERB_NUM_LAYERS * Int32Array.BYTES_PER_ELEMENT;
@@ -816,9 +1106,9 @@ export function estimateDiffusionReverbResources(config, params = null) {
     totalBytes: persistentBytes + scratchBytes + coefficientBytes,
     buffers: [
       { name: 'channels[2].layers[4].ringRe/Im (8f)', classification: 'persistent', dtype: 'Float32Array', length: 2 * REVERB_NUM_LAYERS * REVERB_RING_FRAMES * 2 * numBins, bytes: fdnRingsBytes },
-      { name: 'channels[2].preRe/Im (16f)', classification: 'persistent', dtype: 'Float32Array', length: 2 * REVERB_PREDELAY_RING_FRAMES * 2 * numBins, bytes: preDelayBytes },
+      { name: `channels[2].preRe/Im (${preDelayRingFrames}f)`, classification: 'persistent', dtype: 'Float32Array', length: 2 * preDelayRingFrames * 2 * numBins, bytes: preDelayBytes },
       { name: 'channels[2].tailEnvRe/Im', classification: 'persistent', dtype: 'Float32Array', length: 4 * numBins, bytes: tailEnvBytes },
-      { name: 'in/wet/diffScratch L/R', classification: 'scratch', dtype: 'Float32Array', length: 10 * numBins + 16, bytes: scratchBytes },
+      { name: 'in/wet/diffScratch L/R', classification: 'scratch', dtype: 'Float32Array', length: 10 * numBins, bytes: scratchBytes },
       { name: 'binHopDecay + layerBinDecay[4] + layerDelays', classification: 'coefficients', dtype: 'Mixed', length: 5 * numBins + 4, bytes: coefficientBytes },
     ],
     complexityClass: 'O(K * L)',
@@ -827,7 +1117,9 @@ export function estimateDiffusionReverbResources(config, params = null) {
       architecture: arch,
       numLayers: REVERB_NUM_LAYERS,
       maxDelayFrames: REVERB_RING_FRAMES - 1,
-      maxPreDelayFrames: REVERB_PREDELAY_RING_FRAMES - 1,
+      preDelayRingFrames,
+      maxPreDelayFrames,
+      maxPreDelayMs,
       compactSpecializedStateBytes,
       usesSidechain: false,
       dependsOnMagnitude: true,

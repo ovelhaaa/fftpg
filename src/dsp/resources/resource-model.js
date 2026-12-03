@@ -26,6 +26,9 @@ import {
   validateStftConfig,
 } from '../registry/parameter-schema.js';
 import { MODULE_REGISTRY } from '../registry/module-registry.js';
+import { SpectralModulationSources } from '../modulation/spectral-sources.js';
+import { SpectralMemorySequencer } from '../modulation/memory-sequencer.js';
+import { ModulationMatrix } from '../modulation/modulation-matrix.js';
 
 const F32 = Float32Array.BYTES_PER_ELEMENT; // 4
 const I32 = Int32Array.BYTES_PER_ELEMENT; // 4
@@ -92,8 +95,21 @@ export function analyzeStftResources(config) {
   const frameContextBytes = mainFrameBytes + scFrameBytes;
   const sharedTablesBytes = omegaTableBytes + bandMapBytes;
 
+  // M6 Modulation runtime buffers (spectralSources prevMag + bandBounds, memSeq crossfade scratch, matrix source table + midiCC)
+  const specSrcRes = SpectralModulationSources.estimateResources({ fftSize });
+  const memSeqRes = SpectralMemorySequencer.estimateResources({ fftSize });
+  const matrixRes = ModulationMatrix.estimateResources();
+  const midiCCBytes = 4 * F32;
+  const modulationRuntimeBytes =
+    specSrcRes.totalBytes + memSeqRes.totalBytes + matrixRes.sourceValuesBytes + midiCCBytes;
+
   const totalSharedRuntimeBytes =
-    stftCoreBytes + frameContextBytes + sharedTablesBytes + visBytes + memBankTotalBytes;
+    stftCoreBytes +
+    frameContextBytes +
+    sharedTablesBytes +
+    visBytes +
+    memBankTotalBytes +
+    modulationRuntimeBytes;
 
   const sharedBuffers = [
     { name: 'stft.stereoRings (in/out/dry L+R)', category: 'persistent', scope: 'main', bytes: stereoRingsBytes },
@@ -139,6 +155,10 @@ export function analyzeStftResources(config) {
       memBankCaptureScratchBytes,
       memBankEnvTableBytes,
       memBankTotalBytes,
+      modulationSpectralSourcesBytes: specSrcRes.totalBytes,
+      modulationMemSeqScratchBytes: memSeqRes.totalBytes,
+      modulationMatrixBytes: matrixRes.sourceValuesBytes + midiCCBytes,
+      modulationRuntimeBytes,
       totalSharedRuntimeBytes,
     },
     sharedBuffers,
@@ -204,7 +224,7 @@ function extractNormalizedChainInput(configArg, stateOrIR) {
  * Analyzes full-chain analytical resources with explicit shared-buffer deduplication
  * and separation of runtime vs active vs hypothetical specialized footprints.
  */
-export function analyzeChainResources(configOrSampleRate, stateOrIR) {
+export function analyzeChainResources(configOrSampleRate, stateOrIR, options = {}) {
   const { config, chainOrder, modulesParams } = extractNormalizedChainInput(
     configOrSampleRate,
     stateOrIR
@@ -212,6 +232,14 @@ export function analyzeChainResources(configOrSampleRate, stateOrIR) {
 
   const stft = analyzeStftResources(config);
   const deps = MODULE_REGISTRY.inspectChainDependencies(chainOrder, modulesParams);
+  const liveMemoryBank =
+    (options && options.memoryBank) ||
+    (configOrSampleRate && typeof configOrSampleRate === 'object' && configOrSampleRate.memoryBank) ||
+    null;
+  const liveBankUsage =
+    liveMemoryBank && typeof liveMemoryBank.estimateMemoryUsage === 'function'
+      ? liveMemoryBank.estimateMemoryUsage()
+      : null;
 
   /** @type {Record<string, any>} */
   const perModule = {};
@@ -283,9 +311,13 @@ export function analyzeChainResources(configOrSampleRate, stateOrIR) {
   const activeModulesTotalBytes =
     activeModulesPersistentBytes + activeModulesScratchBytes + activeModulesCoeffBytes;
 
-  // 1. Full JS playground runtime allocation (all 11 modules + STFT + sidechain + vis + param curves)
+  // 1. Full JS playground runtime allocation (all 19 modules + STFT + sidechain + vis + param curves + live origin assets)
+  const originAssetsBytes = liveBankUsage ? liveBankUsage.originAssetsBytes : 0;
   const runtimeAllocatedBytes =
-    stft.breakdown.totalSharedRuntimeBytes + allModulesTotalBytes + paramCurvesRuntimeBytes;
+    stft.breakdown.totalSharedRuntimeBytes +
+    originAssetsBytes +
+    allModulesTotalBytes +
+    paramCurvesRuntimeBytes;
 
   // 2. Active algorithm footprint (shared STFT/frame/tables + sidechain only if used + used memory slots + active modules)
   const usedSlotCount = deps.memorySlotsUsed ? deps.memorySlotsUsed.length : 0;
@@ -305,7 +337,7 @@ export function analyzeChainResources(configOrSampleRate, stateOrIR) {
 
   // 3. Hypothetical specialized serial chain:
   //    Omits inactive modules, visualization buffers, unused sidechain buffers,
-  //    unused memory slots, live capture scratch, and reuses a single scratch pool.
+  //    unused memory slots, live capture scratch, origin remap snapshots, and reuses a single scratch pool.
   const specializedSharedBytes =
     stft.breakdown.stftMainBytes +
     stft.breakdown.mainFrameBytes +
@@ -327,17 +359,51 @@ export function analyzeChainResources(configOrSampleRate, stateOrIR) {
       runtimeAllocatedBytes,
       activeAlgorithmBytes,
       estimatedSpecializedBytes,
-      sharedRuntimeBytes: stft.breakdown.totalSharedRuntimeBytes,
+      sharedRuntimeBytes: stft.breakdown.totalSharedRuntimeBytes + originAssetsBytes,
       sharedActiveBytes,
       paramCurvesRuntimeBytes,
       memoryBank: {
-        slotCount: DEFAULT_MEMORY_SLOT_COUNT,
+        slotCount: liveBankUsage ? liveBankUsage.slotCount : DEFAULT_MEMORY_SLOT_COUNT,
         usedSlotCount,
-        allocatedBytes: stft.breakdown.memBankTotalBytes,
+        occupiedSlotCount: liveBankUsage ? liveBankUsage.occupiedSlots : 0,
+        originSlotCount: liveBankUsage ? liveBankUsage.originSlotCount : 0,
+        allocatedBytes: stft.breakdown.memBankTotalBytes + originAssetsBytes,
+        adaptedSlotsAllocatedBytes: stft.breakdown.memBankSlotsBytes,
+        originAssetsBytes,
+        occupiedDataBytes: liveBankUsage ? liveBankUsage.occupiedDataBytes : 0,
         perSlotAllocatedBytes: stft.breakdown.memBankPerSlotBytes,
         activeAllocatedBytes: activeMemoryBankBytes,
         specializedMagnitudeBytes: specializedMemoryBankBytes,
+        specializedEstimateBytes: liveBankUsage
+          ? liveBankUsage.specializedEstimateBytes
+          : specializedMemoryBankBytes,
         captureScratchBytes: stft.breakdown.memBankCaptureScratchBytes,
+      },
+      modulation: {
+        allocatedBytes: stft.breakdown.modulationRuntimeBytes,
+        spectralSourcesBytes: stft.breakdown.modulationSpectralSourcesBytes,
+        memorySequencerScratchBytes: stft.breakdown.modulationMemSeqScratchBytes,
+        matrixBytes: stft.breakdown.modulationMatrixBytes,
+        activeRoutesCount:
+          stateOrIR && stateOrIR.modulation && Array.isArray(stateOrIR.modulation.routes)
+            ? stateOrIR.modulation.routes.filter((r) => r && r.enabled !== false).length
+            : 0,
+        activeTriggersCount:
+          stateOrIR && stateOrIR.modulation && Array.isArray(stateOrIR.modulation.triggers)
+            ? stateOrIR.modulation.triggers.filter((t) => t && t.enabled !== false).length
+            : 0,
+        memorySequencerActive: Boolean(
+          stateOrIR &&
+            stateOrIR.modulation &&
+            stateOrIR.modulation.memorySequencer &&
+            stateOrIR.modulation.memorySequencer.enabled
+        ),
+        spectralSourceInput:
+          (stateOrIR &&
+            stateOrIR.modulation &&
+            stateOrIR.modulation.spectralSources &&
+            stateOrIR.modulation.spectralSources.source) ||
+          'inputA',
       },
       allModules: {
         persistentBytes: allModulesPersistentBytes,

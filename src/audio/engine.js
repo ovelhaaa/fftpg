@@ -16,6 +16,7 @@
 
 import { getWorkletModuleUrl } from '../dsp/worklet-loader.js';
 import { cloneState, createDefaultState } from '../dsp/presets.js';
+import { normalizeRawMidiBytes } from '../dsp/modulation/midi-learn.js';
 import {
   GLOBAL_PARAM_SPECS,
   validateStftConfig,
@@ -2528,6 +2529,15 @@ export class SpectralAudioEngine {
     const data1 = data[1];
     const data2 = data.length > 2 ? data[2] : 0;
 
+    // M6 Part L: forward platform-independent Normalized Control Event to DSP worklet
+    const normEvent = normalizeRawMidiBytes(
+      data,
+      event && typeof event.timeStamp === 'number' ? event.timeStamp : Date.now()
+    );
+    if (normEvent && this.workletNode) {
+      this.workletNode.port.postMessage({ type: 'midiControlEvent', event: normEvent });
+    }
+
     if (cmd === 0x90 && data2 > 0) {
       // Note On
       if (this.isRunning && this.sidechainSourceType === 'synth') {
@@ -2629,6 +2639,50 @@ export class SpectralAudioEngine {
   clearFeedbackMatrixMemory() {
     if (!this.workletNode) return false;
     this.workletNode.port.postMessage({ type: 'feedbackMatrixClear' });
+    return true;
+  }
+
+  // --- M6 Global Transport, Modulation, Macros, Triggers & MIDI Learn ---
+
+  setTransport(payload = {}) {
+    if (!this.workletNode) return false;
+    this.workletNode.port.postMessage({ type: 'transportControl', ...payload });
+    return true;
+  }
+
+  tapTempo(timestampMs = Date.now(), options = {}) {
+    if (!this.workletNode) return false;
+    this.workletNode.port.postMessage({ type: 'tapTempo', timestampMs, options });
+    return true;
+  }
+
+  setModulationState(modulation, options = {}) {
+    if (!this.workletNode) return false;
+    this.workletNode.port.postMessage({ type: 'setModulationState', modulation, options });
+    return true;
+  }
+
+  setMacroValue(macroId, value, snap = false) {
+    if (!this.workletNode) return false;
+    this.workletNode.port.postMessage({ type: 'setMacroValue', macroId, value, snap });
+    return true;
+  }
+
+  triggerManual(routeId = null) {
+    if (!this.workletNode) return false;
+    this.workletNode.port.postMessage({ type: 'triggerManual', routeId });
+    return true;
+  }
+
+  armMidiLearn(destination, options = {}) {
+    if (!this.workletNode) return false;
+    this.workletNode.port.postMessage({ type: 'midiLearnArm', destination, options });
+    return true;
+  }
+
+  cancelMidiLearn() {
+    if (!this.workletNode) return false;
+    this.workletNode.port.postMessage({ type: 'midiLearnCancel' });
     return true;
   }
 }

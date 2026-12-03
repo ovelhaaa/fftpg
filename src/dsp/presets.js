@@ -317,6 +317,9 @@ function buildPresetState(presetNameOrObj, overridesArg) {
       }
     }
   }
+  if (overrides.modulation && typeof overrides.modulation === 'object') {
+    base.modulation = JSON.parse(JSON.stringify(overrides.modulation));
+  }
   return base;
 }
 
@@ -2733,6 +2736,414 @@ export const FACTORY_PRESETS = [
       },
     }),
   },
+
+  // =========================================================================
+  // M6 — Modulation, Transport & Spectral Sequencing (8 Dynamic Presets)
+  // =========================================================================
+
+  {
+    id: 'm6-spectral-arpeggiator',
+    milestone: 'm6',
+    name: 'M6: Spectral Arpeggiator',
+    description: 'Memory Sequencer (M1→M2→M3→M4) em 1/8 direcionado ao Spectral Math + Delay sincronizado em 1/8d.',
+    factoryMemorySlots: {
+      M1: 'organEnvelope',
+      M2: 'minor9Chord',
+      M3: 'vocalFormants',
+      M4: 'crystallineBell',
+    },
+    state: buildPresetState({
+      presetName: 'M6: Spectral Arpeggiator',
+      global: { fftSize: 2048, overlap: 4, windowType: 'hann', dryWet: 1.0 },
+      modules: {
+        filter: { bypass: true },
+        math: {
+          bypass: false,
+          source: 'memSeq',
+          operation: 'multiply',
+          amount: 0.85,
+          bGain: 1.2,
+          normalization: 'mask01',
+          outputComp: true,
+        },
+        delay: {
+          bypass: false,
+          syncMode: 'sync',
+          syncDivision: '1/8d',
+          feedback: 0.48,
+          spread: 0.2,
+          mix: 0.42,
+        },
+      },
+      modulation: {
+        transport: { bpm: 120, playing: true, timeSignatureNumerator: 4, timeSignatureDenominator: 4 },
+        memorySequencer: {
+          enabled: true,
+          division: '1/8',
+          length: 4,
+          direction: 'forward',
+          transitionMode: 'crossfade',
+          crossfadeMs: 25,
+          emptySlotPolicy: 'hold',
+          steps: [
+            { slotId: 'M1', enabled: true, probability: 1.0 },
+            { slotId: 'M2', enabled: true, probability: 1.0 },
+            { slotId: 'M3', enabled: true, probability: 1.0 },
+            { slotId: 'M4', enabled: true, probability: 1.0 },
+          ],
+        },
+      },
+    }),
+  },
+  {
+    id: 'm6-timbre-sequencer',
+    milestone: 'm6',
+    name: 'M6: Timbre Sequencer',
+    description: 'Memory Sequencer alternando envelopes instrumentais (M1↔M3↔M4) no Envelope Morph com Pan sincronizado.',
+    factoryMemorySlots: {
+      M1: 'organEnvelope',
+      M3: 'vocalFormants',
+      M4: 'crystallineBell',
+    },
+    state: buildPresetState({
+      presetName: 'M6: Timbre Sequencer',
+      global: { fftSize: 2048, overlap: 4, windowType: 'hann', dryWet: 1.0 },
+      modules: {
+        filter: { bypass: true },
+        morph: {
+          bypass: false,
+          source: 'memSeq',
+          mode: 'envelope',
+          morph: 0.72,
+          outputComp: true,
+        },
+        pan: {
+          bypass: false,
+          mode: 'drift',
+          syncMode: 'sync',
+          syncDivision: '1/2',
+          width: 0.8,
+        },
+      },
+      modulation: {
+        transport: { bpm: 112, playing: true, timeSignatureNumerator: 4, timeSignatureDenominator: 4 },
+        memorySequencer: {
+          enabled: true,
+          division: '1/4',
+          length: 3,
+          direction: 'pingPong',
+          transitionMode: 'envelopeMorph',
+          crossfadeMs: 60,
+          emptySlotPolicy: 'hold',
+          steps: [
+            { slotId: 'M1', enabled: true, probability: 1.0 },
+            { slotId: 'M3', enabled: true, probability: 1.0 },
+            { slotId: 'M4', enabled: true, probability: 1.0 },
+          ],
+        },
+      },
+    }),
+  },
+  {
+    id: 'm6-resonant-progression',
+    milestone: 'm6',
+    name: 'M6: Resonant Progression',
+    description: 'Memory Sequencer alimentando Memory Resonator + Macro Atmosphere controlando Reverb, Bloom e Contrast.',
+    factoryMemorySlots: {
+      M2: 'minor9Chord',
+      M4: 'crystallineBell',
+    },
+    state: buildPresetState({
+      presetName: 'M6: Resonant Progression',
+      global: { fftSize: 2048, overlap: 4, windowType: 'hann', dryWet: 1.0 },
+      modules: {
+        filter: { bypass: true },
+        resonator: {
+          bypass: false,
+          mode: 'memory',
+          memorySlot: 'memSeq',
+          resonance: 0.82,
+          decay: 3.4,
+          excitation: 'direct',
+          exciteGain: 1.2,
+          partials: 16,
+          damping: 0.35,
+          mix: 0.65,
+        },
+        diffusionReverb: {
+          bypass: false,
+          mode: 'cloud',
+          architecture: 'multiLayer',
+          mix: 0.45,
+          decay: 6.5,
+          size: 0.8,
+          density: 0.75,
+          width: 0.8,
+        },
+      },
+      modulation: {
+        transport: { bpm: 96, playing: true, timeSignatureNumerator: 4, timeSignatureDenominator: 4 },
+        macros: [
+          {
+            id: 'macro1',
+            name: 'Atmosphere',
+            value: 0.5,
+            defaultValue: 0.5,
+            smoothingMs: 20,
+            assignments: [
+              { destinationId: 'diffusionReverb.mix', min: 0.2, max: 0.85, invert: false, curve: 'linear' },
+              { destinationId: 'diffusionReverb.diffusion', min: 0.25, max: 0.85, invert: false, curve: 'linear' },
+              { destinationId: 'resonator.damping', min: 0.15, max: 0.7, invert: true, curve: 'linear' },
+            ],
+          },
+        ],
+        memorySequencer: {
+          enabled: true,
+          division: '1bar',
+          length: 2,
+          direction: 'forward',
+          transitionMode: 'step',
+          emptySlotPolicy: 'hold',
+          steps: [
+            { slotId: 'M2', enabled: true, probability: 1.0 },
+            { slotId: 'M4', enabled: true, probability: 1.0 },
+          ],
+        },
+      },
+    }),
+  },
+  {
+    id: 'm6-breathing-contrast',
+    milestone: 'm6',
+    name: 'M6: Breathing Contrast',
+    description: 'ENV 1 (Input A) modulando Spectral Contrast, Resonator Excitation e Reverb Mix em resposta à dinâmica.',
+    state: buildPresetState({
+      presetName: 'M6: Breathing Contrast',
+      global: { fftSize: 2048, overlap: 4, windowType: 'hann', dryWet: 1.0 },
+      modules: {
+        filter: { bypass: true },
+        contrast: {
+          bypass: false,
+          mode: 'enhancePeaks',
+          amount: 0.25,
+          contrast: 2.0,
+          outputComp: true,
+        },
+        resonator: {
+          bypass: false,
+          mode: 'chord',
+          root: 9,
+          octave: 2,
+          chord: 'minor9',
+          exciteGain: 0.6,
+          decay: 3.2,
+          mix: 0.5,
+        },
+        diffusionReverb: {
+          bypass: false,
+          mode: 'glass',
+          architecture: 'compact',
+          mix: 0.25,
+          decay: 5.0,
+          width: 0.75,
+        },
+      },
+      modulation: {
+        transport: { bpm: 120, playing: true, timeSignatureNumerator: 4, timeSignatureDenominator: 4 },
+        envelopes: [
+          {
+            id: 'env1',
+            enabled: true,
+            source: 'inputA',
+            detector: 'rms',
+            stereoMode: 'linkedRms',
+            attackMs: 10,
+            releaseMs: 180,
+            sensitivity: 2.2,
+            threshold: 0.01,
+            hysteresis: 0.004,
+            curve: 'logarithmic',
+          },
+        ],
+        routes: [
+          { id: 'r_env_con', enabled: true, sourceId: 'env1', destinationId: 'contrast.amount', depth: 0.65, curve: 'linear', polarity: 'unipolar', combineMode: 'additive' },
+          { id: 'r_env_res', enabled: true, sourceId: 'env1', destinationId: 'resonator.exciteGain', depth: 0.55, curve: 'linear', polarity: 'unipolar', combineMode: 'additive' },
+          { id: 'r_env_rev', enabled: true, sourceId: 'env1', destinationId: 'diffusionReverb.mix', depth: 0.45, curve: 'smoothstep', polarity: 'unipolar', combineMode: 'additive' },
+        ],
+      },
+    }),
+  },
+  {
+    id: 'm6-flux-driven-bloom',
+    milestone: 'm6',
+    name: 'M6: Flux-Driven Bloom',
+    description: 'Spectral Flux modulando Feedback Matrix Transfer e disparando capturas automáticas no Selective Freeze.',
+    state: buildPresetState({
+      presetName: 'M6: Flux-Driven Bloom',
+      global: { fftSize: 2048, overlap: 4, windowType: 'hann', dryWet: 1.0 },
+      modules: {
+        filter: { bypass: true },
+        selectiveFreeze: {
+          bypass: false,
+          hold: true,
+          amount: 0.5,
+          selectMode: 'peak',
+          phaseMode: 'coherent',
+        },
+        feedbackMatrix: {
+          bypass: false,
+          mode: 'octaveCascade',
+          timeMode: 'timeNormalized',
+          feedback: 0.8,
+          transfer: 0.35,
+          mix: 0.55,
+        },
+      },
+      modulation: {
+        transport: { bpm: 120, playing: true, timeSignatureNumerator: 4, timeSignatureDenominator: 4 },
+        spectralSources: { source: 'inputA', fluxSensitivity: 3.0, smoothingMs: 12 },
+        routes: [
+          { id: 'r_flux_fb', enabled: true, sourceId: 'spectralFlux', destinationId: 'feedbackMatrix.transfer', depth: 0.55, curve: 'linear', polarity: 'unipolar', combineMode: 'additive' },
+        ],
+        triggers: [
+          { id: 't_flux_frz', enabled: true, source: 'spectralFluxThreshold', destination: 'selectiveFreezeCapture', threshold: 0.35, hysteresis: 0.1, minRetriggerMs: 180, quantize: 'immediate' },
+        ],
+      },
+    }),
+  },
+  {
+    id: 'm6-rhythmic-warp-steps',
+    milestone: 'm6',
+    name: 'M6: Rhythmic Warp Steps',
+    description: 'SEQ 1 (1/16 com swing) modulando Spectral Warp e SEQ 2 modulando Feedback Transfer em sincronia.',
+    state: buildPresetState({
+      presetName: 'M6: Rhythmic Warp Steps',
+      global: { fftSize: 2048, overlap: 4, windowType: 'hann', dryWet: 1.0 },
+      modules: {
+        filter: { bypass: true },
+        warp: {
+          bypass: false,
+          mode: 'wave',
+          amount: 0.0,
+          pivotHz: 500,
+          mix: 0.85,
+          phaseMode: 'vocoder',
+        },
+        feedbackMatrix: {
+          bypass: false,
+          mode: 'cyclic',
+          timeMode: 'timeNormalized',
+          feedback: 0.78,
+          transfer: 0.25,
+          mix: 0.5,
+        },
+      },
+      modulation: {
+        transport: { bpm: 128, playing: true, timeSignatureNumerator: 4, timeSignatureDenominator: 4 },
+        stepSequencers: [
+          {
+            id: 'seq1',
+            enabled: true,
+            division: '1/16',
+            length: 8,
+            direction: 'forward',
+            swing: 0.2,
+            globalGlide: 0.15,
+            steps: [
+              { value: 0.1, enabled: true, probability: 1.0, glide: 0 },
+              { value: 0.8, enabled: true, probability: 1.0, glide: 0 },
+              { value: 0.35, enabled: true, probability: 0.9, glide: 0 },
+              { value: 0.95, enabled: true, probability: 1.0, glide: 0.2 },
+              { value: 0.2, enabled: true, probability: 1.0, glide: 0 },
+              { value: 0.7, enabled: true, probability: 0.85, glide: 0 },
+              { value: 0.5, enabled: true, probability: 1.0, glide: 0 },
+              { value: 0.9, enabled: true, probability: 1.0, glide: 0.3 },
+            ],
+          },
+          {
+            id: 'seq2',
+            enabled: true,
+            division: '1/8',
+            length: 4,
+            direction: 'pingPong',
+            swing: 0,
+            globalGlide: 0.1,
+            steps: [
+              { value: 0.2, enabled: true, probability: 1.0, glide: 0 },
+              { value: 0.75, enabled: true, probability: 1.0, glide: 0 },
+              { value: 0.45, enabled: true, probability: 1.0, glide: 0 },
+              { value: 0.9, enabled: true, probability: 1.0, glide: 0 },
+            ],
+          },
+        ],
+        routes: [
+          { id: 'r_seq1_warp', enabled: true, sourceId: 'seq1', destinationId: 'warp.amount', depth: 0.7, curve: 'linear', polarity: 'unipolar', combineMode: 'absolute', min: 0.25, max: 0.85 },
+          { id: 'r_seq2_fb', enabled: true, sourceId: 'seq2', destinationId: 'feedbackMatrix.transfer', depth: 0.8, curve: 'linear', polarity: 'unipolar', combineMode: 'absolute', min: 0.15, max: 0.9 },
+        ],
+      },
+    }),
+  },
+  {
+    id: 'm6-quadrature-pan-morph',
+    milestone: 'm6',
+    name: 'M6: Quadrature Pan & Morph',
+    description: 'LFO 1 (0°) em Spectral Pan Width e LFO 2 (90°) em Morph, criando movimento espectral em quadratura.',
+    factoryMemorySlots: { M3: 'vocalFormants' },
+    state: buildPresetState({
+      presetName: 'M6: Quadrature Pan & Morph',
+      global: { fftSize: 2048, overlap: 4, windowType: 'hann', dryWet: 1.0 },
+      modules: {
+        filter: { bypass: true },
+        morph: { bypass: false, source: 'M3', mode: 'envelope', morph: 0.5, outputComp: true },
+        pan: { bypass: false, mode: 'alternate', width: 0.5 },
+        delay: { bypass: false, syncMode: 'sync', syncDivision: '1/8t', feedback: 0.42, mix: 0.35 },
+      },
+      modulation: {
+        transport: { bpm: 118, playing: true, timeSignatureNumerator: 4, timeSignatureDenominator: 4 },
+        lfos: [
+          { id: 'lfo1', enabled: true, waveform: 'sine', rateMode: 'sync', division: '1bar', phaseOffsetDeg: 0, depth: 1.0, polarity: 'bipolar' },
+          { id: 'lfo2', enabled: true, waveform: 'sine', rateMode: 'sync', division: '1bar', phaseOffsetDeg: 90, depth: 1.0, polarity: 'bipolar' },
+        ],
+        routes: [
+          { id: 'r_lfo1_pan', enabled: true, sourceId: 'lfo1', destinationId: 'pan.width', depth: 0.45, curve: 'linear', polarity: 'bipolar', combineMode: 'additive' },
+          { id: 'r_lfo2_morph', enabled: true, sourceId: 'lfo2', destinationId: 'morph.morph', depth: 0.4, curve: 'linear', polarity: 'bipolar', combineMode: 'additive' },
+        ],
+      },
+    }),
+  },
+  {
+    id: 'm6-centroid-glass-cathedral',
+    milestone: 'm6',
+    name: 'M6: Centroid Glass Cathedral',
+    description: 'Spectral Centroid e Band High modulam difusão e brilho do Diffusion Reverb em tempo real.',
+    state: buildPresetState({
+      presetName: 'M6: Centroid Glass Cathedral',
+      global: { fftSize: 2048, overlap: 4, windowType: 'hann', dryWet: 1.0 },
+      modules: {
+        filter: { bypass: true },
+        diffusionReverb: {
+          bypass: false,
+          mode: 'glass',
+          architecture: 'multiLayer',
+          mix: 0.52,
+          decay: 8.0,
+          size: 0.85,
+          density: 0.72,
+          diffusion: 0.35,
+          damping: 0.3,
+          width: 0.82,
+        },
+      },
+      modulation: {
+        transport: { bpm: 100, playing: true, timeSignatureNumerator: 4, timeSignatureDenominator: 4 },
+        spectralSources: { source: 'inputA', bandMode: 'relative', centroidLogScale: true, smoothingMs: 25 },
+        routes: [
+          { id: 'r_cent_diff', enabled: true, sourceId: 'spectralCentroid', destinationId: 'diffusionReverb.diffusion', depth: 0.5, curve: 'smoothstep', polarity: 'unipolar', combineMode: 'additive' },
+          { id: 'r_hi_dens', enabled: true, sourceId: 'bandHigh', destinationId: 'diffusionReverb.density', depth: 0.25, curve: 'linear', polarity: 'unipolar', combineMode: 'additive' },
+        ],
+      },
+    }),
+  },
 ];
 
 /**
@@ -2851,6 +3262,10 @@ export const M4_PRESET_IDS = Object.freeze(
 
 export const M5_PRESET_IDS = Object.freeze(
   FACTORY_PRESETS.filter((p) => p.milestone === 'm5').map((p) => p.id)
+);
+
+export const M6_PRESET_IDS = Object.freeze(
+  FACTORY_PRESETS.filter((p) => p.milestone === 'm6').map((p) => p.id)
 );
 
 export function cloneState(state) {

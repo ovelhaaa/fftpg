@@ -38,6 +38,8 @@ const MATRIX_PRNG_SEED = 0x6a09e667;
 
 export const FEEDBACK_MATRIX_MAX_FEEDBACK = 0.96; // Strict < 1.0 BIBO stability ceiling
 export const FEEDBACK_MATRIX_CYCLIC_BANDS = 16;
+export const FEEDBACK_MATRIX_REF_HOP_SEC = 512 / 48000; // Reference hop (FFT 2048, overlap 4, 48 kHz)
+export const FEEDBACK_MATRIX_TIME_MODES = Object.freeze(['perFrame', 'timeNormalized']);
 
 export const FEEDBACK_MATRIX_MODES = Object.freeze([
   'upward',
@@ -179,6 +181,17 @@ export const FEEDBACK_MATRIX_PARAM_SPECS = Object.freeze({
     type: 'enum',
     values: FEEDBACK_MATRIX_PHASE_MODES,
     default: 'propagate',
+    unit: null,
+    mutability: 'realtime',
+    smoothing: null,
+    affectsResources: false,
+    requiresReset: false,
+    isTopological: false,
+  }),
+  timeMode: Object.freeze({
+    type: 'enum',
+    values: FEEDBACK_MATRIX_TIME_MODES,
+    default: 'perFrame',
     unit: null,
     mutability: 'realtime',
     smoothing: null,
@@ -534,8 +547,19 @@ export function processFeedbackMatrix(frame, state, parameters, context) {
   const binDamp = coeff.binDamp;
   const diffStep = coeff.diffusionStep;
 
-  // Energy retention per frame: feedback^2 <= 0.96^2 = 0.9216 < 1.0
-  const fbEnergy = feedback * feedback;
+  // Energy retention per frame:
+  // - 'perFrame': legacy M5 behavior, feedback^2 <= 0.96^2 = 0.9216 < 1.0
+  // - 'timeNormalized': converts feedback from reference hop (512/48000 s) to current hopSec
+  //   so physical decay time (T60) is invariant across FFT sizes, overlaps, and sample rates.
+  const timeMode = parameters.timeMode === 'timeNormalized' ? 'timeNormalized' : 'perFrame';
+  let effFeedback = feedback;
+  if (timeMode === 'timeNormalized') {
+    const hopSec = state.meta.hopSize / state.meta.sampleRate;
+    const hopRatio = hopSec / FEEDBACK_MATRIX_REF_HOP_SEC;
+    const maxEffFb = Math.pow(FEEDBACK_MATRIX_MAX_FEEDBACK, hopRatio);
+    effFeedback = feedback > 1e-6 ? Math.min(maxEffFb, Math.pow(feedback, hopRatio)) : 0;
+  }
+  const fbEnergy = effFeedback * effFeedback;
   const excEnergyGain = state.persistent.clearing ? 0 : excitation * excitation * 0.35;
 
   const fftRefScale = fftSize * frame.coherentGain * 0.5;

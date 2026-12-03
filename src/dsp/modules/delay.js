@@ -9,6 +9,7 @@ import { NUM_BANDS, clamp, softLimitMagnitude } from '../core/math.js';
 import { MODULE_PARAM_SPECS } from '../registry/parameter-schema.js';
 import { SPECTRAL_REPRESENTATIONS } from '../core/spectral-frame.js';
 import { STATE_POLICIES } from '../runtime/state-lifecycle.js';
+import { divisionToSeconds } from '../modulation/transport.js';
 
 const F32 = Float32Array.BYTES_PER_ELEMENT;
 const I32 = Int32Array.BYTES_PER_ELEMENT;
@@ -52,7 +53,7 @@ function createDelayChannelState(maxDelayFrames, numBins) {
   };
 }
 
-export function updateDelayCoefficients(state, parameters, shared) {
+export function updateDelayCoefficients(state, parameters, shared, transport = null) {
   const curve = parameters.curve;
   const spread = parameters.spread;
   const numBins = state.meta.numBins;
@@ -63,6 +64,30 @@ export function updateDelayCoefficients(state, parameters, shared) {
   const framesPerTwoSec = Math.min(maxUsable, Math.floor((2.0 * state.meta.sampleRate) / state.meta.hopSize));
 
   const out = state.coefficients.binDelayFrames;
+
+  if (parameters.syncMode === 'sync') {
+    const bpm = transport ? transport.bpm : 120;
+    const tsNum = transport ? transport.timeSignatureNumerator : 4;
+    const tsDen = transport ? transport.timeSignatureDenominator : 4;
+    const divSec = divisionToSeconds(parameters.syncDivision || '1/8', bpm, tsNum, tsDen);
+    const maxSec = (maxUsable * state.meta.hopSize) / state.meta.sampleRate;
+    const clampedSec = clamp(divSec, 0, maxSec);
+    const baseFrames = clamp(Math.round((clampedSec * state.meta.sampleRate) / state.meta.hopSize), 0, maxUsable);
+    state.coefficients.lastSyncBpm = bpm;
+    state.coefficients.lastSyncDivision = parameters.syncDivision || '1/8';
+    state.coefficients.effectiveSyncSec = (baseFrames * state.meta.hopSize) / state.meta.sampleRate;
+
+    for (let k = 0; k < numBins; k++) {
+      const lo = loArr[k];
+      const frac = fracArr[k];
+      const bandPos = (lo + frac) / (NUM_BANDS - 1);
+      // Preserve gentle frequency spread around the transport-synced base delay
+      const spreadScale = clamp(1.0 + spread * (bandPos - 0.5), 0.1, 2.0);
+      out[k] = clamp(Math.round(baseFrames * spreadScale), 0, maxUsable);
+    }
+    return;
+  }
+
   for (let k = 0; k < numBins; k++) {
     const lo = loArr[k];
     const hi = hiArr[k];
@@ -204,6 +229,15 @@ export function applyDelayChannel(mag, phase, numBins, chState, state, parameter
 }
 
 export function processDelay(frame, state, parameters, context) {
+  if (parameters.syncMode === 'sync' && context && context.transport) {
+    const t = context.transport;
+    if (
+      state.coefficients.lastSyncBpm !== t.bpm ||
+      state.coefficients.lastSyncDivision !== (parameters.syncDivision || '1/8')
+    ) {
+      updateDelayCoefficients(state, parameters, frame.shared, t);
+    }
+  }
   const numBins = frame.numBins;
   applyDelayChannel(frame.magL, frame.phaseL, numBins, state.persistent.channels[0], state, parameters, context);
   applyDelayChannel(frame.magR, frame.phaseR, numBins, state.persistent.channels[1], state, parameters, context);

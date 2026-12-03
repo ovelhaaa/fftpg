@@ -12,6 +12,7 @@
  */
 
 import { NUM_BANDS, clamp } from '../core/math.js';
+import { MUSICAL_DIVISIONS } from '../modulation/transport.js';
 import { MATH_PARAM_SPECS } from '../modules/math.js';
 import { MORPH_PARAM_SPECS } from '../modules/morph.js';
 import { CONTRAST_PARAM_SPECS } from '../modules/contrast.js';
@@ -340,6 +341,28 @@ export const MODULE_PARAM_SPECS = Object.freeze({
       requiresReset: false,
       isTopological: false,
     }),
+    syncMode: Object.freeze({
+      type: 'enum',
+      values: Object.freeze(['free', 'sync']),
+      default: 'free',
+      unit: null,
+      mutability: PARAM_MUTABILITY.REALTIME,
+      smoothing: null,
+      affectsResources: false,
+      requiresReset: false,
+      isTopological: false,
+    }),
+    syncDivision: Object.freeze({
+      type: 'enum',
+      values: MUSICAL_DIVISIONS,
+      default: '1/8',
+      unit: null,
+      mutability: PARAM_MUTABILITY.REALTIME,
+      smoothing: null,
+      affectsResources: false,
+      requiresReset: false,
+      isTopological: false,
+    }),
   }),
   pitch: Object.freeze({
     bypass: Object.freeze({
@@ -594,6 +617,28 @@ export const MODULE_PARAM_SPECS = Object.freeze({
       unit: 'pan',
       mutability: PARAM_MUTABILITY.REALTIME,
       smoothing: { kind: 'frame-exponential', tauMs: 25 },
+      affectsResources: false,
+      requiresReset: false,
+      isTopological: false,
+    }),
+    syncMode: Object.freeze({
+      type: 'enum',
+      values: Object.freeze(['free', 'sync']),
+      default: 'free',
+      unit: null,
+      mutability: PARAM_MUTABILITY.REALTIME,
+      smoothing: null,
+      affectsResources: false,
+      requiresReset: false,
+      isTopological: false,
+    }),
+    syncDivision: Object.freeze({
+      type: 'enum',
+      values: MUSICAL_DIVISIONS,
+      default: '1/4',
+      unit: null,
+      mutability: PARAM_MUTABILITY.REALTIME,
+      smoothing: null,
       affectsResources: false,
       requiresReset: false,
       isTopological: false,
@@ -975,6 +1020,195 @@ export function cloneState(state) {
         dst[key] = v instanceof Float32Array ? Array.from(v) : Array.isArray(v) ? v.slice() : v;
       }
       out.modules[id] = dst;
+    }
+  }
+  if (state.memoryAssets && typeof state.memoryAssets === 'object') {
+    out.memoryAssets = JSON.parse(JSON.stringify(state.memoryAssets));
+  }
+  if (state.modulation && typeof state.modulation === 'object') {
+    out.modulation = JSON.parse(JSON.stringify(state.modulation));
+  }
+  return out;
+}
+
+/**
+ * Parameter Modulation Classification (M6 Sec 46–47).
+ * Derived directly from PARAM_SPECS as single source of truth — never duplicated.
+ */
+export const MODULATION_CLASSES = Object.freeze({
+  CONTINUOUS_SAFE: 'continuousSafe',
+  CONTINUOUS_EXPENSIVE: 'continuousExpensive',
+  DISCRETE_EVENT: 'discreteEvent',
+  STRUCTURAL: 'structural',
+});
+
+const EXPENSIVE_CONTINUOUS_DESTS = new Set([
+  'resonator.decay',
+  'resonator.damping',
+  'resonator.harmonicTilt',
+  'resonator.inharmonicity',
+  'resonator.spread',
+  'resonator.partials',
+  'diffusionReverb.decay',
+  'diffusionReverb.size',
+  'diffusionReverb.preDelay',
+  'diffusionReverb.damping',
+  'feedbackMatrix.interval',
+  'feedbackMatrix.center',
+  'feedbackMatrix.damping',
+  'math.envResolution',
+  'morph.envResolution',
+  'quantizer.depth',
+  'quantizer.sharpness',
+]);
+
+const EXPONENTIAL_DOMAIN_KEYS = new Set([
+  'pivotHz',
+  'center',
+  'minFreqHz',
+  'maxFreqHz',
+  'attack',
+  'release',
+  'decay',
+  'preDelay',
+  'rate',
+  'lfoRate',
+]);
+
+const DISCRETE_EVENT_KEYS = new Set([
+  'root',
+  'octave',
+  'chord',
+  'scale',
+  'memorySlot',
+  'source',
+  'mode',
+  'operation',
+  'phaseMode',
+  'freeze',
+  'hold',
+  'invert',
+  'zeroPhase',
+  'phaseLock',
+  'timeMode',
+  'syncMode',
+  'syncDivision',
+]);
+
+/**
+ * Derives explicit modulation metadata for any (moduleId, key) from PARAM_SPECS.
+ */
+export function getParameterModulationSpec(moduleId, key) {
+  const modSpecs = moduleId === 'global' ? GLOBAL_PARAM_SPECS : MODULE_PARAM_SPECS[moduleId];
+  if (!modSpecs || !Object.prototype.hasOwnProperty.call(modSpecs, key)) {
+    return null;
+  }
+  const spec = modSpecs[key];
+  const destId = `${moduleId}.${key}`;
+
+  // Explicit per-param override if defined in module spec
+  if (spec.modulation && typeof spec.modulation === 'object') {
+    return {
+      destinationId: destId,
+      moduleId,
+      key,
+      min: spec.min,
+      max: spec.max,
+      type: spec.type,
+      ...spec.modulation,
+    };
+  }
+
+  // Structural / non-modulatable parameters
+  if (
+    key === 'bypass' ||
+    spec.mutability === PARAM_MUTABILITY.STRUCTURAL ||
+    spec.affectsResources === true ||
+    spec.requiresReset === true ||
+    spec.type === 'array' ||
+    (moduleId === 'global' && key !== 'dryWet')
+  ) {
+    return {
+      destinationId: destId,
+      moduleId,
+      key,
+      supported: false,
+      classification: MODULATION_CLASSES.STRUCTURAL,
+      rate: 'none',
+      domain: 'none',
+      scale: 'linear',
+      combine: 'none',
+      min: spec.min,
+      max: spec.max,
+      type: spec.type,
+      smoothing: 'none',
+    };
+  }
+
+  // Discrete event targets (enum / boolean / musical pitch root)
+  if (spec.type === 'boolean' || spec.type === 'enum' || DISCRETE_EVENT_KEYS.has(key)) {
+    return {
+      destinationId: destId,
+      moduleId,
+      key,
+      supported: false,
+      discreteEventSupported: true,
+      classification: MODULATION_CLASSES.DISCRETE_EVENT,
+      rate: 'event',
+      domain: 'discrete',
+      scale: 'linear',
+      combine: 'none',
+      min: spec.min,
+      max: spec.max,
+      type: spec.type,
+      smoothing: 'none',
+    };
+  }
+
+  // Continuous numeric / int parameters
+  const isExpensive = EXPENSIVE_CONTINUOUS_DESTS.has(destId);
+  const isExpScale = EXPONENTIAL_DOMAIN_KEYS.has(key) && typeof spec.min === 'number' && spec.min > 0;
+  const rate = moduleId === 'global' && key === 'dryWet' ? 'sample' : 'frame';
+
+  return {
+    destinationId: destId,
+    moduleId,
+    key,
+    supported: true,
+    discreteEventSupported: false,
+    classification: isExpensive
+      ? MODULATION_CLASSES.CONTINUOUS_EXPENSIVE
+      : MODULATION_CLASSES.CONTINUOUS_SAFE,
+    expensive: isExpensive,
+    rate,
+    domain: 'normalized',
+    scale: isExpScale ? 'exponential' : 'linear',
+    combine: 'additive',
+    min: spec.min,
+    max: spec.max,
+    type: spec.type,
+    smoothing: spec.smoothing ? 'destination' : 'none',
+  };
+}
+
+/**
+ * Lists all modulation-capable destinations derived from PARAM_SPECS.
+ */
+export function listModulatableDestinations({ includeExpensive = true } = {}) {
+  const out = [];
+  const dw = getParameterModulationSpec('global', 'dryWet');
+  if (dw && dw.supported) out.push(dw);
+
+  for (let i = 0; i < VALID_MODULE_IDS.length; i++) {
+    const modId = VALID_MODULE_IDS[i];
+    const modSpecs = MODULE_PARAM_SPECS[modId];
+    if (!modSpecs) continue;
+    const keys = Object.keys(modSpecs);
+    for (let k = 0; k < keys.length; k++) {
+      const meta = getParameterModulationSpec(modId, keys[k]);
+      if (meta && meta.supported && (includeExpensive || !meta.expensive)) {
+        out.push(meta);
+      }
     }
   }
   return out;

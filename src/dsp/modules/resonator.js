@@ -55,6 +55,7 @@ export const RESONATOR_EXCITATION_MODES = Object.freeze([
 
 export const RESONATOR_CHORD_IDS = Object.freeze(Object.keys(RESONATOR_CHORDS));
 export const RESONATOR_SCALE_IDS = Object.freeze(Object.keys(RESONATOR_SCALES));
+export const RESONATOR_MEMORY_SLOTS = Object.freeze([...MEMORY_SLOT_IDS, 'memSeq']);
 
 export const RESONATOR_PARAM_SPECS = Object.freeze({
   bypass: Object.freeze({
@@ -126,7 +127,7 @@ export const RESONATOR_PARAM_SPECS = Object.freeze({
   }),
   memorySlot: Object.freeze({
     type: 'enum',
-    values: MEMORY_SLOT_IDS,
+    values: RESONATOR_MEMORY_SLOTS,
     default: 'M1',
     unit: null,
     mutability: 'realtime',
@@ -291,32 +292,70 @@ export const resonatorDescriptor = Object.freeze({
   parameters: RESONATOR_PARAM_SPECS,
 });
 
+const MODE_MATCH_REL_TOL = 0.015; // ~25 cents: preserve modal state only when pitch matches
+const MODE_DEDUP_REL_TOL = 0.006; // ~10 cents: deduplicate colliding chord/octave extensions
+
 function rebuildModalCoefficientsFromFrequencies(state, parameters, activeCount) {
   const coeff = state.coefficients;
+  const sc = state.scratch;
   const { fftSize, sampleRate, hopSize, numBins, windowType } = state.meta;
   const hopSec = hopSize / sampleRate;
   const binHz = sampleRate / fftSize;
   const maxFreq = sampleRate * 0.46;
 
+  // Snapshot previous modal frequencies & oscillator states BEFORE overwriting (zero alloc)
+  const prevCount = coeff.activeModeCount;
+  const ch0 = state.persistent.channels[0];
+  const ch1 = state.persistent.channels[1];
+  const prevFreqs = sc.prevModeFreq;
+  const prevReL = sc.prevModeReL;
+  const prevImL = sc.prevModeImL;
+  const prevReR = sc.prevModeReR;
+  const prevImR = sc.prevModeImR;
+  const prevUsed = sc.prevModeUsed;
+  for (let j = 0; j < prevCount; j++) {
+    prevFreqs[j] = coeff.modeFreqHz[j];
+    prevReL[j] = ch0.modeRe[j];
+    prevImL[j] = ch0.modeIm[j];
+    prevReR[j] = ch1.modeRe[j];
+    prevImR[j] = ch1.modeIm[j];
+    prevUsed[j] = 0;
+  }
+
   const baseDecay = clamp(finiteOr(parameters.decay, 2.8), 0.08, 15.0);
   const damping = clamp(finiteOr(parameters.damping, 0.35), 0, 1);
   const tilt = clamp(finiteOr(parameters.harmonicTilt, -0.25), -1, 1);
   const spread = clamp(finiteOr(parameters.spread, 0), 0, 1);
-  const rotPair = state.scratch.pair;
+  const rotPair = sc.pair;
 
   const logMin = Math.log2(80);
   const logMax = Math.log2(Math.min(16000, maxFreq));
   const logSpan = Math.max(1.0, logMax - logMin);
 
+  // Use scratch candidate arrays so prevFreqs snapshot is strictly isolated from new frequencies
+  const candFreq = sc.candFreqHz;
+  const candWeight = sc.candBaseWeight;
+
   let validCount = 0;
   for (let i = 0; i < activeCount; i++) {
-    const f = coeff.modeFreqHz[i];
+    const f = candFreq[i];
     if (!Number.isFinite(f) || f < 28 || f > maxFreq) continue;
 
-    // Compact valid modes in-place
+    // Deduplicate identical / near-identical frequencies (e.g., extended chords across octaves)
+    let isDup = false;
+    for (let u = 0; u < validCount; u++) {
+      const existing = coeff.modeFreqHz[u];
+      const rel = Math.abs(f - existing) / Math.max(f, existing);
+      if (rel < MODE_DEDUP_REL_TOL) {
+        isDup = true;
+        break;
+      }
+    }
+    if (isDup) continue;
+
     const idx = validCount;
     coeff.modeFreqHz[idx] = f;
-    const rawW = coeff.modeBaseWeight[i];
+    const rawW = candWeight[i];
     coeff.modeBaseWeight[idx] = rawW;
 
     // Frequency-dependent T60 damping
@@ -371,34 +410,82 @@ function rebuildModalCoefficientsFromFrequencies(state, parameters, activeCount)
     validCount++;
   }
 
+  // Modal lifecycle policy: Preserve Matching Modes (M6.0 Sec 8)
+  // Transfer oscillator state ONLY when old and new frequencies match within tolerance;
+  // cleanly reset retuned/new modes and zero all deactivated slots above validCount.
+  for (let i = 0; i < validCount; i++) {
+    const fNew = coeff.modeFreqHz[i];
+    let bestJ = -1;
+    let bestRel = MODE_MATCH_REL_TOL;
+    for (let j = 0; j < prevCount; j++) {
+      if (prevUsed[j]) continue;
+      const fOld = prevFreqs[j];
+      const rel = Math.abs(fNew - fOld) / Math.max(fNew, fOld, 1.0);
+      if (rel <= bestRel) {
+        bestRel = rel;
+        bestJ = j;
+      }
+    }
+    if (bestJ >= 0) {
+      prevUsed[bestJ] = 1;
+      ch0.modeRe[i] = prevReL[bestJ];
+      ch0.modeIm[i] = prevImL[bestJ];
+      ch1.modeRe[i] = prevReR[bestJ];
+      ch1.modeIm[i] = prevImR[bestJ];
+    } else {
+      ch0.modeRe[i] = 0;
+      ch0.modeIm[i] = 0;
+      ch1.modeRe[i] = 0;
+      ch1.modeIm[i] = 0;
+    }
+  }
+  for (let i = validCount; i < RESONATOR_MAX_MODES; i++) {
+    ch0.modeRe[i] = 0;
+    ch0.modeIm[i] = 0;
+    ch1.modeRe[i] = 0;
+    ch1.modeIm[i] = 0;
+  }
+
   coeff.activeModeCount = validCount;
   // Normalize total modal weight energy so changing partial count stays musically balanced
   const normScale = validCount > 0 ? 1.0 / Math.sqrt(Math.max(1, validCount * 0.35)) : 1.0;
   coeff.globalModeScale = clamp(normScale, 0.2, 1.2);
 }
 
+function getSlotCombinedMag(isStereo, magL, magR, k) {
+  if (!isStereo) return magL[k];
+  const a = magL[k];
+  const b = magR[k];
+  return Math.sqrt(0.5 * (a * a + b * b));
+}
+
 /**
  * Extracts up to `maxModes` dominant sub-bin spectral peaks from a Memory Slot.
+ * Uses identical stereo RMS magnitude representation for BOTH peak detection
+ * and parabolic sub-bin interpolation (M6.0 Sec 9).
  * Only called when memorySlot or slot.revision changes (zero hot-path allocations).
  */
 function populateMemoryModeFrequencies(state, slot, maxModes) {
-  const coeff = state.coefficients;
+  const sc = state.scratch;
   const numBins = state.meta.numBins;
   const binHz = state.meta.sampleRate / state.meta.fftSize;
+  const isStereo = slot.channels === 2;
   const magL = slot.mag;
-  const magR = slot.channels === 2 ? slot.magR : slot.mag;
-  const peakBins = state.scratch.peakBins;
-  const peakMags = state.scratch.peakMags;
+  const magR = isStereo ? slot.magR : slot.mag;
+  const peakBins = sc.peakBins;
+  const peakMags = sc.peakMags;
+  const candFreq = sc.candFreqHz;
+  const candWeight = sc.candBaseWeight;
 
   let count = 0;
   const limit = Math.min(maxModes, RESONATOR_MAX_MODES);
 
   // Find top `limit` local maxima using fixed-size insertion (O(K * limit), zero heap alloc)
   for (let k = 2; k < numBins - 2; k++) {
-    const mC = slot.channels === 2 ? Math.sqrt(0.5 * (magL[k] * magL[k] + magR[k] * magR[k])) : magL[k];
+    const mC = getSlotCombinedMag(isStereo, magL, magR, k);
     if (mC <= 1e-7) continue;
-    const mL = slot.channels === 2 ? Math.sqrt(0.5 * (magL[k - 1] * magL[k - 1] + magR[k - 1] * magR[k - 1])) : magL[k - 1];
-    const mR = slot.channels === 2 ? Math.sqrt(0.5 * (magL[k + 1] * magL[k + 1] + magR[k + 1] * magR[k + 1])) : magL[k + 1];
+    const mL = getSlotCombinedMag(isStereo, magL, magR, k - 1);
+    const mR = getSlotCombinedMag(isStereo, magL, magR, k + 1);
     if (mC < mL || mC < mR) continue;
 
     // Insertion into sorted top-`limit` arrays (descending by magnitude)
@@ -418,13 +505,13 @@ function populateMemoryModeFrequencies(state, slot, maxModes) {
   const maxM = count > 0 ? peakMags[0] : 1.0;
   for (let i = 0; i < count; i++) {
     const k = peakBins[i];
-    const mL = magL[k - 1];
-    const mC = magL[k];
-    const mR = magL[k + 1];
+    const mL = getSlotCombinedMag(isStereo, magL, magR, k - 1);
+    const mC = getSlotCombinedMag(isStereo, magL, magR, k);
+    const mR = getSlotCombinedMag(isStereo, magL, magR, k + 1);
     const denom = mL - 2.0 * mC + mR;
     const delta = Math.abs(denom) > 1e-9 ? clamp(0.5 * (mL - mR) / denom, -0.5, 0.5) : 0;
-    coeff.modeFreqHz[i] = (k + delta) * binHz;
-    coeff.modeBaseWeight[i] = maxM > 1e-9 ? clamp(peakMags[i] / maxM, 0.15, 1.0) : 1.0;
+    candFreq[i] = (k + delta) * binHz;
+    candWeight[i] = maxM > 1e-9 ? clamp(peakMags[i] / maxM, 0.15, 1.0) : 1.0;
   }
 
   return count;
@@ -432,6 +519,9 @@ function populateMemoryModeFrequencies(state, slot, maxModes) {
 
 export function updateResonatorParameters(state, parameters) {
   const coeff = state.coefficients;
+  const sc = state.scratch;
+  const candFreq = sc.candFreqHz;
+  const candWeight = sc.candBaseWeight;
   const mode = parameters.mode || 'harmonic';
   const root = clamp(Math.round(finiteOr(parameters.root, 9)), 0, 11);
   const octave = clamp(Math.round(finiteOr(parameters.octave, 2)), 1, 6);
@@ -442,6 +532,10 @@ export function updateResonatorParameters(state, parameters) {
   // Memory mode frequencies are populated lazily on slot revision inside process()
   if (mode === 'memory') {
     if (coeff.activeModeCount > 0 && state.persistent.lastMemoryRevision >= 0) {
+      for (let i = 0; i < coeff.activeModeCount; i++) {
+        candFreq[i] = coeff.modeFreqHz[i];
+        candWeight[i] = coeff.modeBaseWeight[i];
+      }
       rebuildModalCoefficientsFromFrequencies(state, parameters, coeff.activeModeCount);
     }
     return;
@@ -456,8 +550,8 @@ export function updateResonatorParameters(state, parameters) {
     for (let n = 1; n <= partials; n++) {
       const f = f0 * n * Math.sqrt((1.0 + B * n * n) / (1.0 + B));
       if (f > maxFreq) break;
-      coeff.modeFreqHz[count] = f;
-      coeff.modeBaseWeight[count] = 1.0 / Math.pow(n, 0.45);
+      candFreq[count] = f;
+      candWeight[count] = 1.0 / Math.pow(n, 0.45);
       count++;
     }
   } else if (mode === 'inharmonic') {
@@ -466,8 +560,8 @@ export function updateResonatorParameters(state, parameters) {
     for (let n = 1; n <= partials; n++) {
       const f = f0 * Math.pow(n, exp);
       if (f > maxFreq) break;
-      coeff.modeFreqHz[count] = f;
-      coeff.modeBaseWeight[count] = 1.0 / Math.pow(n, 0.35);
+      candFreq[count] = f;
+      candWeight[count] = 1.0 / Math.pow(n, 0.35);
       count++;
     }
   } else if (mode === 'chord') {
@@ -477,8 +571,17 @@ export function updateResonatorParameters(state, parameters) {
       for (let j = 0; j < intervals.length && count < partials; j++) {
         const f = midiToHz(baseMidi + octShift * 12 + intervals[j]);
         if (f > maxFreq) continue;
-        coeff.modeFreqHz[count] = f;
-        coeff.modeBaseWeight[count] = 1.0 / (1.0 + octShift * 0.35);
+        // Skip duplicate pitch across octave extensions before consuming a partial slot
+        let dup = false;
+        for (let u = 0; u < count; u++) {
+          if (Math.abs(f - candFreq[u]) / Math.max(f, candFreq[u]) < MODE_DEDUP_REL_TOL) {
+            dup = true;
+            break;
+          }
+        }
+        if (dup) continue;
+        candFreq[count] = f;
+        candWeight[count] = 1.0 / (1.0 + octShift * 0.35);
         count++;
       }
       octShift++;
@@ -490,8 +593,16 @@ export function updateResonatorParameters(state, parameters) {
       for (let j = 0; j < intervals.length && count < partials; j++) {
         const f = midiToHz(baseMidi + octShift * 12 + intervals[j]);
         if (f > maxFreq) continue;
-        coeff.modeFreqHz[count] = f;
-        coeff.modeBaseWeight[count] = 1.0 / (1.0 + octShift * 0.3);
+        let dup = false;
+        for (let u = 0; u < count; u++) {
+          if (Math.abs(f - candFreq[u]) / Math.max(f, candFreq[u]) < MODE_DEDUP_REL_TOL) {
+            dup = true;
+            break;
+          }
+        }
+        if (dup) continue;
+        candFreq[count] = f;
+        candWeight[count] = 1.0 / (1.0 + octShift * 0.3);
         count++;
       }
       octShift++;
@@ -540,6 +651,14 @@ export function prepareResonator(config, _shared, parameters) {
       outImR: new Float32Array(numBins),
       peakBins: new Int32Array(RESONATOR_MAX_MODES),
       peakMags: new Float32Array(RESONATOR_MAX_MODES),
+      candFreqHz: new Float32Array(RESONATOR_MAX_MODES),
+      candBaseWeight: new Float32Array(RESONATOR_MAX_MODES),
+      prevModeFreq: new Float32Array(RESONATOR_MAX_MODES),
+      prevModeReL: new Float32Array(RESONATOR_MAX_MODES),
+      prevModeImL: new Float32Array(RESONATOR_MAX_MODES),
+      prevModeReR: new Float32Array(RESONATOR_MAX_MODES),
+      prevModeImR: new Float32Array(RESONATOR_MAX_MODES),
+      prevModeUsed: new Uint8Array(RESONATOR_MAX_MODES),
       pair: new Float32Array(2),
     },
     coefficients: {
@@ -679,10 +798,14 @@ export function processResonator(frame, state, parameters, context) {
   const width = clamp(finiteOr(parameters.width, 1.0), 0.25, 3.0);
   const partials = clamp(Math.round(finiteOr(parameters.partials, 16)), 1, RESONATOR_MAX_MODES);
 
-  // Lazy Memory Resonator peak extraction (only when slot or revision changes)
+  // Lazy Memory Resonator peak extraction (only when resolved slot or revision changes)
   if (mode === 'memory') {
-    const slotId = parameters.memorySlot || 'M1';
-    const slot = context && context.memoryBank ? context.memoryBank.getSlot(slotId) : null;
+    let slotId = parameters.memorySlot || 'M1';
+    if (slotId === 'memSeq') {
+      const memSeq = context && context.memorySequencer;
+      slotId = memSeq && memSeq.config.enabled ? memSeq.activeSlotId : null;
+    }
+    const slot = slotId && context && context.memoryBank ? context.memoryBank.getSlot(slotId) : null;
     if (!slot || !slot.occupied || !slot.valid) {
       return;
     }
@@ -832,7 +955,7 @@ export function processResonator(frame, state, parameters, context) {
           injIm = dotIm * invNorm * wMode * effExcGain * 0.45;
           if (excMode === 'continuous') {
             // Soft headroom taper prevents continuous sine/chord from saturating harshly
-            const curMag = Math.hypot(rotRe, rotIm);
+            const curMag = Math.sqrt(rotRe * rotRe + rotIm * rotIm);
             const headroom = modeCap > curMag ? (modeCap - curMag) / modeCap : 0;
             injRe *= headroom;
             injIm *= headroom;
@@ -840,7 +963,7 @@ export function processResonator(frame, state, parameters, context) {
         } else {
           // 'broadband' or 'transient': inject along current modal phase (or 0 if silent) for smooth coherent buildup
           const drive = (excMode === 'transient' ? trAmp : bbAmp) * wMode * effExcGain * 0.55;
-          const curMag = Math.hypot(rotRe, rotIm);
+          const curMag = Math.sqrt(rotRe * rotRe + rotIm * rotIm);
           const headroom = modeCap > curMag ? (modeCap - curMag) / modeCap : 0;
           const scaledDrive = drive * (0.25 + 0.75 * headroom);
           if (curMag > 1e-7) {
@@ -857,7 +980,7 @@ export function processResonator(frame, state, parameters, context) {
       let nextIm = rotIm + injIm;
 
       // Per-mode soft saturation below modeCap
-      const nextMag = Math.hypot(nextRe, nextIm);
+      const nextMag = Math.sqrt(nextRe * nextRe + nextIm * nextIm);
       if (nextMag > modeCap) {
         const sat = (modeCap * (1.0 + 0.15 * Math.tanh((nextMag - modeCap) / modeCap))) / nextMag;
         nextRe *= sat;
@@ -936,15 +1059,15 @@ export function processResonator(frame, state, parameters, context) {
     }
     const rL = dry * inReL[k] + mix * outReL[k];
     const iL = dry * inImL[k] + mix * outImL[k];
-    const mLOut = Math.hypot(rL, iL);
+    const mLOut = Math.sqrt(rL * rL + iL * iL);
     magL[k] = clampSafeMagnitude(mLOut, magKnee, magCeiling, diagnostics);
-    phaseL[k] = mLOut > 1e-12 && Number.isFinite(rL) && Number.isFinite(iL) ? Math.atan2(iL, rL) : phaseL[k];
+    phaseL[k] = mLOut > 1e-12 && Number.isFinite(mLOut) ? Math.atan2(iL, rL) : phaseL[k];
 
     const rR = dry * inReR[k] + mix * outReR[k];
     const iR = dry * inImR[k] + mix * outImR[k];
-    const mROut = Math.hypot(rR, iR);
+    const mROut = Math.sqrt(rR * rR + iR * iR);
     magR[k] = clampSafeMagnitude(mROut, magKnee, magCeiling, diagnostics);
-    phaseR[k] = mROut > 1e-12 && Number.isFinite(rR) && Number.isFinite(iR) ? Math.atan2(iR, rR) : phaseR[k];
+    phaseR[k] = mROut > 1e-12 && Number.isFinite(mROut) ? Math.atan2(iR, rR) : phaseR[k];
   }
 }
 
@@ -967,8 +1090,9 @@ export function estimateResonatorResources(config, params = null) {
   const prevMagBytes = 2 * f32Buf;
   const persistentBytes = modalStateBytes + prevMagBytes;
 
-  // Scratch: 8*numBins F32 (inRe/Im L/R, outRe/Im L/R) + peakBins/Mags + pair
-  const scratchBytes = 8 * f32Buf + M * (I32 + F32) + 2 * F32;
+  // Scratch: 8*numBins F32 (inRe/Im L/R, outRe/Im L/R) + peak/lifecycle scratch + pair
+  const lifecycleScratchBytes = M * (I32 + 8 * F32 + 1) + 2 * F32;
+  const scratchBytes = 8 * f32Buf + lifecycleScratchBytes;
 
   // Coefficients: 8*M F32 + M I32 + M*7*2 F32 kernels
   const coefficientBytes = 8 * M * F32 + M * I32 + 2 * M * RESONATOR_KERNEL_SIZE * F32;
