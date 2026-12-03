@@ -79,7 +79,7 @@ export interface DspProvenanceIdentity {
   files: DspFileHashEntry[];
 }
 
-const MODULAR_DSP_SUBDIRS = ['core', 'modules', 'registry', 'runtime'];
+const MODULAR_DSP_SUBDIRS = ['core', 'modulation', 'modules', 'registry', 'resources', 'runtime'];
 
 export function computeWorkingTreeDspIdentity(dspRoot = path.resolve('src/dsp')): DspProvenanceIdentity {
   const relPaths: string[] = [];
@@ -1606,6 +1606,7 @@ function renderM5AuditionCases(
       status: 'ok',
       signalId: spec.signalId,
       signalLabel: sig.description,
+      signalDescription: sig.description,
       durationSec: M5_AUDITION_DURATION_SEC,
       config: {
         sampleRate: SAMPLE_RATE,
@@ -1628,6 +1629,246 @@ function renderM5AuditionCases(
     });
   }
 
+  return results;
+}
+
+const M6_AUDITION_DURATION_SEC = 18.0;
+
+interface TimedEngineEvent {
+  timeSec: number;
+  action: (engine: any) => void;
+}
+
+function renderWithTimedEvents(
+  engine: any,
+  sigL: Float32Array,
+  sigR: Float32Array,
+  scL: Float32Array | null,
+  scR: Float32Array | null,
+  events: TimedEngineEvent[],
+  sampleRate = SAMPLE_RATE,
+  blockSize = 128
+): { outL: Float32Array; outR: Float32Array } {
+  const totalSamples = sigL.length;
+  const outL = new Float32Array(totalSamples);
+  const outR = new Float32Array(totalSamples);
+  const sortedEvents = events.slice().sort((a, b) => a.timeSec - b.timeSec);
+  let evtIdx = 0;
+
+  for (let pos = 0; pos < totalSamples; pos += blockSize) {
+    const q = Math.min(blockSize, totalSamples - pos);
+    const blockStartSec = pos / sampleRate;
+    const blockEndSec = (pos + q) / sampleRate;
+    while (evtIdx < sortedEvents.length && sortedEvents[evtIdx].timeSec < blockEndSec) {
+      if (sortedEvents[evtIdx].timeSec >= blockStartSec || pos === 0) {
+        sortedEvents[evtIdx].action(engine);
+      }
+      evtIdx++;
+    }
+    const scChans = scL && scR ? [scL.subarray(pos, pos + q), scR.subarray(pos, pos + q)] : null;
+    engine.processBlock(
+      [sigL.subarray(pos, pos + q), sigR.subarray(pos, pos + q)],
+      [outL.subarray(pos, pos + q), outR.subarray(pos, pos + q)],
+      scChans
+    );
+  }
+  return { outL, outR };
+}
+
+function applyPresetWithFactoryAssets(engine: any, presetId: string, sampleRate = SAMPLE_RATE) {
+  const preset = FACTORY_PRESETS.find((p) => p.id === presetId)!;
+  const cloned = cloneState(preset.state);
+  engine.applyFullState(cloned);
+  if (preset.factoryMemorySlots && engine.memoryBank) {
+    const fftSize = cloned.global.fftSize || 2048;
+    for (const [slotId, kind] of Object.entries(preset.factoryMemorySlots)) {
+      engine.memoryBank.importSlotAsset(slotId, buildFactoryMemoryAsset(kind, fftSize, sampleRate), { isFactory: true });
+    }
+  }
+  return cloned;
+}
+
+function renderM6AuditionCases(bundle: { Radix2FFT: any; SpectralProcessor: any }, m6OutDir: string, origOutDir: string) {
+  fs.mkdirSync(m6OutDir, { recursive: true });
+  fs.mkdirSync(origOutDir, { recursive: true });
+
+  const specs: Array<{
+    id: string;
+    name: string;
+    signalId: string;
+    sidechainId?: string;
+    note: string;
+    configure: (e: any) => any;
+    events: TimedEngineEvent[];
+  }> = [
+    {
+      id: 'm6-01-lfo-free-sync-warp',
+      name: 'M6.1 Demo 01: LFO Sync vs Free BPM Sweep (Pulse Gate & Shimmer)',
+      signalId: 'musicalArpStrings',
+      note: 'LFO 1 sincronizado mudando andamento no compasso (110 -> 136 BPM) preservando fase sem descontinuidade.',
+      configure: (e) => applyPresetWithFactoryAssets(e, 'm61-pulse-gate-shimmer'),
+      events: [
+        { timeSec: 6.0, action: (e) => e.transport.setBpm(136) },
+        { timeSec: 12.0, action: (e) => e.transport.setBpm(98) },
+      ],
+    },
+    {
+      id: 'm6-02-step-seq-morph-arp',
+      name: 'M6.1 Demo 02: Spectral Step Sequencer Arpeggiator',
+      signalId: 'organFormantChoir',
+      note: 'Step Sequencer 1 em 1/8 alternando posições espectrais de Morph com Delay sincronizado em 1/8d.',
+      configure: (e) => applyPresetWithFactoryAssets(e, 'm6-spectral-arpeggiator'),
+      events: [
+        { timeSec: 9.0, action: (e) => e.setModulationState({ transport: { bpm: 132 } }, { mode: 'patch' }) },
+      ],
+    },
+    {
+      id: 'm6-03-memseq-cadence',
+      name: 'M6.1 Demo 03: Spectral Memory Sequencer (M1→M2→M3 Envelope Morph)',
+      signalId: 'harmonicChords',
+      note: 'Sequenciação contínua de 3 retratos no Memory Bank via fonte virtual memSeq sem FFT de sidechain extra.',
+      configure: (e) => applyPresetWithFactoryAssets(e, 'm61-memseq-morph-cadence'),
+      events: [
+        { timeSec: 8.0, action: (e) => e.setModulationState({ memorySequencer: { transitionMode: 'magnitudeMorph' } }, { mode: 'patch' }) },
+      ],
+    },
+    {
+      id: 'm6-04-macro-sculpture-sweep',
+      name: 'M6.1 Demo 04: Performance Macro Morph & Space Sweep',
+      signalId: 'organFormantChoir',
+      note: 'Varrimento manual automatizado no tempo do Macro 1 de 0%→100%→20% em unidades físicas reais.',
+      configure: (e) => applyPresetWithFactoryAssets(e, 'm61-macro-morph-sculpture'),
+      events: [
+        { timeSec: 2.0, action: (e) => e.setMacroValue('macro1', 0.15, false) },
+        { timeSec: 6.0, action: (e) => e.setMacroValue('macro1', 0.92, false) },
+        { timeSec: 11.0, action: (e) => e.setMacroValue('macro1', 0.45, false) },
+        { timeSec: 14.5, action: (e) => e.setMacroValue('macro1', 0.98, false) },
+      ],
+    },
+    {
+      id: 'm6-05-env-ducking-reverb',
+      name: 'M6.1 Demo 05: Envelope Follower Inverted Ducking Reverb',
+      signalId: 'percTextureCombo',
+      note: 'Envelope 1 invertido reduz Mix do Reverb durante ataques e abre a cauda nos espaços silenciosos.',
+      configure: (e) => applyPresetWithFactoryAssets(e, 'm61-envelope-ducking-reverb'),
+      events: [],
+    },
+    {
+      id: 'm6-06-flux-oneshot-bloom',
+      name: 'M6.1 Demo 06: Spectral Flux One-Shot & Trigger Bloom',
+      signalId: 'syntheticPerc',
+      note: 'Ataques percussivos acima do threshold disparam LFO One-Shot (returnRest) sobre Infinite Bloom.',
+      configure: (e) => applyPresetWithFactoryAssets(e, 'm61-oneshot-transient-bloom'),
+      events: [
+        { timeSec: 10.0, action: (e) => e.triggerEngine.fireManual() },
+      ],
+    },
+    {
+      id: 'm6-07-swing-step-warp-arp',
+      name: 'M6.1 Demo 07: Swing + Glide Step Sequencer (Stretch/Warp)',
+      signalId: 'musicalArpStrings',
+      note: 'Swing de 35% livre de deriva + Glide sobre Stretch & Warp e Quantizer em Minor9.',
+      configure: (e) => applyPresetWithFactoryAssets(e, 'm61-swing-step-filter-arp'),
+      events: [],
+    },
+    {
+      id: 'm6-08-flatness-phase-cloud',
+      name: 'M6.1 Demo 08: Spectral Flatness Dynamic Phase & Pan Cloud',
+      signalId: 'percTextureCombo',
+      note: 'Descritor Spectral Flatness abre difusão de fase e largura estéreo somente em segmentos ruidosos.',
+      configure: (e) => applyPresetWithFactoryAssets(e, 'm61-spectral-flatness-phase-cloud'),
+      events: [],
+    },
+    {
+      id: 'm6-09-quadrature-pan-morph',
+      name: 'M6.1 Demo 09: Quadrature LFO 1/2 Pan & Morph Orbit',
+      signalId: 'harmonicChords',
+      note: 'Dois LFOs em quadratura (0° e 90°) orbitando Morph A↔B e Panorama estéreo em 3/4.',
+      configure: (e) => applyPresetWithFactoryAssets(e, 'm6-quadrature-pan-morph'),
+      events: [],
+    },
+    {
+      id: 'm6-10-live-performance-rig',
+      name: 'M6.1 Demo 10: Live MIDI/Macro Performance Rig (FFT 1024)',
+      signalId: 'musicalArpStrings',
+      note: 'Template de performance ao vivo combinando Resonator + Delay Sync + Reverb + eventos simulados MIDI CC71/CC74.',
+      configure: (e) => applyPresetWithFactoryAssets(e, 'm61-harmonic-midi-performance-rig'),
+      events: [
+        { timeSec: 4.0, action: (e) => e.handleMidiControlEvent({ channel: 1, messageType: 'cc', controller: 71, value: 112 }) },
+        { timeSec: 8.5, action: (e) => e.handleMidiControlEvent({ channel: 1, messageType: 'cc', controller: 74, value: 118 }) },
+        { timeSec: 13.0, action: (e) => e.handleMidiControlEvent({ channel: 1, messageType: 'cc', controller: 71, value: 40 }) },
+      ],
+    },
+  ];
+
+  const results = [];
+  for (const spec of specs) {
+    const sig = generateReferenceSignal(spec.signalId, SAMPLE_RATE, M6_AUDITION_DURATION_SEC, DEFAULT_PRNG_SEED);
+    const sc = spec.sidechainId
+      ? generateReferenceSignal(spec.sidechainId, SAMPLE_RATE, M6_AUDITION_DURATION_SEC, DEFAULT_PRNG_SEED)
+      : null;
+
+    const engine = new bundle.SpectralProcessor(SAMPLE_RATE, {
+      fftSize: 2048,
+      overlap: 4,
+      windowType: 'hann',
+      dryWet: 1.0,
+    });
+    const st = spec.configure(engine);
+    const fftSize = st?.global?.fftSize || 2048;
+    const overlap = st?.global?.overlap || 4;
+
+    const { outL, outR } = renderWithTimedEvents(
+      engine,
+      sig.left,
+      sig.right,
+      sc ? sc.left : null,
+      sc ? sc.right : null,
+      spec.events,
+      SAMPLE_RATE,
+      128
+    );
+
+    const wavRelPath = `regression-audio/m6/${spec.id}.wav`;
+    fs.writeFileSync(path.join(m6OutDir, `${spec.id}.wav`), encodeStereoWav16(outL, outR, SAMPLE_RATE));
+
+    const origKey = `${spec.signalId}-18s`;
+    const origRelPath = `regression-audio/original/${origKey}.wav`;
+    const origAbsPath = path.join(origOutDir, `${origKey}.wav`);
+    if (!fs.existsSync(origAbsPath)) {
+      fs.writeFileSync(origAbsPath, encodeStereoWav16(sig.left, sig.right, SAMPLE_RATE));
+    }
+
+    results.push({
+      id: spec.id,
+      name: spec.name,
+      category: 'm6-modulation-sequencing',
+      priority: false,
+      status: 'ok',
+      signalId: spec.signalId,
+      signalLabel: sig.description,
+      signalDescription: sig.description,
+      durationSec: M6_AUDITION_DURATION_SEC,
+      config: {
+        sampleRate: SAMPLE_RATE,
+        fftSize,
+        overlap,
+        windowType: st?.global?.windowType || 'hann',
+        dryWet: st?.global?.dryWet ?? 1.0,
+        latencySamples: fftSize - 1,
+      },
+      baselineWavPath: null,
+      currentWavPath: wavRelPath,
+      originalWavPath: origRelPath,
+      baselineMetrics: null,
+      currentMetrics: computeAudioMetrics(outL, outR, bundle.Radix2FFT),
+      delta: null,
+      float32Diff: null,
+      comparisonPrecision: 'm6-audition',
+      classification: 'M6.1 — Modulação & Sequenciação (Audição Direta)',
+      expectedChangeNote: spec.note,
+    });
+  }
   return results;
 }
 
@@ -1861,6 +2102,7 @@ async function runRenderLabel(
   let m3CreativeCases: any[] = [];
   let m4MemoryCases: any[] = [];
   let m5ResonanceSpaceCases: any[] = [];
+  let m6ModulationCases: any[] = [];
   if (label === 'current') {
     transitionCases = renderTransitionAuditionCases(
       bundle.Radix2FFT,
@@ -1882,6 +2124,11 @@ async function runRenderLabel(
       path.resolve('public/regression-audio/m5'),
       origOutDir
     );
+    m6ModulationCases = renderM6AuditionCases(
+      bundle,
+      path.resolve('public/regression-audio/m6'),
+      origOutDir
+    );
   }
 
   const manifest = {
@@ -1896,6 +2143,7 @@ async function runRenderLabel(
     m3CreativeCases,
     m4MemoryCases,
     m5ResonanceSpaceCases,
+    m6ModulationCases,
   };
 
   const manifestPath = path.join(regDir, `${label}-metrics.json`);
@@ -2220,6 +2468,7 @@ export function compareManifests(options: {
     m3CreativeCases: Array.isArray(current.m3CreativeCases) ? current.m3CreativeCases : [],
     m4MemoryCases: Array.isArray(current.m4MemoryCases) ? current.m4MemoryCases : [],
     m5ResonanceSpaceCases: Array.isArray(current.m5ResonanceSpaceCases) ? current.m5ResonanceSpaceCases : [],
+    m6ModulationCases: Array.isArray(current.m6ModulationCases) ? current.m6ModulationCases : [],
   };
 
   if (options.outputPath) {

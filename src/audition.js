@@ -262,7 +262,10 @@ class AuditionApp {
       const m5ResonanceSpaceCases = Array.isArray(this.comparison.m5ResonanceSpaceCases)
         ? this.comparison.m5ResonanceSpaceCases
         : [];
-      this.cases = [...comparedCases, ...transitionCases, ...m3CreativeCases, ...m4MemoryCases, ...m5ResonanceSpaceCases];
+      const m6ModulationCases = Array.isArray(this.comparison.m6ModulationCases)
+        ? this.comparison.m6ModulationCases
+        : [];
+      this.cases = [...comparedCases, ...transitionCases, ...m3CreativeCases, ...m4MemoryCases, ...m5ResonanceSpaceCases, ...m6ModulationCases];
 
       if (this.cases.length === 0) {
         throw new Error('Nenhum caso encontrado em comparison.json');
@@ -434,6 +437,10 @@ class AuditionApp {
     if (c.status === 'missing') return { label: 'Ausente', cls: 'aud-tag-review' };
     if (c.status === 'incompatible') return { label: 'Incompatível', cls: 'aud-tag-review' };
     if (c.category === 'transition') return { label: 'Transição M1.1', cls: 'aud-tag-priority' };
+    if (c.category === 'm3-creative') return { label: 'M3 Criativo', cls: 'aud-tag-smooth' };
+    if (c.category === 'm4-memory-bloom') return { label: 'M4 Memory/Bloom', cls: 'aud-tag-smooth' };
+    if (c.category === 'm5-resonance-space') return { label: 'M5 Resonance/Space', cls: 'aud-tag-smooth' };
+    if (c.category === 'm6-modulation-sequencing') return { label: 'M6 Modulação', cls: 'aud-tag-priority' };
 
     const maxDiff = c.delta?.maxAbsDiff;
     const text = c.classification || '';

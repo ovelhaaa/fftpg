@@ -24,6 +24,7 @@ import {
   listModulatableDestinations,
   getParameterModulationSpec,
   MODULE_PARAM_SPECS,
+  MODULATION_CLASSES,
 } from '../dsp/registry/parameter-schema.js';
 
 const TIME_SIGNATURES = [
@@ -83,7 +84,8 @@ export function buildGroupedDestinationSelect(selectedId, includeModOfMod = true
     for (const d of list) {
       const opt = document.createElement('option');
       opt.value = d.id;
-      const qualTag = d.modulationClass === 'continuous_qualified' ? ' [Qualificado]' : '';
+      const qualTag =
+        d.modulationClass === MODULATION_CLASSES.CONTINUOUS_QUALIFIED ? ' [Qualificado]' : '';
       const unitTag = d.unit ? ` (${d.unit})` : '';
       opt.textContent = `${d.label}${unitTag}${qualTag}`;
       if (d.id === selectedId) opt.selected = true;

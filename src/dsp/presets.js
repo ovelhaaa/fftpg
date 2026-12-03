@@ -3145,6 +3145,292 @@ export const FACTORY_PRESETS = [
       },
     }),
   },
+
+  // --- 8 Additional M6.1 Presets (Total = 77) ---
+  {
+    id: 'm61-pulse-gate-shimmer',
+    milestone: 'm6_1',
+    name: 'M6.1: Pulse Gate Shimmer',
+    description: 'LFO pulsante em 1/8 sincronizado modulando contraste e Delay 1/8d sobre cauda Infinite Bloom.',
+    usageInstructions: 'Ajuste o BPM no Transport Global ou use Tap Tempo; ideal para guitarras limpas e arpejos.',
+    recommendedStft: { fftSize: 1024, overlap: 4 },
+    state: buildPresetState({
+      presetName: 'M6.1: Pulse Gate Shimmer',
+      global: { fftSize: 1024, overlap: 4, windowType: 'hann', dryWet: 1.0 },
+      modules: {
+        filter: { bypass: true },
+        contrast: { bypass: false, mode: 'enhancePeaks', amount: 0.45, contrast: 1.6 },
+        delay: { bypass: false, syncMode: 'sync', syncDivision: '1/8d', feedback: 0.52, mix: 0.48 },
+        bloom: { bypass: false, mode: 'harmonic', mix: 0.55, decay: 4.5, diffusion: 0.5, damping: 0.35 },
+      },
+      modulation: {
+        transport: { bpm: 120, playing: true, timeSignatureNumerator: 4, timeSignatureDenominator: 4 },
+        lfos: [
+          { id: 'lfo1', enabled: true, waveform: 'pulse', pulseWidth: 0.35, rateMode: 'sync', division: '1/8', depth: 0.8, polarity: 'unipolar' },
+        ],
+        routes: [
+          { id: 'r61_pulse_mix', enabled: true, sourceId: 'lfo1', destinationId: 'delay.mix', depth: 0.55, curve: 'linear', polarity: 'unipolar', combineMode: 'additive' },
+          { id: 'r61_pulse_cont', enabled: true, sourceId: 'lfo1', destinationId: 'contrast.amount', depth: 0.4, curve: 'smoothstep', polarity: 'unipolar', combineMode: 'additive' },
+        ],
+      },
+    }),
+  },
+  {
+    id: 'm61-envelope-ducking-reverb',
+    milestone: 'm6_1',
+    name: 'M6.1: Envelope Ducking Reverb',
+    description: 'Envelope Follower invertido abaixa o Mix do Spectral Reverb durante notas tocadas e abre na pausa.',
+    usageInstructions: 'Toque frases espaçadas em voz, piano ou guitarra; regule Sensibilidade em Fontes → Env 1.',
+    recommendedStft: { fftSize: 2048, overlap: 4 },
+    state: buildPresetState({
+      presetName: 'M6.1: Envelope Ducking Reverb',
+      global: { fftSize: 2048, overlap: 4, windowType: 'hann', dryWet: 1.0 },
+      modules: {
+        filter: { bypass: true },
+        diffusionReverb: { bypass: false, mode: 'cloud', architecture: 'multiLayer', mix: 0.72, decay: 7.5, size: 0.8, density: 0.78, diffusion: 0.6, damping: 0.35, width: 0.85 },
+      },
+      modulation: {
+        transport: { bpm: 105, playing: true, timeSignatureNumerator: 4, timeSignatureDenominator: 4 },
+        envelopes: [
+          { id: 'env1', enabled: true, source: 'inputA', detector: 'rms', attackMs: 8, releaseMs: 280, sensitivity: 2.2, threshold: 0.02, curve: 'smoothstep', invert: true },
+        ],
+        routes: [
+          { id: 'r61_duck_rev', enabled: true, sourceId: 'env1', destinationId: 'diffusionReverb.mix', depth: 0.65, curve: 'linear', polarity: 'unipolar', combineMode: 'absolute' },
+        ],
+      },
+    }),
+  },
+  {
+    id: 'm61-macro-morph-sculpture',
+    milestone: 'm6_1',
+    name: 'M6.1: Macro Morph Sculpture',
+    description: 'Macro 1 esculpe simultaneamente posição Morph, brilho no Resonator e profundidade espacial do Reverb.',
+    usageInstructions: 'Deslize o Macro 1 na barra superior de Performance Macros ou associe a um knob MIDI.',
+    recommendedStft: { fftSize: 1024, overlap: 4 },
+    factoryMemorySlots: { M1: 'vocalFormants', M2: 'minor9Chord' },
+    state: buildPresetState({
+      presetName: 'M6.1: Macro Morph Sculpture',
+      global: { fftSize: 1024, overlap: 4, windowType: 'hann', dryWet: 1.0 },
+      modules: {
+        filter: { bypass: true },
+        morph: { bypass: false, source: 'M1', mode: 'envelope', morph: 0.35, outputComp: true },
+        diffusionReverb: { bypass: false, mode: 'glass', architecture: 'compact', mix: 0.32, decay: 3.8, size: 0.55, diffusion: 0.45, damping: 0.3, width: 0.75 },
+      },
+      modulation: {
+        transport: { bpm: 112, playing: true, timeSignatureNumerator: 4, timeSignatureDenominator: 4 },
+        macros: [
+          {
+            id: 'macro1',
+            name: 'Escultura',
+            value: 0.35,
+            defaultValue: 0.35,
+            smoothingMs: 18,
+            assignments: [
+              { destinationId: 'morph.morph', min: 0.05, max: 0.95, invert: false, curve: 'smoothstep' },
+              { destinationId: 'diffusionReverb.mix', min: 0.15, max: 0.78, invert: false, curve: 'linear' },
+              { destinationId: 'diffusionReverb.diffusion', min: 0.25, max: 0.85, invert: false, curve: 'linear' },
+            ],
+          },
+        ],
+      },
+    }),
+  },
+  {
+    id: 'm61-memseq-morph-cadence',
+    milestone: 'm6_1',
+    name: 'M6.1: Memory Cadence Morph',
+    description: 'Memory Sequencer alterna M1→M2→M3 com transições envelopeMorph suaves em compasso de 4/4.',
+    usageInstructions: 'Experimente outros modos de transição na aba Sequencers (crossfade, magnitudeMorph, hold).',
+    recommendedStft: { fftSize: 2048, overlap: 4 },
+    factoryMemorySlots: { M1: 'organEnvelope', M2: 'minor9Chord', M3: 'crystallineBell' },
+    state: buildPresetState({
+      presetName: 'M6.1: Memory Cadence Morph',
+      global: { fftSize: 2048, overlap: 4, windowType: 'hann', dryWet: 1.0 },
+      modules: {
+        filter: { bypass: true },
+        morph: { bypass: false, source: 'memSeq', mode: 'envelope', morph: 0.72, outputComp: true },
+        pan: { bypass: false, mode: 'drift', width: 0.68, syncMode: 'sync', syncDivision: '1/2' },
+      },
+      modulation: {
+        transport: { bpm: 96, playing: true, timeSignatureNumerator: 4, timeSignatureDenominator: 4 },
+        memorySequencer: {
+          enabled: true,
+          division: '1/2',
+          length: 4,
+          direction: 'forward',
+          transitionMode: 'envelopeMorph',
+          crossfadeMs: 120,
+          emptySlotPolicy: 'hold',
+          steps: [
+            { slotId: 'M1', enabled: true, probability: 1 },
+            { slotId: 'M2', enabled: true, probability: 1 },
+            { slotId: 'M3', enabled: true, probability: 1 },
+            { slotId: 'M2', enabled: true, probability: 1 },
+          ],
+        },
+      },
+    }),
+  },
+  {
+    id: 'm61-oneshot-transient-bloom',
+    milestone: 'm6_1',
+    name: 'M6.1: One-Shot Transient Bloom',
+    description: 'Ataques detectados por Spectral Flux disparam um LFO One-Shot que expande o Mix de Infinite Bloom.',
+    usageInstructions: 'Ideal para bateria esparsa ou notas picadas; clique em "Disparar" ou envie áudio com transientes.',
+    recommendedStft: { fftSize: 1024, overlap: 4 },
+    state: buildPresetState({
+      presetName: 'M6.1: One-Shot Transient Bloom',
+      global: { fftSize: 1024, overlap: 4, windowType: 'hann', dryWet: 1.0 },
+      modules: {
+        filter: { bypass: true },
+        bloom: { bypass: false, mode: 'harmonic', mix: 0.35, decay: 5.5, diffusion: 0.65, damping: 0.4, attack: 0.04 },
+      },
+      modulation: {
+        transport: { bpm: 120, playing: true, timeSignatureNumerator: 4, timeSignatureDenominator: 4 },
+        spectralSources: { source: 'inputA', fluxSensitivity: 3.2, smoothingMs: 12 },
+        lfos: [
+          { id: 'lfo1', enabled: true, waveform: 'expFall', rateMode: 'oneShot', division: '1/2', depth: 1.0, polarity: 'unipolar', oneShotEndBehavior: 'returnRest' },
+        ],
+        routes: [
+          { id: 'r61_os_mix', enabled: true, sourceId: 'lfo1', destinationId: 'bloom.mix', depth: 0.55, curve: 'linear', polarity: 'unipolar', combineMode: 'additive' },
+        ],
+        triggers: [
+          { id: 't61_flux_os', enabled: true, source: 'spectralFluxThreshold', destination: 'lfo1Trigger', threshold: 0.35, hysteresis: 0.1, minRetriggerMs: 120, quantize: 'immediate' },
+        ],
+      },
+    }),
+  },
+  {
+    id: 'm61-swing-step-filter-arp',
+    milestone: 'm6_1',
+    name: 'M6.1: Swing Step Warp Arp',
+    description: 'Step Sequencer 2 com Swing e Glide modula Warp + Quantizer em andamento sincopado.',
+    usageInstructions: 'Desenhe novas alturas de passo na aba Sequencers → SEQ 2.',
+    recommendedStft: { fftSize: 1024, overlap: 4 },
+    state: buildPresetState({
+      presetName: 'M6.1: Swing Step Warp Arp',
+      global: { fftSize: 1024, overlap: 4, windowType: 'hann', dryWet: 1.0 },
+      modules: {
+        filter: { bypass: true },
+        quantizer: { bypass: false, root: 9, scale: 'minor9', depth: 0.85, sharpness: 0.7 },
+        warp: { bypass: false, mode: 'wave', amount: 0.0, pivotHz: 520, lfoRate: 0, mix: 0.9 },
+      },
+      modulation: {
+        transport: { bpm: 124, playing: true, timeSignatureNumerator: 4, timeSignatureDenominator: 4 },
+        stepSequencers: [
+          {},
+          {
+            id: 'seq2',
+            enabled: true,
+            division: '1/16',
+            length: 8,
+            direction: 'forward',
+            swing: 0.35,
+            globalGlide: 0.25,
+            steps: [
+              { value: 0.2, enabled: true, probability: 1, glide: 0 },
+              { value: 0.65, enabled: true, probability: 1, glide: 0.2 },
+              { value: 0.4, enabled: true, probability: 1, glide: 0 },
+              { value: 0.9, enabled: true, probability: 1, glide: 0.3 },
+              { value: 0.3, enabled: true, probability: 0.85, glide: 0 },
+              { value: 0.75, enabled: true, probability: 1, glide: 0 },
+              { value: 0.5, enabled: true, probability: 1, glide: 0.2 },
+              { value: 0.95, enabled: true, probability: 1, glide: 0 },
+            ],
+          },
+        ],
+        routes: [
+          { id: 'r61_seq2_warp', enabled: true, sourceId: 'seq2', destinationId: 'warp.amount', depth: 0.55, curve: 'linear', polarity: 'bipolar', combineMode: 'additive' },
+        ],
+      },
+    }),
+  },
+  {
+    id: 'm61-spectral-flatness-phase-cloud',
+    milestone: 'm6_1',
+    name: 'M6.1: Spectral Flatness Phase Cloud',
+    description: 'Consoantes e trechos ruidosos (Spectral Flatness) espalham fase e largura estéreo no Phase Mangler e Pan.',
+    usageInstructions: 'Cante, fale ou envie guitarra com palhetada forte: partes ruidosas abrem em nuvem estéreo.',
+    recommendedStft: { fftSize: 2048, overlap: 4 },
+    state: buildPresetState({
+      presetName: 'M6.1: Spectral Flatness Phase Cloud',
+      global: { fftSize: 2048, overlap: 4, windowType: 'hann', dryWet: 1.0 },
+      modules: {
+        filter: { bypass: true },
+        phase: { bypass: false, jitter: 0.15, crush: 0, zeroPhase: false },
+        pan: { bypass: false, mode: 'alternate', width: 0.35 },
+        diffusionReverb: { bypass: false, mode: 'cloud', architecture: 'compact', mix: 0.45, decay: 4.0, size: 0.6, diffusion: 0.4, damping: 0.4, width: 0.8 },
+      },
+      modulation: {
+        transport: { bpm: 100, playing: true, timeSignatureNumerator: 4, timeSignatureDenominator: 4 },
+        spectralSources: { source: 'inputA', smoothingMs: 30 },
+        routes: [
+          { id: 'r61_flat_jit', enabled: true, sourceId: 'spectralFlatness', destinationId: 'phase.jitter', depth: 0.75, curve: 'smoothstep', polarity: 'unipolar', combineMode: 'additive' },
+          { id: 'r61_flat_pan', enabled: true, sourceId: 'spectralFlatness', destinationId: 'pan.width', depth: 0.6, curve: 'linear', polarity: 'unipolar', combineMode: 'additive' },
+        ],
+      },
+    }),
+  },
+  {
+    id: 'm61-harmonic-midi-performance-rig',
+    milestone: 'm6_1',
+    name: 'M6.1: Live Macro Performance Rig',
+    description: 'Rig de palco completo: Resonator em Minor 9 + Spectral Delay Sync + Diffusion Reverb mapeados nos Macros 1–3.',
+    usageInstructions: 'Use FFT 1024/4x para resposta ágil ao vivo e controle Brilho (Macro 1), Espaço (Macro 2) e Eco (Macro 3).',
+    recommendedStft: { fftSize: 1024, overlap: 4 },
+    state: buildPresetState({
+      presetName: 'M6.1: Live Macro Performance Rig',
+      global: { fftSize: 1024, overlap: 4, windowType: 'hann', dryWet: 1.0 },
+      modules: {
+        filter: { bypass: true },
+        resonator: { bypass: false, mode: 'chord', root: 4, chord: 'minor9', excitation: 'continuous', mix: 0.45, decay: 2.2, resonance: 0.68, damping: 0.35, harmonicTilt: 0.1, spread: 0.65 },
+        delay: { bypass: false, syncMode: 'sync', syncDivision: '1/4', feedback: 0.38, spread: 0.15, mix: 0.28 },
+        diffusionReverb: { bypass: false, mode: 'harmonicSpace', architecture: 'compact', mix: 0.42, decay: 4.2, size: 0.65, diffusion: 0.62, damping: 0.4, width: 0.85 },
+      },
+      modulation: {
+        transport: { bpm: 116, playing: true, timeSignatureNumerator: 4, timeSignatureDenominator: 4 },
+        macros: [
+          {
+            id: 'macro1',
+            name: 'Ressonar',
+            value: 0.45,
+            defaultValue: 0.45,
+            smoothingMs: 15,
+            assignments: [
+              { destinationId: 'resonator.mix', min: 0, max: 0.9, invert: false, curve: 'linear' },
+              { destinationId: 'resonator.resonance', min: 0.2, max: 0.92, invert: false, curve: 'linear' },
+            ],
+          },
+          {
+            id: 'macro2',
+            name: 'Espaço',
+            value: 0.42,
+            defaultValue: 0.42,
+            smoothingMs: 15,
+            assignments: [
+              { destinationId: 'diffusionReverb.mix', min: 0.05, max: 0.88, invert: false, curve: 'linear' },
+              { destinationId: 'diffusionReverb.decay', min: 0.3, max: 0.85, invert: false, curve: 'linear' },
+            ],
+          },
+          {
+            id: 'macro3',
+            name: 'Ecos',
+            value: 0.28,
+            defaultValue: 0.28,
+            smoothingMs: 15,
+            assignments: [
+              { destinationId: 'delay.mix', min: 0, max: 0.78, invert: false, curve: 'linear' },
+              { destinationId: 'delay.feedback', min: 0.1, max: 0.82, invert: false, curve: 'linear' },
+            ],
+          },
+        ],
+        midiBindings: [
+          { id: 'midi_cc71_m1', channel: 0, messageType: 'cc', controller: 71, destination: 'macro1', mode: 'continuous', takeoverMode: 'pickup' },
+          { id: 'midi_cc74_m2', channel: 0, messageType: 'cc', controller: 74, destination: 'macro2', mode: 'continuous', takeoverMode: 'pickup' },
+        ],
+      },
+    }),
+  },
 ];
 
 /**
@@ -3284,6 +3570,10 @@ export const M5_PRESET_IDS = Object.freeze(
 
 export const M6_PRESET_IDS = Object.freeze(
   FACTORY_PRESETS.filter((p) => p.milestone === 'm6').map((p) => p.id)
+);
+
+export const M6_1_PRESET_IDS = Object.freeze(
+  FACTORY_PRESETS.filter((p) => p.milestone === 'm6_1').map((p) => p.id)
 );
 
 export function cloneState(state) {
