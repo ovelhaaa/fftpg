@@ -484,11 +484,11 @@ function smearChannel(mag, phase, numBins, chState, state, parameters, effective
     for (let k = startBin; k <= endBin; k++) {
       const rf = radFloatBins[k];
       if (rf > 0 && rf < 1.0) {
-        const om = 1.0 - rf;
-        freqOutScalar[k] = srcScalar[k] * om + freqOutScalar[k] * rf;
+        const w = useEnergy ? rf * rf : rf;
+        freqOutScalar[k] = srcScalar[k] * (1.0 - w) + freqOutScalar[k] * w;
         if (needComplex) {
-          freqOutRe[k] = srcRe[k] * om + freqOutRe[k] * rf;
-          freqOutIm[k] = srcIm[k] * om + freqOutIm[k] * rf;
+          freqOutRe[k] = srcRe[k] * (1.0 - rf) + freqOutRe[k] * rf;
+          freqOutIm[k] = srcIm[k] * (1.0 - rf) + freqOutIm[k] * rf;
         }
       }
     }
