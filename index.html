@@ -49,6 +49,7 @@
 
         <button type="button" id="btn-export-json" class="nav-action-btn">Exportar JSON</button>
         <button type="button" id="btn-import-json" class="nav-action-btn">Importar JSON</button>
+        <button type="button" id="btn-open-manual" class="nav-action-btn" title="Abrir Guia Interativo em Português">? Manual</button>
         <a href="./audition.html" id="link-audition-lab" class="nav-action-btn">Audition Lab</a>
         <input
           type="file"
@@ -82,6 +83,8 @@
         </button>
       </div>
     </header>
+
+    <section id="transport-bar" class="transport-bar" aria-label="Transport Global e Andamento Musical"></section>
 
     <div id="status-banner" class="status-banner" role="status" aria-live="polite" hidden>
       <span id="status-banner-text"></span>
@@ -744,7 +747,11 @@
           <div id="signal-flow-chain" class="flow-chain"></div>
         </div>
 
-        <!-- Reorderable 9-Module Spectral Rack (3x3 Desktop Grid) -->
+        <!-- M6.1 Performance Macros & Collapsible Modulation Lab -->
+        <section id="performance-macros" class="macros-panel" aria-label="Macros de Performance"></section>
+        <section id="modulation-lab" class="mod-lab" aria-label="Modulation Lab"></section>
+
+        <!-- Reorderable 19-Module Spectral Rack -->
         <div class="rack-header">
           <h2 class="panel-title">Cadeia Modular Espectral</h2>
           <span class="panel-meta">Arraste qualquer módulo pela alça ⋮⋮ para reordenar sem interromper o áudio</span>
@@ -758,6 +765,9 @@
         ></div>
       </section>
     </main>
+
+    <div id="manual-backdrop" class="manual-backdrop" hidden></div>
+    <aside id="manual-drawer" class="manual-drawer" hidden aria-label="Guia Interativo do Usuário"></aside>
 
     <script type="module" src="/src/main.js"></script>
   </body>

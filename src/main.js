@@ -20,6 +20,12 @@ import {
 } from './dsp/presets.js';
 import { ModularRackUI } from './ui/rack.js';
 import { SpectrumCanvas } from './ui/spectrum-canvas.js';
+import { TransportMacrosUI } from './ui/transport-macros.js';
+import { ModulationLabUI } from './ui/modulation-lab.js';
+import {
+  createDefaultModulationState,
+  mergeModulationPatch,
+} from './dsp/modulation/default-state.js';
 import {
   analyzeChainResources,
   formatResourceBytes,
@@ -47,6 +53,9 @@ function linearToPct(peak) {
 class SpectralLabApp {
   constructor() {
     this.state = createDefaultState();
+    if (!this.state.modulation) {
+      this.state.modulation = createDefaultModulationState();
+    }
     this.canvasViewMode = 'curves'; // 'curves' | 'waterfall'
     this.canvasEditMode = 'view'; // 'view' | 'filter' | 'delay' | 'pan'
     this.sampleRate = 48000;
@@ -178,6 +187,14 @@ class SpectralLabApp {
       memExportBtn: document.getElementById('btn-mem-export'),
       memImportBtn: document.getElementById('btn-mem-import'),
       memImportInput: document.getElementById('input-mem-import'),
+
+      // M6.1 UI containers
+      transportBar: document.getElementById('transport-bar'),
+      performanceMacros: document.getElementById('performance-macros'),
+      modulationLab: document.getElementById('modulation-lab'),
+      openManualBtn: document.getElementById('btn-open-manual'),
+      manualBackdrop: document.getElementById('manual-backdrop'),
+      manualDrawer: document.getElementById('manual-drawer'),
     };
     this.selectedMemorySlotId = 'M1';
     this.memoryBankSummary = null;
@@ -245,6 +262,34 @@ class SpectralLabApp {
       },
       onMidiStatus: (status) => {
         this.updateMidiStatusUi(status);
+      },
+      onModulationTelemetry: (telemetry) => {
+        this.handleModulationTelemetry(telemetry);
+      },
+      onModulationAck: (ack) => {
+        if (ack && !ack.ok && ack.error) {
+          this.showBanner(`Modulação: ${ack.error}`, true);
+        } else if (ack && ack.modulation) {
+          this.state.modulation = ack.modulation;
+          if (this.transportMacrosUI) this.transportMacrosUI.syncState(this.state.modulation);
+          if (this.modulationLabUI) this.modulationLabUI.syncState(this.state.modulation);
+        }
+      },
+      onMidiLearnStatus: (learnMsg) => {
+        if (this.modulationLabUI) {
+          this.modulationLabUI.setLearnStatus(learnMsg);
+        }
+        if (learnMsg && learnMsg.error) {
+          this.showBanner(`MIDI Learn: ${learnMsg.error}`, true);
+        } else if (learnMsg && learnMsg.learnedBinding) {
+          const b = learnMsg.learnedBinding;
+          if (this.state.modulation && Array.isArray(learnMsg.bindings)) {
+            this.state.modulation.midiBindings = learnMsg.bindings.map((x) => ({ ...x }));
+          }
+          this.showBanner(`MIDI aprendido: CC/Note #${b.controller} → ${b.destination}`);
+        } else if (learnMsg && learnMsg.learning) {
+          this.showBanner(`MIDI Learn armado para ${learnMsg.learnTarget} — mova um controle MIDI.`);
+        }
       },
       onSidechainFileEnded: () => {
         if (this.dom.scFilePlayBtn) this.dom.scFilePlayBtn.textContent = 'Play';
@@ -347,12 +392,25 @@ class SpectralLabApp {
           key === 'outputComp' ||
           key === 'stereoMode' ||
           key === 'envResolution' ||
+          key === 'syncMode' ||
+          key === 'syncDivision' ||
+          key === 'memorySlot' ||
           (moduleId === 'warp' && key === 'amount')
         ) {
           this.rackUI.syncState(this.state, this.canvasEditMode === 'view' ? null : this.canvasEditMode);
-          if (key === 'bypass' || key === 'source') {
+          if (key === 'bypass' || key === 'source' || key === 'memorySlot') {
             this.updateStftSpecs();
           }
+        }
+      },
+      onOpenModMatrixForDest: (destId) => {
+        if (this.modulationLabUI) {
+          this.modulationLabUI.openMatrixWithRouteForDestination(destId);
+        }
+      },
+      onOpenModuleHelp: (moduleId) => {
+        if (this.manualDrawer) {
+          this.manualDrawer.openTopic(`module:${moduleId}`);
         }
       },
       onSelectiveFreezeCapture: () => {
@@ -377,6 +435,80 @@ class SpectralLabApp {
       onFilterAction: (action) => this.applyFilterCurveAction(action),
       onDelayAction: (action) => this.applyDelayCurveAction(action),
       onPanAction: (action) => this.applyPanCurveAction(action),
+    });
+
+    this.transportMacrosUI = new TransportMacrosUI(
+      this.dom.transportBar,
+      this.dom.performanceMacros,
+      {
+        onTransportChange: (patch) => {
+          if (!this.state.modulation) this.state.modulation = createDefaultModulationState();
+          if (typeof patch.bpm === 'number') this.state.modulation.transport.bpm = patch.bpm;
+          if (typeof patch.playing === 'boolean') this.state.modulation.transport.playing = patch.playing;
+          if (typeof patch.timeSignatureNumerator === 'number') {
+            this.state.modulation.transport.timeSignatureNumerator = patch.timeSignatureNumerator;
+          }
+          if (typeof patch.timeSignatureDenominator === 'number') {
+            this.state.modulation.transport.timeSignatureDenominator = patch.timeSignatureDenominator;
+          }
+          this.engine.setTransport(patch);
+        },
+        onTapTempo: (timestampMs) => {
+          this.engine.tapTempo(timestampMs);
+        },
+        onMacroValueChange: (macroId, value, snap) => {
+          if (!this.state.modulation) this.state.modulation = createDefaultModulationState();
+          const m = this.state.modulation.macros?.find((x) => x.id === macroId);
+          if (m) m.value = value;
+          this.engine.setMacroValue(macroId, value, snap);
+        },
+        onMacroConfigChange: (macrosArray) => {
+          this.applyModulationPatchPatch({ macros: macrosArray });
+        },
+        onArmMidiLearn: (dest, opts) => {
+          this.engine.initMidi?.().catch(() => {});
+          this.engine.armMidiLearn(dest, opts);
+        },
+      }
+    );
+
+    this.modulationLabUI = new ModulationLabUI(this.dom.modulationLab, {
+      onModulationPatch: (patch) => {
+        this.applyModulationPatchPatch(patch);
+      },
+      onTriggerManual: (routeId) => {
+        this.engine.triggerManual(routeId);
+      },
+      onTriggerLfoOneShot: (lfoId) => {
+        if (!this.state.modulation) this.state.modulation = createDefaultModulationState();
+        const triggers = Array.isArray(this.state.modulation.triggers)
+          ? this.state.modulation.triggers
+          : [];
+        const dest = `${lfoId}Trigger`;
+        let route = triggers.find((r) => r.source === 'manual' && r.destination === dest && r.enabled !== false);
+        if (!route) {
+          route = {
+            id: `trig_manual_${lfoId}`,
+            enabled: true,
+            source: 'manual',
+            destination: dest,
+            quantize: 'immediate',
+          };
+          triggers.push(route);
+          this.applyModulationPatchPatch({ triggers });
+        }
+        this.engine.triggerManual(route.id);
+      },
+      onInitMidi: () => {
+        this.engine.initMidi().catch(() => {});
+      },
+      onArmMidiLearn: (dest, opts) => {
+        this.engine.initMidi?.().catch(() => {});
+        this.engine.armMidiLearn(dest, opts);
+      },
+      onCancelMidiLearn: () => {
+        this.engine.cancelMidiLearn();
+      },
     });
 
     this.populatePresetSelect();
@@ -867,6 +999,9 @@ class SpectralLabApp {
       this.dom.memBankStatus.textContent = `${summary.memory.occupiedSlots}/${summary.slotCount} · ${formatResourceBytes(summary.memory.occupiedDataBytes)}`;
     }
     this.renderMemoryBankSlots(summary);
+    if (this.modulationLabUI) {
+      this.modulationLabUI.setMemoryBankSummary(summary);
+    }
   }
 
   renderMemoryBankSlots(summary) {
@@ -991,6 +1126,9 @@ class SpectralLabApp {
   }
 
   updateMidiStatusUi(status) {
+    if (this.modulationLabUI) {
+      this.modulationLabUI.setMidiStatus(status);
+    }
     if (!this.dom.midiStatusLabel) return;
     if (!status || !status.supported) {
       this.dom.midiStatusLabel.textContent = 'MIDI: Indisponível';
@@ -1234,16 +1372,44 @@ class SpectralLabApp {
     card.textContent = `64 bandas log (20 Hz–20 kHz) · Pico ${maxDb >= 0 ? '+' : ''}${maxDb.toFixed(1)} dB · Mín ${minDb <= -59.5 ? '-∞' : `${minDb.toFixed(1)} dB`}${cutCount > 0 ? ` · ${cutCount} cortes` : ''}`;
   }
 
+  applyModulationPatchPatch(patch) {
+    this.state.modulation = mergeModulationPatch(
+      this.state.modulation || createDefaultModulationState(),
+      patch
+    );
+    this.engine.setModulationState(patch, { mode: 'patch' });
+    this.updateStftSpecs();
+  }
+
+  handleModulationTelemetry(telemetry) {
+    if (!telemetry) return;
+    if (this.transportMacrosUI) this.transportMacrosUI.updateTelemetry(telemetry);
+    if (this.modulationLabUI) this.modulationLabUI.updateTelemetry(telemetry);
+    if (this.rackUI) this.rackUI.updateEffectiveValues(telemetry);
+  }
+
   loadState(newState) {
     this.state = newState;
+    if (!this.state.modulation) {
+      this.state.modulation = createDefaultModulationState();
+    }
     this.engine.applyFullState(this.state);
     this.syncUiFromState();
   }
 
   syncUiFromState() {
+    if (!this.state.modulation) {
+      this.state.modulation = createDefaultModulationState();
+    }
     this.updateGlobalStftUi();
     this.canvas.syncCurves(this.state);
     this.rackUI.render(this.state, this.canvasEditMode === 'view' ? null : this.canvasEditMode);
+    if (this.transportMacrosUI) {
+      this.transportMacrosUI.syncState(this.state.modulation);
+    }
+    if (this.modulationLabUI) {
+      this.modulationLabUI.syncState(this.state.modulation);
+    }
   }
 
   updateGlobalStftUi() {
@@ -1302,6 +1468,9 @@ class SpectralLabApp {
       ) {
         this.updateMemoryBankUi(msg.memoryBank);
       }
+    }
+    if (msg.modulationTelemetry) {
+      this.handleModulationTelemetry(msg.modulationTelemetry);
     }
     if (this.dom.legendScB) {
       if (!this.canvas.showSidechainB) {

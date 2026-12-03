@@ -6,6 +6,92 @@
  */
 
 import { MODULE_META, NOTE_NAMES, QUANTIZER_SCALES } from '../dsp/presets.js';
+import { MUSICAL_DIVISIONS } from '../dsp/modulation/transport.js';
+import { getParameterModulationSpec } from '../dsp/registry/parameter-schema.js';
+
+const SLIDER_ID_TO_MOD_DEST = Object.freeze({
+  'ctrl-quant-depth': 'quantizer.depth',
+  'ctrl-quant-sharpness': 'quantizer.sharpness',
+  'ctrl-blur-attack': 'blur.attack',
+  'ctrl-blur-release': 'blur.release',
+  'ctrl-delay-feedback': 'delay.feedback',
+  'ctrl-delay-spread': 'delay.spread',
+  'ctrl-delay-mix': 'delay.mix',
+  'ctrl-pitch-semi': 'pitch.semitones',
+  'ctrl-pitch-freq': 'pitch.freqShift',
+  'ctrl-tracer-contrast': 'tracer.contrast',
+  'ctrl-dec-thresh': 'decimator.threshold',
+  'ctrl-dec-smooth': 'decimator.smooth',
+  'ctrl-phase-jitter': 'phase.jitter',
+  'ctrl-pan-width': 'pan.width',
+  'ctrl-pan-rate': 'pan.rate',
+  'ctrl-warp-amount': 'warp.amount',
+  'ctrl-warp-pivot': 'warp.pivotHz',
+  'ctrl-warp-lfo': 'warp.lfoDepth',
+  'ctrl-warp-mix': 'warp.mix',
+  'ctrl-voc-formant': 'vocoder.formantShift',
+  'ctrl-voc-release': 'vocoder.release',
+  'ctrl-voc-sibilance': 'vocoder.sibilance',
+  'ctrl-voc-mix': 'vocoder.mix',
+  'ctrl-math-amount': 'math.amount',
+  'ctrl-math-bgain': 'math.bGain',
+  'ctrl-math-maxgain': 'math.maxGain',
+  'ctrl-math-response': 'math.response',
+  'ctrl-math-fmin': 'math.freqMin',
+  'ctrl-math-fmax': 'math.freqMax',
+  'ctrl-morph-pos': 'morph.morph',
+  'ctrl-morph-bgain': 'morph.bGain',
+  'ctrl-morph-response': 'morph.response',
+  'ctrl-morph-maxgain': 'morph.maxGain',
+  'ctrl-morph-fmin': 'morph.freqMin',
+  'ctrl-morph-fmax': 'morph.freqMax',
+  'ctrl-contrast-amount': 'contrast.amount',
+  'ctrl-contrast-gamma': 'contrast.gamma',
+  'ctrl-contrast-width': 'contrast.width',
+  'ctrl-contrast-thresh': 'contrast.threshold',
+  'ctrl-contrast-maxgain': 'contrast.maxGain',
+  'ctrl-contrast-response': 'contrast.response',
+  'ctrl-contrast-fmin': 'contrast.freqMin',
+  'ctrl-contrast-fmax': 'contrast.freqMax',
+  'ctrl-sf-amount': 'selectiveFreeze.amount',
+  'ctrl-sf-fmin': 'selectiveFreeze.freqMin',
+  'ctrl-sf-fmax': 'selectiveFreeze.freqMax',
+  'ctrl-sf-thresh': 'selectiveFreeze.threshold',
+  'ctrl-sf-attack': 'selectiveFreeze.attack',
+  'ctrl-sf-release': 'selectiveFreeze.release',
+  'ctrl-sf-decay': 'selectiveFreeze.decay',
+  'ctrl-sf-diff': 'selectiveFreeze.diffusion',
+  'ctrl-bloom-mix': 'bloom.mix',
+  'ctrl-bloom-decay': 'bloom.decay',
+  'ctrl-bloom-diff': 'bloom.diffusion',
+  'ctrl-bloom-damp': 'bloom.damping',
+  'ctrl-bloom-capgain': 'bloom.captureGain',
+  'ctrl-bloom-attack': 'bloom.attack',
+  'ctrl-bloom-thresh': 'bloom.threshold',
+  'ctrl-bloom-maxe': 'bloom.maxEnergy',
+  'ctrl-res-mix': 'resonator.mix',
+  'ctrl-res-decay': 'resonator.decay',
+  'ctrl-res-res': 'resonator.resonance',
+  'ctrl-res-exgain': 'resonator.exciteGain',
+  'ctrl-res-damp': 'resonator.damping',
+  'ctrl-res-tilt': 'resonator.tilt',
+  'ctrl-res-spread': 'resonator.stereoSpread',
+  'ctrl-rev-mix': 'diffusionReverb.mix',
+  'ctrl-rev-decay': 'diffusionReverb.decay',
+  'ctrl-rev-density': 'diffusionReverb.density',
+  'ctrl-rev-diff': 'diffusionReverb.diffusion',
+  'ctrl-rev-damp': 'diffusionReverb.damping',
+  'ctrl-rev-width': 'diffusionReverb.width',
+  'ctrl-rev-attack': 'diffusionReverb.attack',
+  'ctrl-rev-mod': 'diffusionReverb.modulation',
+  'ctrl-fbm-mix': 'feedbackMatrix.mix',
+  'ctrl-fbm-fb': 'feedbackMatrix.feedback',
+  'ctrl-fbm-tr': 'feedbackMatrix.transfer',
+  'ctrl-fbm-diff': 'feedbackMatrix.diffusion',
+  'ctrl-fbm-damp': 'feedbackMatrix.damping',
+  'ctrl-fbm-exc': 'feedbackMatrix.excitation',
+  'ctrl-fbm-maxe': 'feedbackMatrix.maxEnergy',
+});
 
 function formatTimeMs(seconds) {
   if (seconds < 0.001) return '0 ms';
@@ -205,6 +291,15 @@ export class ModularRackUI {
           editBtn.setAttribute('aria-pressed', String(isEditing));
           editBtn.textContent = isEditing ? 'Editando' : 'Desenhar';
         }
+        const freeBtn = card.querySelector('[data-role="delay-sync-free"]');
+        const syncBtn = card.querySelector('[data-role="delay-sync-sync"]');
+        const isSync = mod.syncMode === 'sync';
+        if (freeBtn) freeBtn.classList.toggle('is-selected', !isSync);
+        if (syncBtn) syncBtn.classList.toggle('is-selected', isSync);
+        const divRow = card.querySelector('[data-role="delay-div-row"]');
+        if (divRow) divRow.style.display = isSync ? '' : 'none';
+        const divSel = card.querySelector('#ctrl-delay-sync-div');
+        if (divSel && divSel.value !== (mod.syncDivision || '1/8')) divSel.value = mod.syncDivision || '1/8';
       } else if (id === 'pitch') {
         const lockBtn = card.querySelector('[data-role="phase-lock-btn"]');
         if (lockBtn) {
@@ -239,6 +334,15 @@ export class ModularRackUI {
         if (curveBtn) curveBtn.classList.toggle('is-selected', mod.mode === 'curve');
         if (altBtn) altBtn.classList.toggle('is-selected', mod.mode === 'alternate');
         if (driftBtn) driftBtn.classList.toggle('is-selected', mod.mode === 'drift');
+        const freeBtn = card.querySelector('[data-role="pan-sync-free"]');
+        const syncBtn = card.querySelector('[data-role="pan-sync-sync"]');
+        const isSync = mod.syncMode === 'sync';
+        if (freeBtn) freeBtn.classList.toggle('is-selected', !isSync);
+        if (syncBtn) syncBtn.classList.toggle('is-selected', isSync);
+        const divRow = card.querySelector('[data-role="pan-div-row"]');
+        if (divRow) divRow.style.display = isSync && mod.mode === 'drift' ? '' : 'none';
+        const divSel = card.querySelector('#ctrl-pan-sync-div');
+        if (divSel && divSel.value !== (mod.syncDivision || '1/4')) divSel.value = mod.syncDivision || '1/4';
       } else if (id === 'warp') {
         const stretchBtn = card.querySelector('[data-role="warp-mode-stretch"]');
         const waveBtn = card.querySelector('[data-role="warp-mode-wave"]');
@@ -625,7 +729,16 @@ export class ModularRackUI {
         }
       });
 
-      headerActions.append(moveLeftBtn, moveRightBtn, bypassBtn);
+      const helpBtn = document.createElement('button');
+      helpBtn.type = 'button';
+      helpBtn.className = 'icon-btn card-help-btn';
+      helpBtn.dataset.role = 'help-btn';
+      helpBtn.title = `Guia do módulo ${meta.label}`;
+      helpBtn.setAttribute('aria-label', `Ajuda do módulo ${meta.label}`);
+      helpBtn.textContent = '?';
+      helpBtn.addEventListener('click', () => this.callbacks.onOpenModuleHelp?.(id));
+
+      headerActions.append(moveLeftBtn, moveRightBtn, helpBtn, bypassBtn);
       header.append(titleGroup, headerActions);
 
       const body = document.createElement('div');
@@ -661,9 +774,80 @@ export class ModularRackUI {
     }
   }
 
+  updateEffectiveValues(telemetry) {
+    if (!this.rackContainer) return;
+    const effMap = telemetry?.effectiveDestinations || {};
+    const rows = this.rackContainer.querySelectorAll('.control-row[data-mod-dest]');
+    for (const row of rows) {
+      const destId = row.dataset.modDest;
+      const entry = effMap[destId];
+      const marker = row.querySelector('[data-role="mod-marker"]');
+      const effBadge = row.querySelector('[data-role="mod-eff-badge"]');
+      const hookBtn = row.querySelector('[data-role="mod-hook-btn"]');
+      const input = row.querySelector('input[type="range"]');
+
+      if (!entry || !input) {
+        if (marker) marker.classList.remove('is-visible');
+        if (effBadge) effBadge.textContent = '';
+        if (hookBtn) hookBtn.classList.remove('is-modulated');
+        continue;
+      }
+
+      const effPhysical = Number(entry.effective);
+      let sliderVal = effPhysical;
+      if (input.id === 'ctrl-blur-attack' || input.id === 'ctrl-blur-release') {
+        sliderVal = timeSecToNorm(effPhysical);
+      } else if (input.id === 'ctrl-warp-pivot') {
+        sliderVal = pivotHzToNorm(effPhysical);
+      } else if (input.id === 'ctrl-voc-release') {
+        sliderVal = vocReleaseSecToNorm(effPhysical);
+      }
+      const min = Number(input.min);
+      const max = Number(input.max);
+      const span = max - min || 1;
+      const pct = Math.max(0, Math.min(100, ((sliderVal - min) / span) * 100));
+
+      if (marker) {
+        marker.style.left = `${pct.toFixed(1)}%`;
+        marker.classList.add('is-visible');
+      }
+      if (effBadge) {
+        effBadge.textContent = `→ ${row._formatFn ? row._formatFn(sliderVal) : effPhysical.toFixed(2)}`;
+      }
+      if (hookBtn) {
+        hookBtn.classList.add('is-modulated');
+      }
+    }
+
+    // Update Delay 2s Sync cap indicator if present
+    const clampBadge = this.rackContainer.querySelector('[data-role="delay-sync-clamp"]');
+    if (clampBadge) {
+      const ds = telemetry?.delaySync;
+      const isSync = this.state?.modules?.delay?.syncMode === 'sync';
+      if (isSync && ds && ds.isClampedByHistory) {
+        clampBadge.hidden = false;
+        clampBadge.textContent = `Limitado a 2.0 s (pedido ${(ds.requestedSyncSec || 0).toFixed(2)} s)`;
+      } else {
+        clampBadge.hidden = true;
+      }
+    }
+  }
+
   createSliderControl({ id, label, min, max, step, value, defaultValue, format, onInput }) {
     const row = document.createElement('div');
     row.className = 'control-row';
+    row._formatFn = format;
+
+    const destId = SLIDER_ID_TO_MOD_DEST[id] || null;
+    let isModulatable = false;
+    if (destId) {
+      const dot = destId.indexOf('.');
+      const spec = getParameterModulationSpec(destId.slice(0, dot), destId.slice(dot + 1));
+      isModulatable = Boolean(spec && spec.supported);
+      if (isModulatable) {
+        row.dataset.modDest = destId;
+      }
+    }
 
     const labelRow = document.createElement('div');
     labelRow.className = 'control-label-row';
@@ -673,11 +857,36 @@ export class ModularRackUI {
     labelEl.htmlFor = id;
     labelEl.textContent = label;
 
+    const rightWrap = document.createElement('div');
+    rightWrap.className = 'control-label-actions';
+
     const valEl = document.createElement('span');
     valEl.className = 'control-value';
     valEl.textContent = format(value);
+    rightWrap.appendChild(valEl);
 
-    labelRow.append(labelEl, valEl);
+    if (isModulatable) {
+      const effBadge = document.createElement('span');
+      effBadge.className = 'mod-effective-badge';
+      effBadge.dataset.role = 'mod-eff-badge';
+      rightWrap.appendChild(effBadge);
+
+      const modBtn = document.createElement('button');
+      modBtn.type = 'button';
+      modBtn.className = 'control-mod-hook';
+      modBtn.dataset.role = 'mod-hook-btn';
+      modBtn.textContent = '+Mod';
+      modBtn.title = `Criar ou editar modulação para ${destId}`;
+      modBtn.addEventListener('click', () => {
+        this.callbacks.onOpenModMatrixForDest?.(destId);
+      });
+      rightWrap.appendChild(modBtn);
+    }
+
+    labelRow.append(labelEl, rightWrap);
+
+    const sliderWrap = document.createElement('div');
+    sliderWrap.className = 'control-slider-wrap';
 
     const input = document.createElement('input');
     input.type = 'range';
@@ -701,7 +910,15 @@ export class ModularRackUI {
       onInput(defaultValue);
     });
 
-    row.append(labelRow, input);
+    sliderWrap.appendChild(input);
+    if (isModulatable) {
+      const marker = document.createElement('span');
+      marker.className = 'mod-effective-marker';
+      marker.dataset.role = 'mod-marker';
+      sliderWrap.appendChild(marker);
+    }
+
+    row.append(labelRow, sliderWrap);
     return row;
   }
 
@@ -945,6 +1162,50 @@ export class ModularRackUI {
           onInput: (v) => emit('mix', v),
         })
       );
+
+      const syncSeg = document.createElement('div');
+      syncSeg.className = 'seg-group seg-group-full';
+      const isSync = mod.syncMode === 'sync';
+      [
+        ['free', 'Free (Curva 0–2s)', 'delay-sync-free'],
+        ['sync', 'Sync BPM', 'delay-sync-sync'],
+      ].forEach(([val, lbl, role]) => {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.dataset.role = role;
+        b.className = `seg-btn${(isSync ? 'sync' : 'free') === val ? ' is-selected' : ''}`;
+        b.textContent = lbl;
+        b.addEventListener('click', () => emit('syncMode', val));
+        syncSeg.appendChild(b);
+      });
+      body.appendChild(syncSeg);
+
+      const divRow = document.createElement('div');
+      divRow.className = 'm3-select-row';
+      divRow.dataset.role = 'delay-div-row';
+      divRow.style.display = isSync ? '' : 'none';
+      const divLbl = document.createElement('label');
+      divLbl.className = 'control-label';
+      divLbl.htmlFor = 'ctrl-delay-sync-div';
+      divLbl.textContent = 'Divisão Musical';
+      const divSel = document.createElement('select');
+      divSel.id = 'ctrl-delay-sync-div';
+      MUSICAL_DIVISIONS.forEach((d) => {
+        const opt = document.createElement('option');
+        opt.value = d;
+        opt.textContent = d;
+        opt.selected = (mod.syncDivision || '1/8') === d;
+        divSel.appendChild(opt);
+      });
+      divSel.addEventListener('change', () => emit('syncDivision', divSel.value));
+      divRow.append(divLbl, divSel);
+      body.appendChild(divRow);
+
+      const clampBadge = document.createElement('span');
+      clampBadge.className = 'badge-warn';
+      clampBadge.dataset.role = 'delay-sync-clamp';
+      clampBadge.hidden = true;
+      body.appendChild(clampBadge);
 
       const btnRow = document.createElement('div');
       btnRow.className = 'control-btn-row';
@@ -1236,6 +1497,44 @@ export class ModularRackUI {
           onInput: (v) => emit('rate', v),
         })
       );
+
+      const panSyncSeg = document.createElement('div');
+      panSyncSeg.className = 'seg-group seg-group-full';
+      const panIsSync = mod.syncMode === 'sync';
+      [
+        ['free', 'Drift Free (Hz)', 'pan-sync-free'],
+        ['sync', 'Drift Sync (BPM)', 'pan-sync-sync'],
+      ].forEach(([val, lbl, role]) => {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.dataset.role = role;
+        b.className = `seg-btn${(panIsSync ? 'sync' : 'free') === val ? ' is-selected' : ''}`;
+        b.textContent = lbl;
+        b.addEventListener('click', () => emit('syncMode', val));
+        panSyncSeg.appendChild(b);
+      });
+      body.appendChild(panSyncSeg);
+
+      const panDivRow = document.createElement('div');
+      panDivRow.className = 'm3-select-row';
+      panDivRow.dataset.role = 'pan-div-row';
+      panDivRow.style.display = panIsSync && mod.mode === 'drift' ? '' : 'none';
+      const panDivLbl = document.createElement('label');
+      panDivLbl.className = 'control-label';
+      panDivLbl.htmlFor = 'ctrl-pan-sync-div';
+      panDivLbl.textContent = 'Divisão Drift';
+      const panDivSel = document.createElement('select');
+      panDivSel.id = 'ctrl-pan-sync-div';
+      MUSICAL_DIVISIONS.forEach((d) => {
+        const opt = document.createElement('option');
+        opt.value = d;
+        opt.textContent = d;
+        opt.selected = (mod.syncDivision || '1/4') === d;
+        panDivSel.appendChild(opt);
+      });
+      panDivSel.addEventListener('change', () => emit('syncDivision', panDivSel.value));
+      panDivRow.append(panDivLbl, panDivSel);
+      body.appendChild(panDivRow);
 
       const btnRow = document.createElement('div');
       btnRow.className = 'control-btn-row';
@@ -1543,6 +1842,7 @@ export class ModularRackUI {
         ['M6', 'Memory M6'],
         ['M7', 'Memory M7'],
         ['M8', 'Memory M8'],
+        ['memSeq', 'Memory Sequencer (memSeq)'],
       ].forEach(([val, text]) => {
         const opt = document.createElement('option');
         opt.value = val;
@@ -1802,6 +2102,7 @@ export class ModularRackUI {
         ['M6', 'Memory M6'],
         ['M7', 'Memory M7'],
         ['M8', 'Memory M8'],
+        ['memSeq', 'Memory Sequencer (memSeq)'],
       ].forEach(([val, text]) => {
         const opt = document.createElement('option');
         opt.value = val;
@@ -2764,10 +3065,10 @@ export class ModularRackUI {
       memLabel.textContent = 'Memory Slot';
       const memSel = document.createElement('select');
       memSel.id = 'ctrl-res-mem';
-      ['M1', 'M2', 'M3', 'M4', 'M5', 'M6', 'M7', 'M8'].forEach((slotId) => {
+      ['M1', 'M2', 'M3', 'M4', 'M5', 'M6', 'M7', 'M8', 'memSeq'].forEach((slotId) => {
         const opt = document.createElement('option');
         opt.value = slotId;
-        opt.textContent = slotId;
+        opt.textContent = slotId === 'memSeq' ? 'Memory Sequencer (memSeq)' : slotId;
         opt.selected = mod.memorySlot === slotId;
         memSel.appendChild(opt);
       });

@@ -20,15 +20,15 @@ const SPEC_DB_MAX = 6;
 const WF_SLICE_PX = 2;
 
 /**
- * Builds a 256-entry scientific colormap LUT:
- * Deep obsidian (#07090e) -> Indigo (#1e1b4b) -> Cyan (#22d3ee) -> Amber (#f59e0b) -> Warm peak white (#fef3c7)
+ * Builds a 256-entry charcoal-amber-orange scientific colormap LUT:
+ * Deep charcoal (#171a21) -> Warm slate (#383e4e) -> Burnt orange (#c2410c) -> Bright orange (#f97316) -> Warm peak gold (#fef3c7)
  */
 function buildWaterfallLut() {
   const stops = [
-    { pos: 0.0, r: 7, g: 9, b: 14 },
-    { pos: 0.24, r: 30, g: 27, b: 75 },
-    { pos: 0.56, r: 34, g: 211, b: 238 },
-    { pos: 0.84, r: 245, g: 158, b: 11 },
+    { pos: 0.0, r: 23, g: 26, b: 33 },
+    { pos: 0.24, r: 56, g: 62, b: 78 },
+    { pos: 0.56, r: 194, g: 65, b: 12 },
+    { pos: 0.84, r: 249, g: 115, b: 22 },
     { pos: 1.0, r: 254, g: 243, b: 199 },
   ];
 
@@ -160,7 +160,7 @@ export class SpectrumCanvas {
     this.wfCanvas.height = h;
 
     if (this.wfCtx) {
-      this.wfCtx.fillStyle = '#07090e';
+      this.wfCtx.fillStyle = '#171a21';
       this.wfCtx.fillRect(0, 0, w, h);
       if (prevSnapshot) {
         this.wfCtx.drawImage(prevSnapshot, 0, 0, prevSnapshot.width, prevSnapshot.height, 0, 0, w, h);
@@ -617,12 +617,12 @@ export class SpectrumCanvas {
     const box = this.getPlotBox();
     const isWaterfall = this.viewMode === 'waterfall';
 
-    // Deep obsidian oscilloscope screen background
-    ctx.fillStyle = '#07090e';
+    // Dark charcoal oscilloscope screen background
+    ctx.fillStyle = '#171a21';
     ctx.fillRect(0, 0, w, h);
 
     // Subtle recessed plot region
-    ctx.fillStyle = '#0a0d14';
+    ctx.fillStyle = '#1b1f27';
     ctx.fillRect(box.x, box.y, box.w, box.h);
 
     // In Waterfall mode, paint the scrolling 2D spectrogram underneath the graticule & curves
@@ -729,10 +729,10 @@ export class SpectrumCanvas {
       const barH = Math.max(40, box.h - 16);
       const grad = ctx.createLinearGradient(0, barY, 0, barY + barH);
       grad.addColorStop(0.0, '#fef3c7');
-      grad.addColorStop(0.18, '#f59e0b');
-      grad.addColorStop(0.46, '#22d3ee');
-      grad.addColorStop(0.76, '#1e1b4b');
-      grad.addColorStop(1.0, '#07090e');
+      grad.addColorStop(0.18, '#f97316');
+      grad.addColorStop(0.46, '#c2410c');
+      grad.addColorStop(0.76, '#383e4e');
+      grad.addColorStop(1.0, '#171a21');
       ctx.fillStyle = grad;
       ctx.fillRect(barX, barY, barW, barH);
       ctx.strokeStyle = 'rgba(148, 163, 184, 0.25)';
@@ -827,11 +827,11 @@ export class SpectrumCanvas {
       const tw = ctx.measureText(hudText).width;
       const hudX = box.x + box.w - tw - 22;
       const hudY = box.y + 10;
-      ctx.fillStyle = 'rgba(9, 11, 16, 0.9)';
+      ctx.fillStyle = 'rgba(23, 26, 33, 0.94)';
       ctx.fillRect(hudX, hudY, tw + 14, 22);
       ctx.strokeStyle = 'rgba(148, 163, 184, 0.28)';
       ctx.strokeRect(hudX + 0.5, hudY + 0.5, tw + 13, 21);
-      ctx.fillStyle = '#e2e8f0';
+      ctx.fillStyle = '#f4f4f6';
       ctx.textAlign = 'left';
       ctx.textBaseline = 'middle';
       ctx.fillText(hudText, hudX + 7, hudY + 11.5);
@@ -840,7 +840,7 @@ export class SpectrumCanvas {
     ctx.restore();
 
     // Crisp outer plot border
-    ctx.strokeStyle = '#232a3b';
+    ctx.strokeStyle = '#343b49';
     ctx.lineWidth = 1;
     ctx.strokeRect(box.x + 0.5, box.y + 0.5, box.w - 1, box.h - 1);
   }
@@ -879,9 +879,9 @@ export class SpectrumCanvas {
       ctx.lineTo(box.x, box.y + box.h);
       ctx.closePath();
       const grad = ctx.createLinearGradient(0, box.y, 0, box.y + box.h);
-      grad.addColorStop(0, 'rgba(34, 211, 238, 0.26)');
-      grad.addColorStop(0.7, 'rgba(34, 211, 238, 0.06)');
-      grad.addColorStop(1, 'rgba(34, 211, 238, 0.0)');
+      grad.addColorStop(0, 'rgba(249, 115, 22, 0.28)');
+      grad.addColorStop(0.7, 'rgba(249, 115, 22, 0.06)');
+      grad.addColorStop(1, 'rgba(249, 115, 22, 0.0)');
       ctx.fillStyle = grad;
       ctx.fill();
       ctx.restore();
@@ -893,7 +893,7 @@ export class SpectrumCanvas {
         if (i === 0) ctx.moveTo(x, y);
         else ctx.lineTo(x, y);
       }
-      ctx.strokeStyle = '#22d3ee';
+      ctx.strokeStyle = '#f97316';
       ctx.lineWidth = 1.8;
       ctx.stroke();
     } else {
