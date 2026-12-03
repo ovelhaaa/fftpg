@@ -13,7 +13,7 @@
 
 import { MEMORY_SLOT_IDS } from './spectral-memory-bank.js';
 
-export const SPECTRAL_SOURCE_IDS = Object.freeze(['liveB', ...MEMORY_SLOT_IDS, 'memSeq']);
+export const SPECTRAL_SOURCE_IDS = Object.freeze(['liveB', ...MEMORY_SLOT_IDS, 'memSeq', 'loopOut']);
 
 /**
  * Allocates a reusable source descriptor once during module prepare().
@@ -94,6 +94,48 @@ export function resolveSpectralSource(sourceId, frame, memoryBank, outDesc, memo
     outDesc.phaseR = seqDesc.phaseR;
     outDesc.instantaneousFrequency = seqDesc.instantaneousFrequency;
     outDesc.instantaneousFrequencyR = seqDesc.instantaneousFrequencyR;
+    return outDesc;
+  }
+
+  if (id === 'loopOut') {
+    outDesc.isLiveSidechain = false;
+    const loopDesc = (frame && frame.looperOutputDescriptor) || null;
+    outDesc.sourceIdentity = loopDesc && loopDesc.sourceIdentity ? loopDesc.sourceIdentity : 'loopOut:empty';
+    outDesc.contentRevision = loopDesc ? (loopDesc.contentRevision ?? loopDesc.revision ?? 0) : 0;
+    outDesc.transitionProgress = 1.0;
+    outDesc.transitioning = false;
+    outDesc.phaseCompatible = Boolean(loopDesc && loopDesc.phaseCompatible);
+    if (!loopDesc || !loopDesc.valid) {
+      outDesc.available = false;
+      outDesc.valid = false;
+      outDesc.silent = true;
+      outDesc.revision = loopDesc ? (loopDesc.revision || 0) : 0;
+      outDesc.representation = loopDesc ? loopDesc.representation : 'complex';
+      outDesc.channels = 2;
+      outDesc.hasPhase = false;
+      outDesc.hasInstantFreq = false;
+      outDesc.magnitude = null;
+      outDesc.magnitudeR = null;
+      outDesc.phase = null;
+      outDesc.phaseR = null;
+      outDesc.instantaneousFrequency = null;
+      outDesc.instantaneousFrequencyR = null;
+      return outDesc;
+    }
+    outDesc.available = Boolean(loopDesc.available);
+    outDesc.valid = Boolean(loopDesc.valid);
+    outDesc.silent = Boolean(loopDesc.silent);
+    outDesc.revision = loopDesc.revision || 0;
+    outDesc.representation = loopDesc.representation || 'complex';
+    outDesc.channels = loopDesc.channels || 2;
+    outDesc.hasPhase = Boolean(loopDesc.hasPhase);
+    outDesc.hasInstantFreq = Boolean(loopDesc.hasInstantFreq);
+    outDesc.magnitude = loopDesc.magnitude;
+    outDesc.magnitudeR = loopDesc.magnitudeR || loopDesc.magnitude;
+    outDesc.phase = loopDesc.phase;
+    outDesc.phaseR = loopDesc.phaseR || loopDesc.phase;
+    outDesc.instantaneousFrequency = loopDesc.instantaneousFrequency || null;
+    outDesc.instantaneousFrequencyR = loopDesc.instantaneousFrequencyR || null;
     return outDesc;
   }
 

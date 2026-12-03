@@ -28,6 +28,11 @@ import { bloomModule } from '../modules/bloom.js';
 import { resonatorModule } from '../modules/resonator.js';
 import { diffusionReverbModule } from '../modules/diffusion-reverb.js';
 import { feedbackMatrixModule } from '../modules/feedback-matrix.js';
+import { granulatorModule } from '../modules/granulator.js';
+import { looperModule } from '../modules/looper.js';
+import { smearModule } from '../modules/smear.js';
+import { scramblerModule } from '../modules/scrambler.js';
+import { harmonizerModule } from '../modules/harmonizer.js';
 import { VALID_MODULE_IDS } from './parameter-schema.js';
 
 const ORDERED_MODULES = Object.freeze([
@@ -50,6 +55,11 @@ const ORDERED_MODULES = Object.freeze([
   resonatorModule,
   diffusionReverbModule,
   feedbackMatrixModule,
+  granulatorModule,
+  looperModule,
+  smearModule,
+  scramblerModule,
+  harmonizerModule,
 ]);
 
 const MODULE_MAP = new Map();
@@ -118,9 +128,13 @@ export const MODULE_REGISTRY = Object.freeze({
     const activeModules = [];
     const sidechainConsumers = [];
     const memorySlotsUsed = [];
+    const timelineConsumers = [];
+    const loopOutConsumers = [];
     let usesSidechain = false;
     let usesPhaseVocoder = false;
     let usesStochastic = false;
+    let usesTimeline = false;
+    let usesLoopOut = false;
     let statefulCount = 0;
 
     const addMemSlot = (slotId) => {
@@ -159,7 +173,10 @@ export const MODULE_REGISTRY = Object.freeze({
       }
       if (p && typeof p.source === 'string') {
         if (p.source === 'memSeq') collectMemSeqSlots();
-        else addMemSlot(p.source);
+        else if (p.source === 'loopOut') {
+          usesLoopOut = true;
+          if (!loopOutConsumers.includes(id)) loopOutConsumers.push(id);
+        } else addMemSlot(p.source);
       }
       if (id === 'resonator' && p && p.mode === 'memory' && typeof p.memorySlot === 'string') {
         if (p.memorySlot === 'memSeq') collectMemSeqSlots();
@@ -168,7 +185,11 @@ export const MODULE_REGISTRY = Object.freeze({
       if (id === 'feedbackMatrix' && p && typeof p.memorySlot === 'string') {
         addMemSlot(p.memorySlot);
       }
-      if (id === 'pitch' || id === 'warp') usesPhaseVocoder = true;
+      if (mod.descriptor.usesTimeline) {
+        usesTimeline = true;
+        if (!timelineConsumers.includes(id)) timelineConsumers.push(id);
+      }
+      if (id === 'pitch' || id === 'warp' || id === 'harmonizer') usesPhaseVocoder = true;
       if (mod.descriptor.stochastic) usesStochastic = true;
       if (mod.descriptor.stateful) statefulCount++;
     }
@@ -212,6 +233,10 @@ export const MODULE_REGISTRY = Object.freeze({
       sidechainFftCount: usesSidechain ? 1 : 0,
       usesMemoryBank: memorySlotsUsed.length > 0 || usesMemSeqDirect,
       memorySlotsUsed,
+      usesTimeline,
+      timelineConsumers,
+      usesLoopOut,
+      loopOutConsumers,
       usesPhaseVocoder,
       usesStochastic,
       statefulCount,

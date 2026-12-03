@@ -21,6 +21,11 @@ import { BLOOM_PARAM_SPECS } from '../modules/bloom.js';
 import { RESONATOR_PARAM_SPECS } from '../modules/resonator.js';
 import { DIFFUSION_REVERB_PARAM_SPECS } from '../modules/diffusion-reverb.js';
 import { FEEDBACK_MATRIX_PARAM_SPECS } from '../modules/feedback-matrix.js';
+import { GRANULATOR_PARAM_SPECS } from '../modules/granulator.js';
+import { LOOPER_PARAM_SPECS } from '../modules/looper.js';
+import { SMEAR_PARAM_SPECS } from '../modules/smear.js';
+import { SCRAMBLER_PARAM_SPECS } from '../modules/scrambler.js';
+import { HARMONIZER_PARAM_SPECS } from '../modules/harmonizer.js';
 
 export const LEGACY_M2_MODULE_IDS = Object.freeze([
   'filter',
@@ -49,11 +54,20 @@ export const LEGACY_M4_MODULE_IDS = Object.freeze([
   'bloom',
 ]);
 
-export const VALID_MODULE_IDS = Object.freeze([
+export const LEGACY_M5_MODULE_IDS = Object.freeze([
   ...LEGACY_M4_MODULE_IDS,
   'resonator',
   'diffusionReverb',
   'feedbackMatrix',
+]);
+
+export const VALID_MODULE_IDS = Object.freeze([
+  ...LEGACY_M5_MODULE_IDS,
+  'granulator',
+  'looper',
+  'smear',
+  'scrambler',
+  'harmonizer',
 ]);
 
 export const STATEFUL_MODULE_IDS = Object.freeze([
@@ -72,6 +86,11 @@ export const STATEFUL_MODULE_IDS = Object.freeze([
   'resonator',
   'diffusionReverb',
   'feedbackMatrix',
+  'granulator',
+  'looper',
+  'smear',
+  'scrambler',
+  'harmonizer',
 ]);
 
 export const QUANTIZER_SCALES = Object.freeze({
@@ -827,6 +846,11 @@ export const MODULE_PARAM_SPECS = Object.freeze({
   resonator: RESONATOR_PARAM_SPECS,
   diffusionReverb: DIFFUSION_REVERB_PARAM_SPECS,
   feedbackMatrix: FEEDBACK_MATRIX_PARAM_SPECS,
+  granulator: GRANULATOR_PARAM_SPECS,
+  looper: LOOPER_PARAM_SPECS,
+  smear: SMEAR_PARAM_SPECS,
+  scrambler: SCRAMBLER_PARAM_SPECS,
+  harmonizer: HARMONIZER_PARAM_SPECS,
 });
 
 export const PARAM_SPECS = Object.freeze({
@@ -1101,6 +1125,51 @@ const CONTINUOUS_SAFE_DESTS = new Set([
   'feedbackMatrix.excitation',
   'feedbackMatrix.maxEnergy',
   'feedbackMatrix.mix',
+  'granulator.mix',
+  'granulator.grainSizeMs',
+  'granulator.density',
+  'granulator.position',
+  'granulator.positionJitter',
+  'granulator.rate',
+  'granulator.reverseProb',
+  'granulator.pitchSemitones',
+  'granulator.pitchJitter',
+  'granulator.spread',
+  'granulator.grainGain',
+  'looper.mix',
+  'looper.speed',
+  'looper.seamMs',
+  'looper.overdubGain',
+  'looper.feedback',
+  'looper.loopStart',
+  'looper.loopEnd',
+  'smear.amount',
+  'smear.freqWidth',
+  'smear.lowWidth',
+  'smear.highWidth',
+  'smear.timeWidth',
+  'smear.transientProtection',
+  'smear.mix',
+  'scrambler.amount',
+  'scrambler.rate',
+  'scrambler.transitionMs',
+  'scrambler.mix',
+  'harmonizer.v1Fine',
+  'harmonizer.v2Fine',
+  'harmonizer.v3Fine',
+  'harmonizer.v4Fine',
+  'harmonizer.v1Gain',
+  'harmonizer.v2Gain',
+  'harmonizer.v3Gain',
+  'harmonizer.v4Gain',
+  'harmonizer.v1Pan',
+  'harmonizer.v2Pan',
+  'harmonizer.v3Pan',
+  'harmonizer.v4Pan',
+  'harmonizer.transientProtection',
+  'harmonizer.formantPreserve',
+  'harmonizer.dryLevel',
+  'harmonizer.mix',
 ]);
 
 // Category B — Continuous Qualified (requires bounded coefficient updates on supported cadence)
@@ -1135,6 +1204,17 @@ const CONTINUOUS_QUALIFIED_DESTS = new Set([
   'diffusionReverb.damping',
   'diffusionReverb.density',
   'feedbackMatrix.damping',
+  'granulator.freqMin',
+  'granulator.freqMax',
+  'smear.freqMin',
+  'smear.freqMax',
+  'scrambler.freqMin',
+  'scrambler.freqMax',
+  'harmonizer.v1Semitones',
+  'harmonizer.v2Semitones',
+  'harmonizer.v3Semitones',
+  'harmonizer.v4Semitones',
+  'harmonizer.glideMs',
 ]);
 
 // Category C — Event Only (discrete / retuning / topology-altering numeric params excluded from continuous mod)
@@ -1153,6 +1233,11 @@ const EVENT_ONLY_DESTS = new Set([
   'diffusionReverb.preDelay',
   'feedbackMatrix.interval',
   'feedbackMatrix.center',
+  'granulator.seed',
+  'looper.fixedLengthSec',
+  'looper.musicalLength',
+  'scrambler.groupSize',
+  'scrambler.seed',
 ]);
 
 const EXPONENTIAL_DOMAIN_KEYS = new Set([
@@ -1166,12 +1251,17 @@ const EXPONENTIAL_DOMAIN_KEYS = new Set([
   'preDelay',
   'rate',
   'lfoRate',
+  'grainSizeMs',
+  'density',
+  'glideMs',
+  'transitionMs',
 ]);
 
 const DISCRETE_EVENT_KEYS = new Set([
   'root',
   'octave',
   'chord',
+  'chordPreset',
   'scale',
   'memorySlot',
   'source',
@@ -1180,6 +1270,7 @@ const DISCRETE_EVENT_KEYS = new Set([
   'phaseMode',
   'freeze',
   'hold',
+  'holdHistory',
   'invert',
   'zeroPhase',
   'phaseLock',
@@ -1188,6 +1279,29 @@ const DISCRETE_EVENT_KEYS = new Set([
   'syncDivision',
   'envResolution',
   'envSmooth',
+  'capacityProfile',
+  'positionMode',
+  'reverse',
+  'envelope',
+  'bandMode',
+  'stereoMode',
+  'voiceSteal',
+  'lengthMode',
+  'quantize',
+  'quantizeDivision',
+  'direction',
+  'overdubMode',
+  'pitchMode',
+  'kernel',
+  'energyMode',
+  'groupingMode',
+  'evolution',
+  'transientMode',
+  'normMode',
+  'v1Enabled',
+  'v2Enabled',
+  'v3Enabled',
+  'v4Enabled',
 ]);
 
 /**

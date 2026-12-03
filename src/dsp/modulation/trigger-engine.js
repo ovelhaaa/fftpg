@@ -67,6 +67,18 @@ export const TRIGGER_DESTINATIONS = Object.freeze([
   'seq1Reset',
   'seq2Reset',
   'memSeqReset',
+  'granulatorSpawn',
+  'granulatorHold',
+  'granulatorClear',
+  'looperRecord',
+  'looperPlay',
+  'looperStop',
+  'looperOverdub',
+  'looperClear',
+  'looperReverse',
+  'looperRestart',
+  'looperCaptureMemory',
+  'scramblerReseed',
 ]);
 
 export const TRIGGER_QUANTIZE_MODES = Object.freeze([
@@ -84,6 +96,9 @@ const EXPENSIVE_DEST_MIN_MS = Object.freeze({
   resonatorClear: 80,
   reverbClear: 80,
   feedbackMatrixClear: 80,
+  granulatorClear: 80,
+  looperClear: 80,
+  looperCaptureMemory: 120,
 });
 
 export class MusicalTriggerEngine {
