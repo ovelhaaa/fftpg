@@ -245,6 +245,11 @@ export function analyzeChainResources(configOrSampleRate, stateOrIR, options = {
     (options && options.memoryBank) ||
     (configOrSampleRate && typeof configOrSampleRate === 'object' && configOrSampleRate.memoryBank) ||
     null;
+  const moduleStates =
+    (options && options.moduleStates) ||
+    (options && options.processor && options.processor.moduleStates) ||
+    (configOrSampleRate && typeof configOrSampleRate === 'object' && configOrSampleRate.moduleStates) ||
+    null;
   const liveBankUsage =
     liveMemoryBank && typeof liveMemoryBank.estimateMemoryUsage === 'function'
       ? liveMemoryBank.estimateMemoryUsage()
@@ -271,7 +276,8 @@ export function analyzeChainResources(configOrSampleRate, stateOrIR, options = {
     const modDef = MODULE_REGISTRY.get(id);
     const params = modulesParams[id];
     const active = !params.bypass;
-    const est = modDef.estimateResources(config, params);
+    const runtimeState = moduleStates ? moduleStates[id] : null;
+    const est = modDef.estimateResources(config, params, runtimeState);
 
     const persistentBytes = est.persistentBytes || 0;
     const scratchBytes = est.scratchBytes || 0;
@@ -401,6 +407,14 @@ export function analyzeChainResources(configOrSampleRate, stateOrIR, options = {
     granRep && granRep.details && granRep.details.allocated ? granRep.details.timelineBytes || 0 : 0;
   const loopAllocatedTimelineBytes =
     loopRep && loopRep.details && loopRep.details.allocated ? loopRep.details.timelineBytes || 0 : 0;
+  const granActiveTimelineBytes =
+    granRep && granRep.active && granRep.details && granRep.details.allocated ? granRep.details.timelineBytes || 0 : 0;
+  const loopActiveTimelineBytes =
+    loopRep && loopRep.active && loopRep.details && loopRep.details.allocated ? loopRep.details.timelineBytes || 0 : 0;
+  const granRetainedBytes = (granRep && granRep.details && granRep.details.retainedBytes) || 0;
+  const loopRetainedBytes = (loopRep && loopRep.details && loopRep.details.retainedBytes) || 0;
+  const granOccupiedBytes = (granRep && granRep.details && granRep.details.occupiedBytes) || 0;
+  const loopOccupiedBytes = (loopRep && loopRep.details && loopRep.details.occupiedBytes) || 0;
   const granProjectedTimelineBytes =
     granRep && granRep.details ? granRep.details.projectedTimelineBytes || 0 : 0;
   const loopProjectedTimelineBytes =
@@ -408,6 +422,8 @@ export function analyzeChainResources(configOrSampleRate, stateOrIR, options = {
   const voicePoolsBytes =
     granRep && granRep.details && granRep.details.allocated ? granRep.details.voicePoolBytes || 0 : 0;
   const activeTimelinesCount = (granRep?.active ? 1 : 0) + (loopRep?.active ? 1 : 0);
+  const allocatedTimelinesCount =
+    (granRep?.details?.allocated ? 1 : 0) + (loopRep?.details?.allocated ? 1 : 0);
 
   return {
     config,
@@ -422,10 +438,15 @@ export function analyzeChainResources(configOrSampleRate, stateOrIR, options = {
       paramCurvesRuntimeBytes,
       timelines: {
         allocatedBytes: granAllocatedTimelineBytes + loopAllocatedTimelineBytes,
+        activeBytes: granActiveTimelineBytes + loopActiveTimelineBytes,
+        retainedBytes: granRetainedBytes + loopRetainedBytes,
+        occupiedBytes: granOccupiedBytes + loopOccupiedBytes,
         projectedBytes: granProjectedTimelineBytes + loopProjectedTimelineBytes,
+        specializedBytes: granActiveTimelineBytes + loopActiveTimelineBytes,
         voicePoolsBytes,
+        allocatedCount: allocatedTimelinesCount,
         activeConsumersCount: activeTimelinesCount,
-        independentHistoriesCount: activeTimelinesCount,
+        independentHistoriesCount: Math.max(allocatedTimelinesCount, activeTimelinesCount),
         sharedHistoriesCount: 0,
         granulator: granRep ? granRep.details : null,
         looper: loopRep ? loopRep.details : null,

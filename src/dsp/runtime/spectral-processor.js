@@ -112,6 +112,7 @@ export class SpectralProcessor {
     this.frameIndex = 0;
     this.scFrameIndex = -1;
     this.scConnected = false;
+    this._prevScConnected = false;
     this.sidechainRequired = false;
     this.visScValid = false;
 
@@ -701,8 +702,32 @@ export class SpectralProcessor {
     }
 
     modDef.reset(this.moduleStates[moduleId], resolved.effectivePolicy, this.params[moduleId]);
+    if (moduleId === 'looper') {
+      this._invalidatePrevLoopOut();
+    }
     this.diagnostics.stateResets++;
     return true;
+  }
+
+  _invalidatePrevLoopOut() {
+    if (!this._prevLoopOutDesc) return;
+    this._prevLoopOutDesc.sourceIdentity = 'loopOut:empty';
+    this._prevLoopOutDesc.available = false;
+    this._prevLoopOutDesc.valid = false;
+    this._prevLoopOutDesc.silent = true;
+    this._prevLoopOutDesc.hasPhase = false;
+    this._prevLoopOutDesc.hasInstantFreq = false;
+  }
+
+  releaseModuleResources(moduleId) {
+    const modDef = MODULE_REGISTRY.get(moduleId);
+    const st = this.moduleStates && this.moduleStates[moduleId];
+    if (!modDef || !st || typeof modDef.releaseResources !== 'function') return false;
+    const ok = modDef.releaseResources(st);
+    if (moduleId === 'looper') {
+      this._invalidatePrevLoopOut();
+    }
+    return ok;
   }
 
   resetAllModuleStates(policy = STATE_POLICIES.RESET) {
@@ -845,7 +870,11 @@ export class SpectralProcessor {
     const mod = MODULE_REGISTRY.get('looper');
     const st = this.moduleStates.looper;
     if (!mod || !st) return { ok: false, reason: 'looper-uninitialized' };
-    return mod.sendCommand(st, action, this.params.looper, this.transport, options);
+    const res = mod.sendCommand(st, action, this.params.looper, this.transport, options);
+    if (res && res.ok && (action === 'stop' || action === 'clear')) {
+      this._invalidatePrevLoopOut();
+    }
+    return res;
   }
 
   captureLooperToMemory(slotId = 'M1') {
@@ -922,6 +951,10 @@ export class SpectralProcessor {
     this.diagnostics.invalidParamEvents += invalidCount;
     this.chainOrder = deduped;
     this._rebuildExecutionPlan();
+
+    if (prevOrder.indexOf('looper') !== deduped.indexOf('looper')) {
+      this._invalidatePrevLoopOut();
+    }
 
     // Conservative reset for stateful modules whose predecessor sequence changed (M1.4)
     if (!options.skipReset && this.channels && this.frameIndex > 0) {
@@ -1014,6 +1047,8 @@ export class SpectralProcessor {
           this.resetModuleState('delay', STATE_POLICIES.RESET);
         } else if (moduleId === 'vocoder' && value === true) {
           MODULE_REGISTRY.get('vocoder').clearEnvelopes(this.moduleStates.vocoder);
+        } else if (moduleId === 'looper' && value === true) {
+          this._invalidatePrevLoopOut();
         }
         const modDef = MODULE_REGISTRY.get(moduleId);
         if (modDef && typeof modDef.onParamChange === 'function' && this.moduleStates[moduleId]) {
@@ -1501,8 +1536,12 @@ export class SpectralProcessor {
           maxVoices: gp.voices ? gp.voices.length : 0,
           occupiedFrames: gp.timeline ? gp.timeline.validFrames : 0,
           maxFrames: gp.timeline ? gp.timeline.maxFrames : 0,
+          warmingUp: Boolean(gp.warmingUp),
           spawnedCount: gp.spawnedCount || 0,
           stolenCount: gp.stolenCount || 0,
+          skippedCount: gp.skippedCount || 0,
+          shortenedGrainCount: gp.shortenedGrainCount || 0,
+          underrunCount: gp.underrunCount || 0,
           overwrittenDropCount: gp.overwrittenDropCount || 0,
         };
       })(),
@@ -1518,8 +1557,11 @@ export class SpectralProcessor {
           recordedFrames: lp.recordedFrames || 0,
           maxFrames: lp.timeline ? lp.timeline.maxFrames : 0,
           playheadNorm: lp.recordedFrames > 0 ? clamp(lp.playHead / total, 0, 1) : 0,
+          contentRevision: lp.contentRevision || 0,
+          outputRevision: lp.outputRevision || 0,
           capacityWarning: Boolean(lp.capacityWarning),
           capacityWarningReason: lp.capacityWarningReason || null,
+          lastRejectedCommand: lp.lastRejectedCommand || null,
           lastQuantizationErrorMs: lp.lastQuantizationErrorMs || 0,
         };
       })(),
@@ -1674,7 +1716,7 @@ export class SpectralProcessor {
         break;
       }
       case 'looperRestart':
-        this.sendLooperCommand('restart');
+        this.sendLooperCommand('retrigger');
         break;
       case 'looperCaptureMemory':
         this.captureLooperToMemory(route.captureSlotId || 'M1');
@@ -2325,7 +2367,15 @@ export class SpectralProcessor {
     const scCount = sidechainChannels ? sidechainChannels.length : 0;
     const scBufL = scCount > 0 ? sidechainChannels[0] : null;
     const scBufR = scCount > 1 ? sidechainChannels[1] : null;
-    this.scConnected = Boolean(scBufL);
+    const nextScConnected = Boolean(scBufL);
+    if (nextScConnected !== this._prevScConnected) {
+      this._prevScConnected = nextScConnected;
+      const gp = this.moduleStates.granulator && this.moduleStates.granulator.persistent;
+      if (gp && gp.timeline && this.params.granulator && this.params.granulator.source === 'inputB') {
+        gp.timeline.invalidatePhaseContinuity();
+      }
+    }
+    this.scConnected = nextScConnected;
 
     const stft = this.stft;
     const ch0 = this.channels[0];

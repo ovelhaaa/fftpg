@@ -850,23 +850,76 @@ export class WorkletTransitionController {
         this.engine.clearFeedbackMatrixMemory();
         break;
 
-      case 'granulatorSpawn':
-        this.engine.requestGranulatorSpawn();
+      case 'granulatorSpawn': {
+        const ok = this.engine.requestGranulatorSpawn();
+        if (!ok || typeof msg.revision === 'number') {
+          this.port.postMessage({
+            type: WORKLET_MESSAGE_TYPES.MODULATION_ACK,
+            revision: typeof msg.revision === 'number' ? msg.revision : 0,
+            ok,
+            status: ok ? 'applied' : 'rejected',
+            error: ok ? null : 'Granulator spawn request rejected',
+            reason: ok ? null : 'Granulator spawn request rejected',
+            kind: 'granulatorSpawn',
+          });
+        }
         break;
+      }
 
-      case 'granulatorClear':
-        this.engine.clearGranulatorHistory();
+      case 'granulatorClear': {
+        const ok = this.engine.clearGranulatorHistory();
+        if (!ok || typeof msg.revision === 'number') {
+          this.port.postMessage({
+            type: WORKLET_MESSAGE_TYPES.MODULATION_ACK,
+            revision: typeof msg.revision === 'number' ? msg.revision : 0,
+            ok,
+            status: ok ? 'applied' : 'rejected',
+            error: ok ? null : 'Granulator clear rejected',
+            reason: ok ? null : 'Granulator clear rejected',
+            kind: 'granulatorClear',
+          });
+        }
         break;
+      }
 
-      case 'looperCommand':
-        this.engine.sendLooperCommand(msg.action, msg.options || {});
+      case 'looperCommand': {
+        const res = this.engine.sendLooperCommand(msg.action, msg.options || {});
+        const ok = Boolean(res && res.ok);
+        const reason = res && res.reason ? res.reason : null;
+        this.port.postMessage({
+          type: WORKLET_MESSAGE_TYPES.MODULATION_ACK,
+          revision: typeof msg.revision === 'number' ? msg.revision : 0,
+          ok,
+          status: ok ? (res.queued ? 'queued' : 'applied') : 'rejected',
+          error: ok ? null : (reason || 'Looper command rejected'),
+          reason: ok ? null : (reason || 'Looper command rejected'),
+          kind: 'looperCommand',
+          action: msg.action,
+          queued: Boolean(res && res.queued),
+          looper: this.engine.getModulationTelemetrySnapshot().looper,
+        });
         break;
+      }
 
       case 'looperCaptureMemory': {
         const ok = this.engine.captureLooperToMemory(msg.slotId || 'M1');
         if (ok) {
           this.port.postMessage({ type: 'memoryBank', summary: this.engine.getMemoryBankSummary() });
         }
+        const capErr =
+          this.engine.moduleStates.looper &&
+          this.engine.moduleStates.looper.persistent &&
+          this.engine.moduleStates.looper.persistent.lastCaptureResult &&
+          this.engine.moduleStates.looper.persistent.lastCaptureResult.error;
+        this.port.postMessage({
+          type: WORKLET_MESSAGE_TYPES.MODULATION_ACK,
+          revision: typeof msg.revision === 'number' ? msg.revision : 0,
+          ok,
+          status: ok ? 'applied' : 'rejected',
+          error: ok ? null : (capErr || 'Looper capture to memory rejected'),
+          reason: ok ? null : (capErr || 'Looper capture to memory rejected'),
+          kind: 'looperCaptureMemory',
+        });
         break;
       }
 
@@ -880,13 +933,37 @@ export class WorkletTransitionController {
       }
 
       case 'looperImportAsset': {
-        this.engine.importLooperAsset(msg.asset);
+        const res = this.engine.importLooperAsset(msg.asset);
+        const ok = Boolean(res && res.ok);
+        const err = res && res.error ? res.error : null;
+        this.port.postMessage({
+          type: WORKLET_MESSAGE_TYPES.MODULATION_ACK,
+          revision: typeof msg.revision === 'number' ? msg.revision : 0,
+          ok,
+          status: ok ? 'applied' : 'rejected',
+          error: ok ? null : (err || 'Looper asset import rejected'),
+          reason: ok ? null : (err || 'Looper asset import rejected'),
+          kind: 'looperImportAsset',
+          looper: this.engine.getModulationTelemetrySnapshot().looper,
+        });
         break;
       }
 
-      case 'scramblerReseed':
-        this.engine.reseedScrambler(msg.seed);
+      case 'scramblerReseed': {
+        const ok = this.engine.reseedScrambler(msg.seed);
+        if (!ok || typeof msg.revision === 'number') {
+          this.port.postMessage({
+            type: WORKLET_MESSAGE_TYPES.MODULATION_ACK,
+            revision: typeof msg.revision === 'number' ? msg.revision : 0,
+            ok,
+            status: ok ? 'applied' : 'rejected',
+            error: ok ? null : 'Scrambler reseed rejected',
+            reason: ok ? null : 'Scrambler reseed rejected',
+            kind: 'scramblerReseed',
+          });
+        }
         break;
+      }
 
       // M6 Modulation, Transport, Sequencing, Trigger & MIDI Learn commands (causally ordered!)
       case 'transportControl':
