@@ -543,18 +543,25 @@ class SpectralLabApp {
       const preset = FACTORY_PRESETS.find((p) => p.id === presetId);
       if (preset) {
         this.loadState(cloneState(preset.state));
+        const preservedUserSlots = [];
         if (preset.factoryMemorySlots) {
           const sr = this.sampleRate || 48000;
           const fftSize = preset.state.global.fftSize || 2048;
           const slots = this.memoryBankSummary ? this.memoryBankSummary.slots : [];
           for (const [slotId, assetKind] of Object.entries(preset.factoryMemorySlots)) {
             const existing = slots.find((s) => s.id === slotId);
-            if (!existing || !existing.occupied) {
-              this.engine.importMemoryAsset(slotId, buildFactoryMemoryAsset(assetKind, fftSize, sr));
+            if (!existing || !existing.occupied || existing.isFactory) {
+              this.engine.importMemoryAsset(slotId, buildFactoryMemoryAsset(assetKind, fftSize, sr), { isFactory: true });
+            } else {
+              preservedUserSlots.push(slotId);
             }
           }
         }
-        this.showBanner(`Preset carregado: ${preset.name} — ${preset.description}`);
+        const preservedNote =
+          preservedUserSlots.length > 0
+            ? ` (Memória pessoal preservada em ${preservedUserSlots.join(', ')})`
+            : '';
+        this.showBanner(`Preset carregado: ${preset.name} — ${preset.description}${preservedNote}`);
       }
     });
 

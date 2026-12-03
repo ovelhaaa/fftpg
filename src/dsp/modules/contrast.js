@@ -20,7 +20,7 @@
  * Prepared for future C/C++ (CMSIS-DSP) porting.
  */
 
-import { clamp, computeSmoothingAlpha } from '../core/math.js';
+import { clamp, computeSmoothingAlpha, finiteOr } from '../core/math.js';
 import { SPECTRAL_REPRESENTATIONS } from '../core/spectral-frame.js';
 import { STATE_POLICIES } from '../runtime/state-lifecycle.js';
 import {
@@ -227,10 +227,10 @@ export const contrastDescriptor = Object.freeze({
 
 export function updateContrastParameters(state, parameters) {
   const hopSec = state.meta.hopSize / state.meta.sampleRate;
-  const response = clamp(Number(parameters.response) || 0, 0, 0.5);
+  const response = clamp(finiteOr(parameters.response, 0), 0, 0.5);
   state.coefficients.responseAlpha = computeSmoothingAlpha(hopSec, response);
 
-  const width = clamp(Number(parameters.width) || 0.5, 0.1, 2.0);
+  const width = clamp(finiteOr(parameters.width, 0.5), 0.1, 2.0);
   buildOctaveSmoothCoeffs(
     state.meta.numBins,
     state.meta.fftSize,
@@ -415,9 +415,9 @@ export function processContrast(frame, state, parameters, context) {
   const rawContrast = useSmoothed ? state.persistent.smoothedContrast : parameters.contrast;
   const contrast = clamp(Number.isFinite(rawContrast) ? rawContrast : 1.0, 0.1, 4.0);
   const mode = parameters.mode || 'enhancePeaks';
-  const threshold = clamp(Number(parameters.threshold) || 1.0, 0.25, 3.0);
-  const floorRatio = clamp(Number(parameters.floor) || 0.02, 0.001, 0.5);
-  const maxGain = clamp(Number(parameters.maxGain) || 4.0, 1.0, 12.0);
+  const threshold = clamp(finiteOr(parameters.threshold, 1.0), 0.25, 3.0);
+  const floorRatio = clamp(finiteOr(parameters.floor, 0.02), 0.001, 0.5);
+  const maxGain = clamp(finiteOr(parameters.maxGain, 4.0), 1.0, 12.0);
   const stereoMode = parameters.stereoMode === 'independent' ? 'independent' : 'linked';
   const outputComp = Boolean(parameters.outputComp);
 

@@ -79,9 +79,9 @@ export function analyzeStftResources(config) {
   const visBytes = 7 * numBins * F32; // visPre, visPost, visSc, visMem, visPreAccum, visPostAccum, visScAccum
 
   // Shared Spectral Memory Bank analytical inventory (8 default slots + capture scratch + env table)
-  const memBankPerSlotBytes = 4 * numBins * F32 + MAX_ENV_BANDS * F32;
+  const memBankPerSlotBytes = 6 * numBins * F32 + 2 * MAX_ENV_BANDS * F32;
   const memBankSlotsBytes = DEFAULT_MEMORY_SLOT_COUNT * memBankPerSlotBytes;
-  const memBankCaptureScratchBytes = 6 * numBins * F32 + 2 * MAX_ENV_BANDS * F32;
+  const memBankCaptureScratchBytes = 11 * numBins * F32 + 2 * MAX_ENV_BANDS * F32;
   const memBankEnvTableBytes = numBins * (F32 + I32) + MAX_ENV_BANDS * I32;
   const memBankTotalBytes = memBankSlotsBytes + memBankCaptureScratchBytes + memBankEnvTableBytes;
 

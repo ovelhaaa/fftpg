@@ -14,7 +14,7 @@
  * Prepared for future C/C++ (CMSIS-DSP) porting and Spectral Memory Bank sources.
  */
 
-import { clamp, wrapPhase, computeSmoothingAlpha } from '../core/math.js';
+import { clamp, wrapPhase, computeSmoothingAlpha, finiteOr } from '../core/math.js';
 import { SPECTRAL_REPRESENTATIONS } from '../core/spectral-frame.js';
 import { STATE_POLICIES } from '../runtime/state-lifecycle.js';
 import {
@@ -250,7 +250,7 @@ export const mathDescriptor = Object.freeze({
 
 export function updateMathParameters(state, parameters) {
   const hopSec = state.meta.hopSize / state.meta.sampleRate;
-  const response = clamp(Number(parameters.response) || 0, 0, 0.5);
+  const response = clamp(finiteOr(parameters.response, 0), 0, 0.5);
   state.coefficients.responseAlpha = computeSmoothingAlpha(hopSec, response);
   state.coefficients.isFullBand = buildFreqRangeMask(
     state.meta.numBins,
@@ -407,6 +407,111 @@ function computeMagnitudeOp(op, a, bVal, bMask, floor, maxGain) {
   }
 }
 
+function prepareMathChannelB(
+  chScMag,
+  isSecondStereoCh,
+  state,
+  magL,
+  magR,
+  numBins,
+  fftRefScale,
+  floorAbs,
+  bGain,
+  maxGain,
+  normMode,
+  isMaskOp,
+  needsEnvelope,
+  respAlpha,
+  oneMinusResp
+) {
+  const bScaled = state.scratch.bScaled;
+  const bMask = state.scratch.bMask;
+  const bEnvRaw = state.scratch.bEnvRaw;
+  const smoothedEnvB = state.persistent.smoothedEnvB;
+
+  if (needsEnvelope) {
+    extractLogBandEnvelope(
+      chScMag,
+      numBins,
+      state.coefficients.envTable,
+      state.scratch.bandScratchA,
+      state.scratch.bandScratchB,
+      bEnvRaw,
+      2
+    );
+    if (!isSecondStereoCh) {
+      if (!state.persistent.hasEnvHistory || respAlpha <= 0) {
+        smoothedEnvB.set(bEnvRaw);
+        state.persistent.hasEnvHistory = true;
+      } else {
+        for (let k = 0; k < numBins; k++) {
+          smoothedEnvB[k] = smoothedEnvB[k] * respAlpha + bEnvRaw[k] * oneMinusResp;
+        }
+      }
+    }
+  }
+  const activeEnvB = isSecondStereoCh ? bEnvRaw : smoothedEnvB;
+
+  if (isMaskOp || normMode === 'mask01') {
+    if (normMode === 'raw') {
+      const invRef = fftRefScale > 1e-9 ? bGain / fftRefScale : 0;
+      for (let k = 0; k < numBins; k++) {
+        bMask[k] = clamp(chScMag[k] * invRef, 0, maxGain);
+      }
+    } else if (needsEnvelope) {
+      normalizeToMask01(chScMag, bMask, numBins, bGain, floorAbs, activeEnvB);
+    } else {
+      normalizeToMask01(chScMag, bMask, numBins, bGain, floorAbs, null);
+    }
+  }
+
+  if (!isMaskOp || normMode !== 'mask01') {
+    if (needsEnvelope) {
+      const peakA = Math.max(computeSpectralPeak(magL, numBins), computeSpectralPeak(magR, numBins));
+      const peakB = computeSpectralPeak(chScMag, numBins);
+      if (peakB <= floorAbs) {
+        bScaled.fill(0);
+      } else {
+        const refScale = peakA > floorAbs ? peakA : fftRefScale * 0.1;
+        const envFloor = Math.max(floorAbs, peakB * 0.02);
+        for (let k = 0; k < numBins; k++) {
+          const denom = activeEnvB[k] > envFloor ? activeEnvB[k] : envFloor;
+          const normVal = clamp(chScMag[k] / denom, 0, maxGain);
+          bScaled[k] = normVal * refScale * 0.25 * bGain;
+        }
+      }
+    } else if (normMode === 'mask01') {
+      const peakA = Math.max(computeSpectralPeak(magL, numBins), computeSpectralPeak(magR, numBins));
+      const scaleA = peakA > floorAbs ? peakA : 0;
+      for (let k = 0; k < numBins; k++) {
+        bScaled[k] = bMask[k] * scaleA;
+      }
+    } else {
+      const rawScale = computeSourceAlignmentGain(
+        normMode,
+        magL,
+        magR,
+        chScMag,
+        numBins,
+        bGain,
+        floorAbs,
+        maxGain
+      );
+      const effScale =
+        !isSecondStereoCh && respAlpha > 0 && state.persistent.hasScaleHistory
+          ? state.persistent.smoothedScaleB * respAlpha + rawScale * oneMinusResp
+          : rawScale;
+      if (!isSecondStereoCh) {
+        state.persistent.smoothedScaleB = effScale;
+        state.persistent.hasScaleHistory = true;
+      }
+      for (let k = 0; k < numBins; k++) {
+        bScaled[k] = chScMag[k] * effScale;
+      }
+    }
+  }
+}
+
 export function processMath(frame, state, parameters, context) {
   const sourceId = parameters.source || 'liveB';
   const src = resolveSpectralSource(sourceId, frame, context && context.memoryBank, state.scratch.sourceDesc);
@@ -457,8 +562,8 @@ export function processMath(frame, state, parameters, context) {
   const normMode = parameters.normalization || 'mask01';
   const rawPhaseMode = parameters.phaseMode || 'phaseA';
   const phaseMode = hasPhase ? rawPhaseMode : 'phaseA';
-  const floor = clamp(Number(parameters.floor) || 0.05, 0.001, 0.5);
-  const maxGain = clamp(Number(parameters.maxGain) || 4.0, 1.0, 16.0);
+  const floor = clamp(finiteOr(parameters.floor, 0.05), 0.001, 0.5);
+  const maxGain = clamp(finiteOr(parameters.maxGain, 4.0), 1.0, 16.0);
   const outputComp = Boolean(parameters.outputComp);
 
   const numBins = frame.numBins;
@@ -467,8 +572,11 @@ export function processMath(frame, state, parameters, context) {
   const phaseL = frame.phaseL;
   const magR = frame.magR;
   const phaseR = frame.phaseR;
-  const scMag = src.magnitude;
-  const scPhase = hasPhase ? src.phase : phaseL;
+  const isStereoSource = src.channels === 2 && Boolean(src.magnitudeR);
+  const scMagL = src.magnitude;
+  const scMagR = isStereoSource ? src.magnitudeR : src.magnitude;
+  const scPhaseL = hasPhase ? src.phase : phaseL;
+  const scPhaseR = hasPhase ? (isStereoSource && src.phaseR ? src.phaseR : src.phase) : phaseR;
   const diagnostics = context ? context.diagnostics : null;
 
   const fftRefScale = fftSize * frame.coherentGain * 0.5;
@@ -491,94 +599,29 @@ export function processMath(frame, state, parameters, context) {
       : computeMaskedStereoSpectralEnergy(magL, magR, freqMask, numBins)
     : 0;
 
-  // 1. Prepare normalized representations of read-only Sidechain B
-  const needsEnvelope = normMode === 'envelopeNorm';
-  if (needsEnvelope) {
-    extractLogBandEnvelope(
-      scMag,
-      numBins,
-      state.coefficients.envTable,
-      state.scratch.bandScratchA,
-      state.scratch.bandScratchB,
-      bEnvRaw,
-      2
-    );
-    if (!state.persistent.hasEnvHistory || respAlpha <= 0) {
-      smoothedEnvB.set(bEnvRaw);
-      state.persistent.hasEnvHistory = true;
-    } else {
-      for (let k = 0; k < numBins; k++) {
-        smoothedEnvB[k] = smoothedEnvB[k] * respAlpha + bEnvRaw[k] * oneMinusResp;
-      }
-    }
-  }
-
   const isMaskOp = MASK_MATH_OPERATIONS.has(op);
+  const needsEnvelope = normMode === 'envelopeNorm';
 
-  if (isMaskOp || normMode === 'mask01') {
-    if (normMode === 'raw') {
-      const invRef = fftRefScale > 1e-9 ? bGain / fftRefScale : 0;
-      for (let k = 0; k < numBins; k++) {
-        bMask[k] = clamp(scMag[k] * invRef, 0, maxGain);
-      }
-    } else if (needsEnvelope) {
-      normalizeToMask01(scMag, bMask, numBins, bGain, floorAbs, smoothedEnvB);
-    } else {
-      normalizeToMask01(scMag, bMask, numBins, bGain, floorAbs, null);
-    }
-  }
+  prepareMathChannelB(
+    scMagL, false, state, magL, magR, numBins, fftRefScale, floorAbs, bGain, maxGain,
+    normMode, isMaskOp, needsEnvelope, respAlpha, oneMinusResp
+  );
 
-  if (!isMaskOp || normMode !== 'mask01') {
-    if (needsEnvelope) {
-      const peakA = Math.max(computeSpectralPeak(magL, numBins), computeSpectralPeak(magR, numBins));
-      const peakB = computeSpectralPeak(scMag, numBins);
-      if (peakB <= floorAbs) {
-        bScaled.fill(0);
-      } else {
-        const refScale = peakA > floorAbs ? peakA : fftRefScale * 0.1;
-        const envFloor = Math.max(floorAbs, peakB * 0.02);
-        for (let k = 0; k < numBins; k++) {
-          const denom = smoothedEnvB[k] > envFloor ? smoothedEnvB[k] : envFloor;
-          const normVal = clamp(scMag[k] / denom, 0, maxGain);
-          bScaled[k] = normVal * refScale * 0.25 * bGain;
-        }
-      }
-    } else if (normMode === 'mask01') {
-      const peakA = Math.max(computeSpectralPeak(magL, numBins), computeSpectralPeak(magR, numBins));
-      const scaleA = peakA > floorAbs ? peakA : 0;
-      for (let k = 0; k < numBins; k++) {
-        bScaled[k] = bMask[k] * scaleA;
-      }
-    } else {
-      const rawScale = computeSourceAlignmentGain(
-        normMode,
-        magL,
-        magR,
-        scMag,
-        numBins,
-        bGain,
-        floorAbs,
-        maxGain
-      );
-      const effScale =
-        respAlpha > 0 && state.persistent.hasScaleHistory
-          ? state.persistent.smoothedScaleB * respAlpha + rawScale * oneMinusResp
-          : rawScale;
-      state.persistent.smoothedScaleB = effScale;
-      state.persistent.hasScaleHistory = true;
-      for (let k = 0; k < numBins; k++) {
-        bScaled[k] = scMag[k] * effScale;
-      }
-    }
-  }
-
-  // 2. Process stereo channels (A-L + B -> L, A-R + B -> R)
+  // 2. Process stereo channels (A-L + B-L -> L, A-R + B-R -> R)
   const pair = state.scratch.complexPair;
   const lastBin = numBins - 1;
 
   for (let ch = 0; ch < 2; ch++) {
+    if (ch === 1 && isStereoSource) {
+      prepareMathChannelB(
+        scMagR, true, state, magL, magR, numBins, fftRefScale, floorAbs, bGain, maxGain,
+        normMode, isMaskOp, needsEnvelope, respAlpha, oneMinusResp
+      );
+    }
     const mag = ch === 0 ? magL : magR;
     const phase = ch === 0 ? phaseL : phaseR;
+    const scMag = ch === 0 ? scMagL : scMagR;
+    const scPhase = ch === 0 ? scPhaseL : scPhaseR;
 
     if (isComplexOp) {
       for (let k = 0; k < numBins; k++) {

@@ -1,13 +1,14 @@
 /**
- * Spectral Source Provider — Unified Zero-Allocation Source Resolution (M4 Part D)
+ * Spectral Source Provider — Unified Zero-Allocation Source Resolution (M4 Part D, M5 stereo integrity)
  *
  * Resolves independent spectral sources per module ('liveB', 'M1'..'M8') into
  * a caller-owned pre-allocated descriptor without allocating objects per frame.
  *
- * Strict integrity guarantees (M4 Sec 20 & Sec 23):
+ * Strict integrity guarantees (M4 Sec 20 & Sec 23, M5 Sec 6):
  * - Never fabricates phase=0 for magnitude-only or envelope-only memories.
  * - Explicitly reports `hasPhase`, `hasInstantFreq`, `available`, `valid`, `silent`, `revision`.
- * - Allows Math, Morph, and Vocoder to consume completely independent sources simultaneously.
+ * - Exposes true independent stereo channels (`magnitudeR`, `phaseR`, `instantaneousFrequencyR`)
+ *   when `channels === 2`, and mirrors mono references cleanly when `channels === 1`.
  */
 
 import { MEMORY_SLOT_IDS } from './spectral-memory-bank.js';
@@ -32,7 +33,9 @@ export function createSpectralSourceDescriptor() {
     magnitude: null,
     magnitudeR: null,
     phase: null,
+    phaseR: null,
     instantaneousFrequency: null,
+    instantaneousFrequencyR: null,
   };
 }
 
@@ -58,7 +61,9 @@ export function resolveSpectralSource(sourceId, frame, memoryBank, outDesc) {
     outDesc.magnitude = sc ? sc.mag : null;
     outDesc.magnitudeR = sc ? sc.mag : null;
     outDesc.phase = sc ? sc.phase : null;
+    outDesc.phaseR = sc ? sc.phase : null;
     outDesc.instantaneousFrequency = null;
+    outDesc.instantaneousFrequencyR = null;
     return outDesc;
   }
 
@@ -76,10 +81,13 @@ export function resolveSpectralSource(sourceId, frame, memoryBank, outDesc) {
     outDesc.magnitude = null;
     outDesc.magnitudeR = null;
     outDesc.phase = null;
+    outDesc.phaseR = null;
     outDesc.instantaneousFrequency = null;
+    outDesc.instantaneousFrequencyR = null;
     return outDesc;
   }
 
+  const isStereo = slot.channels === 2;
   outDesc.available = true;
   outDesc.valid = true;
   outDesc.silent = slot.silent;
@@ -89,9 +97,13 @@ export function resolveSpectralSource(sourceId, frame, memoryBank, outDesc) {
   outDesc.hasPhase = slot.hasPhase;
   outDesc.hasInstantFreq = slot.hasInstantFreq;
   outDesc.magnitude = slot.mag;
-  outDesc.magnitudeR = slot.channels === 2 ? slot.magR : slot.mag;
+  outDesc.magnitudeR = isStereo ? slot.magR : slot.mag;
   outDesc.phase = slot.hasPhase ? slot.phase : null;
+  outDesc.phaseR = slot.hasPhase ? (isStereo ? slot.phaseR : slot.phase) : null;
   outDesc.instantaneousFrequency = slot.hasInstantFreq ? slot.omegaInstant : null;
+  outDesc.instantaneousFrequencyR = slot.hasInstantFreq
+    ? (isStereo ? slot.omegaInstantR : slot.omegaInstant)
+    : null;
   return outDesc;
 }
 

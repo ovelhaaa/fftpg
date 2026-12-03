@@ -656,9 +656,9 @@ export class SpectralProcessor {
     return this.memoryBank ? this.memoryBank.copySlot(fromId, toId) : false;
   }
 
-  importMemoryAsset(slotId, assetOrJson) {
+  importMemoryAsset(slotId, assetOrJson, options = {}) {
     return this.memoryBank
-      ? this.memoryBank.importAssetToSlot(slotId, assetOrJson)
+      ? this.memoryBank.importAssetToSlot(slotId, assetOrJson, options)
       : { ok: false, error: 'Memory bank not initialized' };
   }
 
@@ -680,10 +680,10 @@ export class SpectralProcessor {
     return mod.triggerCapture(this.moduleStates.selectiveFreeze);
   }
 
-  clearBloomMemory() {
+  clearBloomMemory(options = {}) {
     const mod = MODULE_REGISTRY.get('bloom');
     if (!mod || !this.moduleStates.bloom) return false;
-    return mod.clearMemory(this.moduleStates.bloom);
+    return mod.clearMemory(this.moduleStates.bloom, options);
   }
 
   // --- Derived Coefficient Updaters (delegated to modules) ---

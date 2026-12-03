@@ -16,7 +16,7 @@
  * Prepared for future C/C++ (CMSIS-DSP) porting and Spectral Memory Bank sources.
  */
 
-import { clamp, computeSmoothingAlpha } from '../core/math.js';
+import { clamp, computeSmoothingAlpha, finiteOr } from '../core/math.js';
 import { SPECTRAL_REPRESENTATIONS } from '../core/spectral-frame.js';
 import { STATE_POLICIES } from '../runtime/state-lifecycle.js';
 import {
@@ -256,10 +256,10 @@ export const morphDescriptor = Object.freeze({
 
 export function updateMorphParameters(state, parameters) {
   const hopSec = state.meta.hopSize / state.meta.sampleRate;
-  const response = clamp(Number(parameters.response) || 0, 0, 0.5);
+  const response = clamp(finiteOr(parameters.response, 0), 0, 0.5);
   state.coefficients.responseAlpha = computeSmoothingAlpha(hopSec, response);
 
-  const bands = Number(parameters.envResolution) || 24;
+  const bands = clamp(Math.round(finiteOr(parameters.envResolution, 24)), 8, MAX_ENV_BANDS);
   if (state.coefficients.envTable.numBands !== bands) {
     updateEnvelopeBandTable(
       state.coefficients.envTable,
@@ -460,8 +460,8 @@ export function processMorph(frame, state, parameters, context) {
   const normMode = parameters.normalization || 'energyMatch';
   const rawPhaseMode = parameters.phaseMode || 'phaseA';
   const phaseMode = hasPhase ? rawPhaseMode : 'phaseA';
-  const envSmooth = clamp(Math.round(Number(parameters.envSmooth) || 0), 0, 6);
-  const maxGain = clamp(Number(parameters.maxGain) || 4.0, 1.0, 16.0);
+  const envSmooth = clamp(Math.round(finiteOr(parameters.envSmooth, 0)), 0, 6);
+  const maxGain = clamp(finiteOr(parameters.maxGain, 4.0), 1.0, 16.0);
   const outputComp = Boolean(parameters.outputComp);
 
   const numBins = frame.numBins;
@@ -470,8 +470,11 @@ export function processMorph(frame, state, parameters, context) {
   const phaseL = frame.phaseL;
   const magR = frame.magR;
   const phaseR = frame.phaseR;
-  const scMag = src.magnitude;
-  const scPhase = hasPhase ? src.phase : phaseL;
+  const isStereoSource = src.channels === 2 && Boolean(src.magnitudeR);
+  const scMagL = src.magnitude;
+  const scMagR = isStereoSource ? src.magnitudeR : src.magnitude;
+  const scPhaseL = hasPhase ? src.phase : phaseL;
+  const scPhaseR = hasPhase ? (isStereoSource && src.phaseR ? src.phaseR : src.phase) : phaseR;
   const diagnostics = context ? context.diagnostics : null;
 
   const fftRefScale = fftSize * frame.coherentGain * 0.5;
@@ -490,12 +493,12 @@ export function processMorph(frame, state, parameters, context) {
       : computeMaskedStereoSpectralEnergy(magL, magR, freqMask, numBins)
     : 0;
 
-  // 1. Scale read-only Sidechain B according to normalization strategy
+  // 1. Scale read-only source B (channel L first; R recomputed if stereo source)
   const rawScale = computeSourceAlignmentGain(
     normMode,
     magL,
     magR,
-    scMag,
+    scMagL,
     numBins,
     bGain,
     floorAbs,
@@ -509,7 +512,7 @@ export function processMorph(frame, state, parameters, context) {
   state.persistent.hasScaleHistory = true;
 
   for (let k = 0; k < numBins; k++) {
-    bScaled[k] = scMag[k] * effScale;
+    bScaled[k] = scMagL[k] * effScale;
   }
 
   // 2. If Envelope or Detail mode, extract smoothed O(K) envelopes (zero extra FFTs)
@@ -536,7 +539,7 @@ export function processMorph(frame, state, parameters, context) {
     }
   }
 
-  // 3. Process stereo channels (A-L + B -> L, A-R + B -> R)
+  // 3. Process stereo channels (A-L + B-L -> L, A-R + B-R -> R)
   const pair = state.scratch.complexPair;
   const lastBin = numBins - 1;
   const useComplex = mode === 'complex' || phaseMode === 'complex';
@@ -544,6 +547,34 @@ export function processMorph(frame, state, parameters, context) {
   for (let ch = 0; ch < 2; ch++) {
     const mag = ch === 0 ? magL : magR;
     const phase = ch === 0 ? phaseL : phaseR;
+    const scPhase = ch === 0 ? scPhaseL : scPhaseR;
+    let activeEnvB = envB;
+
+    if (ch === 1 && isStereoSource) {
+      const rawScaleR = computeSourceAlignmentGain(
+        normMode,
+        magL,
+        magR,
+        scMagR,
+        numBins,
+        bGain,
+        floorAbs,
+        maxGain
+      );
+      for (let k = 0; k < numBins; k++) {
+        bScaled[k] = scMagR[k] * rawScaleR;
+      }
+      if (isEnvelopeMode) {
+        if (mode === 'detail') {
+          extractLogBandEnvelope(bScaled, numBins, envTable, bandA, bandB, envRaw, envSmooth);
+          computeSpectralResidual(bScaled, envRaw, resB, numBins, floorAbs, maxGain);
+        } else {
+          // Reuse resB scratch buffer for R's envelope so L's persistent envB and envRaw remain intact
+          extractLogBandEnvelope(bScaled, numBins, envTable, bandA, bandB, resB, envSmooth);
+          activeEnvB = resB;
+        }
+      }
+    }
 
     if (isEnvelopeMode) {
       const envA = ch === 0 ? state.persistent.envAL : state.persistent.envAR;
@@ -563,9 +594,9 @@ export function processMorph(frame, state, parameters, context) {
           if (effMorph <= 1e-6) continue;
 
           const mA = mag[k];
-          // Target at morph=1 is envB * resA (bounded); interpolating from mA guarantees C0 continuity at morph->0
-          const maxAllowed = Math.max(mA * maxGain, envB[k] * maxGain);
-          const rawTarget = envB[k] * resA[k];
+          // Target at morph=1 is activeEnvB * resA (bounded); interpolating from mA guarantees C0 continuity at morph->0
+          const maxAllowed = Math.max(mA * maxGain, activeEnvB[k] * maxGain);
+          const rawTarget = activeEnvB[k] * resA[k];
           const boundedTarget = rawTarget > maxAllowed ? maxAllowed : rawTarget;
           const outM = lerpMag(mA, boundedTarget, effMorph);
 

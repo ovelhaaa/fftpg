@@ -11,7 +11,7 @@
  * Prepared for future C/C++ (CMSIS-DSP) porting.
  */
 
-import { clamp, wrapPhase, computeSmoothingAlpha } from '../core/math.js';
+import { clamp, wrapPhase, computeSmoothingAlpha, finiteOr } from '../core/math.js';
 import { stepXorshift32 } from '../core/prng.js';
 import { SPECTRAL_REPRESENTATIONS } from '../core/spectral-frame.js';
 import { STATE_POLICIES } from '../runtime/state-lifecycle.js';
@@ -223,13 +223,13 @@ export const selectiveFreezeDescriptor = Object.freeze({
 
 export function updateSelectiveFreezeParameters(state, parameters) {
   const hopSec = state.meta.hopSize / state.meta.sampleRate;
-  const atk = clamp(Number(parameters.attack) || 0.06, 0.005, 2.0);
-  const rel = clamp(Number(parameters.release) || 0.25, 0.005, 3.0);
+  const atk = clamp(finiteOr(parameters.attack, 0.06), 0.005, 2.0);
+  const rel = clamp(finiteOr(parameters.release, 0.25), 0.005, 3.0);
   state.coefficients.attackAlpha = computeSmoothingAlpha(hopSec, atk);
   state.coefficients.releaseAlpha = computeSmoothingAlpha(hopSec, rel);
 
   // Decay: 0 = infinite hold (factor 1.0); >0 maps smoothly to T60 from 15s down to 0.35s
-  const dec = clamp(Number(parameters.decay) || 0, 0, 1);
+  const dec = clamp(finiteOr(parameters.decay, 0), 0, 1);
   if (dec <= 1e-4) {
     state.coefficients.decayFactor = 1.0;
   } else {
@@ -268,12 +268,14 @@ export function prepareSelectiveFreeze(config, _shared, parameters) {
       lastSlotRevision: -1,
       channels: [
         {
+          prevMag: new Float32Array(numBins),
           prevPhase: new Float32Array(numBins),
           frozenMag: new Float32Array(numBins),
           frozenPhase: new Float32Array(numBins),
           frozenPhaseDelta: new Float32Array(numBins),
         },
         {
+          prevMag: new Float32Array(numBins),
           prevPhase: new Float32Array(numBins),
           frozenMag: new Float32Array(numBins),
           frozenPhase: new Float32Array(numBins),
@@ -332,6 +334,7 @@ export function resetSelectiveFreeze(state, policy = STATE_POLICIES.RESET, param
   state.persistent.lastSlotRevision = -1;
   for (let ch = 0; ch < 2; ch++) {
     const c = state.persistent.channels[ch];
+    c.prevMag.fill(0);
     c.prevPhase.fill(0);
     c.frozenMag.fill(0);
     c.frozenPhase.fill(0);
@@ -355,6 +358,12 @@ export function onSelectiveFreezeParamChange(state, parameters, key) {
   if (key === 'attack' || key === 'release' || key === 'decay' || key === 'freqMin' || key === 'freqMax') {
     updateSelectiveFreezeParameters(state, parameters);
   } else if (key === 'source') {
+    const nextSrc = parameters.source || 'local';
+    if (nextSrc === 'local' && state.persistent.lastSlotId !== 'local') {
+      // Returning from a memory slot to local mode clears slot state so local auto-capture/recapture is unambiguous
+      state.persistent.hasCapture = false;
+      state.persistent.lastSlotId = 'local';
+    }
     state.persistent.lastSlotRevision = -1;
   } else if (key === 'bypass' && parameters.bypass) {
     state.persistent.hasPrevPhase = false;
@@ -385,10 +394,11 @@ export function processSelectiveFreeze(frame, state, parameters, context) {
   const hold = Boolean(parameters.hold);
   const selectMode = parameters.selectMode || 'band';
   const phaseMode = parameters.phaseMode || 'coherent';
-  const threshold = clamp(Number(parameters.threshold) || 1.25, 0.25, 3.0);
-  const diffusion = clamp(Number(parameters.diffusion) || 0.35, 0, 1);
+  const threshold = clamp(finiteOr(parameters.threshold, 1.25), 0.25, 3.0);
+  const diffusion = clamp(finiteOr(parameters.diffusion, 0.35), 0, 1);
   const sourceId = parameters.source || 'local';
   const lastBin = numBins - 1;
+  const reliableFloor = Math.max(1e-7, fftSize * frame.coherentGain * 1e-6);
 
   // 1. Check live energy for auto-capture on first valid non-silent frame
   let livePeak = 0;
@@ -400,32 +410,40 @@ export function processSelectiveFreeze(frame, state, parameters, context) {
   // 2. Capture or load frozen spectrum
   let usingMemorySlot = false;
   let slotHasPhase = false;
+  let capturedThisFrame = false;
   if (sourceId !== 'local' && context && context.memoryBank) {
     const slot = context.memoryBank.getSlot(sourceId);
     if (slot && slot.occupied && slot.valid) {
       usingMemorySlot = true;
       slotHasPhase = slot.hasPhase;
       if (state.persistent.lastSlotId !== sourceId || state.persistent.lastSlotRevision !== slot.revision) {
+        const isStereoSlot = slot.channels === 2;
         ch0.frozenMag.set(slot.mag);
-        ch1.frozenMag.set(slot.channels === 2 ? slot.magR : slot.mag);
+        ch1.frozenMag.set(isStereoSlot ? slot.magR : slot.mag);
         if (slot.hasPhase) {
           ch0.frozenPhase.set(slot.phase);
-          ch1.frozenPhase.set(slot.phase);
+          ch1.frozenPhase.set(isStereoSlot ? slot.phaseR : slot.phase);
         } else {
           ch0.frozenPhase.set(phaseL);
           ch1.frozenPhase.set(phaseR);
         }
         for (let k = 0; k < numBins; k++) {
-          const d = slot.hasInstantFreq ? slot.omegaInstant[k] * hopSize : omega[k];
-          ch0.frozenPhaseDelta[k] = k === 0 || k === lastBin ? 0 : d;
-          ch1.frozenPhaseDelta[k] = k === 0 || k === lastBin ? 0 : d;
+          const d0 = slot.hasInstantFreq ? slot.omegaInstant[k] * hopSize : omega[k];
+          const d1 = slot.hasInstantFreq
+            ? (isStereoSlot ? slot.omegaInstantR[k] : slot.omegaInstant[k]) * hopSize
+            : omega[k];
+          ch0.frozenPhaseDelta[k] = k === 0 || k === lastBin ? 0 : d0;
+          ch1.frozenPhaseDelta[k] = k === 0 || k === lastBin ? 0 : d1;
         }
         state.persistent.hasCapture = true;
         state.persistent.lastSlotId = sourceId;
         state.persistent.lastSlotRevision = slot.revision;
+        capturedThisFrame = true;
       }
     } else {
       // Empty memory slot -> keep live passthrough cleanly
+      ch0.prevMag.set(magL);
+      ch1.prevMag.set(magR);
       ch0.prevPhase.set(phaseL);
       ch1.prevPhase.set(phaseR);
       state.persistent.hasPrevPhase = true;
@@ -433,12 +451,18 @@ export function processSelectiveFreeze(frame, state, parameters, context) {
     }
   } else {
     // Local capture mode
+    if (state.persistent.lastSlotId !== 'local') {
+      state.persistent.hasCapture = false;
+      state.persistent.lastSlotId = 'local';
+      state.persistent.lastSlotRevision = -1;
+    }
     const needAutoCapture = hold && !state.persistent.hasCapture && state.persistent.hasPrevPhase && livePeak > 1e-6;
     if ((state.persistent.capturePending || needAutoCapture) && state.persistent.hasPrevPhase) {
       for (let ch = 0; ch < 2; ch++) {
         const c = ch === 0 ? ch0 : ch1;
         const mIn = ch === 0 ? magL : magR;
         const pIn = ch === 0 ? phaseL : phaseR;
+        const prevM = c.prevMag;
         for (let k = 0; k < numBins; k++) {
           const m = mIn[k];
           const p = pIn[k];
@@ -448,8 +472,8 @@ export function processSelectiveFreeze(frame, state, parameters, context) {
             c.frozenPhaseDelta[k] = 0;
           } else {
             c.frozenPhase[k] = p;
-            if (m > 1e-9) {
-              // Exact instantaneous phase advance per hop: omega[k] + wrap(pCurr - pPrev - omega[k])
+            // Instantaneous frequency requires BOTH current and previous frame magnitudes above reliableFloor
+            if (m > reliableFloor && prevM[k] > reliableFloor) {
               const expected = omega[k];
               const dev = wrapPhase(p - c.prevPhase[k] - expected);
               c.frozenPhaseDelta[k] = expected + dev;
@@ -461,10 +485,13 @@ export function processSelectiveFreeze(frame, state, parameters, context) {
       }
       state.persistent.hasCapture = true;
       state.persistent.capturePending = false;
+      capturedThisFrame = true;
     }
   }
 
-  // Always update prevPhase history at this chain point for future coherent captures
+  // Always update prevMag & prevPhase history at this chain point for future coherent captures
+  ch0.prevMag.set(magL);
+  ch1.prevMag.set(magR);
   ch0.prevPhase.set(phaseL);
   ch1.prevPhase.set(phaseR);
   state.persistent.hasPrevPhase = true;
@@ -545,12 +572,14 @@ export function processSelectiveFreeze(frame, state, parameters, context) {
       const w = maskBuf[k] * freezeScale;
       const isRealBin = k === 0 || k === lastBin;
 
-      // Always advance coherent/diffuse phase so freeze stays phase-locked continuously
+      // Advance coherent/diffuse phase starting on the frame AFTER capture (Sec 8.2: no premature advance on capture frame)
       let pFrz;
       if (isRealBin) {
         pFrz = snapRealEndpointPhase(Math.cos(fPhase[k]));
       } else if (effPhaseMode === 'live') {
         pFrz = phase[k];
+      } else if (capturedThisFrame) {
+        pFrz = fPhase[k];
       } else if (effPhaseMode === 'diffuse') {
         rng = stepXorshift32(rng);
         const u = (rng >>> 0) / 4294967296 - 0.5;
@@ -584,7 +613,9 @@ export function processSelectiveFreeze(frame, state, parameters, context) {
 }
 
 export function processSelectiveFreezeBypass(frame, state) {
-  // Keep prevPhase updated smoothly so enabling freeze captures coherent phase immediately
+  // Keep prevMag & prevPhase updated smoothly so enabling freeze captures coherent phase immediately
+  state.persistent.channels[0].prevMag.set(frame.magL);
+  state.persistent.channels[1].prevMag.set(frame.magR);
   state.persistent.channels[0].prevPhase.set(frame.phaseL);
   state.persistent.channels[1].prevPhase.set(frame.phaseR);
   state.persistent.hasPrevPhase = true;
@@ -595,7 +626,7 @@ export function estimateSelectiveFreezeResources(config) {
   const numBins = (config.fftSize >> 1) + 1;
   const f32Buf = numBins * F32;
 
-  const persistentBytes = 2 * 4 * f32Buf; // 2ch * (prevPhase, frozenMag, frozenPhase, frozenPhaseDelta)
+  const persistentBytes = 2 * 5 * f32Buf; // 2ch * (prevMag, prevPhase, frozenMag, frozenPhase, frozenPhaseDelta)
   const scratchBytes = 4 * f32Buf + 2 * F32; // maskBuf, linkedMag, refRaw, fwdScratch, complexPair
   const coefficientBytes = 2 * f32Buf; // freqMask, smoothAlpha
 
@@ -606,6 +637,7 @@ export function estimateSelectiveFreezeResources(config) {
     coefficientBytes,
     totalBytes: persistentBytes + scratchBytes + coefficientBytes,
     buffers: [
+      { name: 'channels[2].prevMag', classification: 'persistent', dtype: 'Float32Array', length: 2 * numBins, bytes: 2 * f32Buf },
       { name: 'channels[2].prevPhase', classification: 'persistent', dtype: 'Float32Array', length: 2 * numBins, bytes: 2 * f32Buf },
       { name: 'channels[2].frozenMag', classification: 'persistent', dtype: 'Float32Array', length: 2 * numBins, bytes: 2 * f32Buf },
       { name: 'channels[2].frozenPhase', classification: 'persistent', dtype: 'Float32Array', length: 2 * numBins, bytes: 2 * f32Buf },

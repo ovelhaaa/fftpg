@@ -688,7 +688,7 @@ export class WorkletTransitionController {
         break;
 
       case 'memoryImport': {
-        const res = this.engine.importMemoryAsset(msg.slotId, msg.asset);
+        const res = this.engine.importMemoryAsset(msg.slotId, msg.asset, msg.options);
         this.port.postMessage({
           type: 'memoryBank',
           summary: this.engine.getMemoryBankSummary(),

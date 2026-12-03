@@ -2584,9 +2584,9 @@ export class SpectralAudioEngine {
     return true;
   }
 
-  importMemoryAsset(slotId, asset) {
+  importMemoryAsset(slotId, asset, options = {}) {
     if (!this.workletNode) return false;
-    this.workletNode.port.postMessage({ type: 'memoryImport', slotId, asset });
+    this.workletNode.port.postMessage({ type: 'memoryImport', slotId, asset, options });
     return true;
   }
 

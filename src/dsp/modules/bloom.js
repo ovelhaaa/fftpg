@@ -16,7 +16,7 @@
  * Prepared for future C/C++ (CMSIS-DSP) porting.
  */
 
-import { clamp, wrapPhase, computeSmoothingAlpha } from '../core/math.js';
+import { clamp, wrapPhase, computeSmoothingAlpha, finiteOr } from '../core/math.js';
 import { stepXorshift32 } from '../core/prng.js';
 import { SPECTRAL_REPRESENTATIONS } from '../core/spectral-frame.js';
 import { STATE_POLICIES } from '../runtime/state-lifecycle.js';
@@ -24,6 +24,10 @@ import {
   computeStereoSpectralEnergy,
   clampSafeMagnitude,
 } from '../core/spectral-normalization.js';
+import {
+  diffuseMagnitudeEnergyConservative,
+  diffuseScalarConservative,
+} from '../core/spectral-diffusion.js';
 import {
   blendPhaseCircular,
   complexLerpPolar,
@@ -274,11 +278,11 @@ export function updateBloomParameters(state, parameters) {
   const hopSec = state.meta.hopSize / state.meta.sampleRate;
   const binHz = state.meta.sampleRate / state.meta.fftSize;
 
-  const attack = clamp(Number(parameters.attack) || 0.18, 0.01, 2.0);
+  const attack = clamp(finiteOr(parameters.attack, 0.18), 0.01, 2.0);
   state.coefficients.attackCoeff = 1.0 - computeSmoothingAlpha(hopSec, attack);
 
-  const decaySec = clamp(Number(parameters.decay) || 6.0, 0.2, 30.0);
-  const damping = clamp(Number(parameters.damping) || 0.45, 0, 1);
+  const decaySec = clamp(finiteOr(parameters.decay, 6.0), 0.2, 30.0);
+  const damping = clamp(finiteOr(parameters.damping, 0.45), 0, 1);
   const binDecay = state.coefficients.binDecay;
   const binDecayEnergy = state.coefficients.binDecayEnergy;
 
@@ -296,15 +300,15 @@ export function updateBloomParameters(state, parameters) {
     binDecayEnergy[k] = ampDec * ampDec;
   }
 
-  // Time-normalized diffusion rate per hop (0 .. 0.35 max neighbor bleed per hop)
-  const diffParam = clamp(Number(parameters.diffusion) || 0, 0, 1);
+  // Time-normalized diffusion rate per hop (0 .. 0.42 max neighbor bleed per hop)
+  const diffParam = clamp(finiteOr(parameters.diffusion, 0), 0, 1);
   state.coefficients.diffusionStep = clamp(diffParam * (1.0 - Math.exp(-hopSec * 28.0)) * 0.48, 0, 0.42);
 
   buildHarmonicBloomMask(
     numBins,
     state.meta.fftSize,
     state.meta.sampleRate,
-    clamp(Math.round(Number(parameters.root) || 0), 0, 11),
+    clamp(Math.round(finiteOr(parameters.root, 0)), 0, 11),
     parameters.scale || 'minor9',
     state.coefficients.harmonicMask
   );
@@ -320,24 +324,29 @@ export function prepareBloom(config, _shared, parameters) {
       smoothedMix: p.mix !== undefined ? p.mix : BLOOM_PARAM_SPECS.mix.default,
       smoothedCaptureGain: p.captureGain !== undefined ? p.captureGain : BLOOM_PARAM_SPECS.captureGain.default,
       hasPrevPhase: false,
+      clearing: false,
+      clearFade: 1.0,
       rngState: BLOOM_PRNG_SEED,
       channels: [
         {
           bloomMag: new Float32Array(numBins),
           bloomPhase: new Float32Array(numBins),
           bloomPhaseDelta: new Float32Array(numBins),
+          prevInMag: new Float32Array(numBins),
           prevInPhase: new Float32Array(numBins),
         },
         {
           bloomMag: new Float32Array(numBins),
           bloomPhase: new Float32Array(numBins),
           bloomPhaseDelta: new Float32Array(numBins),
+          prevInMag: new Float32Array(numBins),
           prevInPhase: new Float32Array(numBins),
         },
       ],
     },
     scratch: {
       diffScratch: new Float32Array(numBins),
+      preDiffMag: new Float32Array(numBins),
       complexPair: new Float32Array(2),
     },
     coefficients: {
@@ -368,23 +377,36 @@ export function prepareBloom(config, _shared, parameters) {
   return state;
 }
 
-export function clearBloomMemory(state) {
+/**
+ * Clears Bloom memory.
+ * - immediate = true  : instant zeroing for internal reset / transport clear
+ * - immediate = false : musical short fade-out (~20 ms) avoiding audible clicks, then zeroing
+ */
+export function clearBloomMemory(state, options = {}) {
   if (!state || !state.persistent) return false;
-  for (let ch = 0; ch < 2; ch++) {
-    const c = state.persistent.channels[ch];
-    c.bloomMag.fill(0);
-    c.bloomPhase.fill(0);
-    c.bloomPhaseDelta.fill(0);
+  if (options && options.immediate) {
+    state.persistent.clearing = false;
+    state.persistent.clearFade = 1.0;
+    for (let ch = 0; ch < 2; ch++) {
+      const c = state.persistent.channels[ch];
+      c.bloomMag.fill(0);
+      c.bloomPhase.fill(0);
+      c.bloomPhaseDelta.fill(0);
+    }
+    return true;
   }
+  state.persistent.clearing = true;
+  state.persistent.clearFade = 1.0;
   return true;
 }
 
 export function resetBloom(state, policy = STATE_POLICIES.RESET, parameters = null) {
   if (policy === STATE_POLICIES.PRESERVE) return;
-  clearBloomMemory(state);
+  clearBloomMemory(state, { immediate: true });
   state.persistent.hasPrevPhase = false;
   state.persistent.rngState = BLOOM_PRNG_SEED;
   for (let ch = 0; ch < 2; ch++) {
+    state.persistent.channels[ch].prevInMag.fill(0);
     state.persistent.channels[ch].prevInPhase.fill(0);
   }
   if (parameters) {
@@ -444,8 +466,8 @@ export function processBloom(frame, state, parameters, context) {
   const infinite = Boolean(parameters.infinite);
   const hold = Boolean(parameters.hold);
   const phaseMode = parameters.phaseMode || 'propagated';
-  const threshold = clamp(Number(parameters.threshold) || 0.02, 0, 0.5);
-  const maxEnergy = clamp(Number(parameters.maxEnergy) || 1.2, 0.2, 4.0);
+  const threshold = clamp(finiteOr(parameters.threshold, 0.02), 0, 0.5);
+  const maxEnergy = clamp(finiteOr(parameters.maxEnergy, 1.2), 0.2, 4.0);
 
   const fftRefScale = fftSize * frame.coherentGain * 0.5;
   const threshAbs = threshold * fftRefScale * 0.25;
@@ -454,6 +476,23 @@ export function processBloom(frame, state, parameters, context) {
   const magKnee = fftSize * 1.1;
   const magCeiling = fftSize * 1.6;
   const lastBin = numBins - 1;
+  const reliableFloor = Math.max(1e-7, fftSize * frame.coherentGain * 1e-6);
+
+  // Musical short fade-out clear (~20 ms) avoiding abrupt clicks
+  if (state.persistent.clearing) {
+    const hopSec = state.meta.hopSize / state.meta.sampleRate;
+    const step = hopSec / 0.018;
+    state.persistent.clearFade -= step;
+    if (state.persistent.clearFade <= 0.001) {
+      clearBloomMemory(state, { immediate: true });
+    } else {
+      const f = state.persistent.clearFade;
+      for (let ch = 0; ch < 2; ch++) {
+        const bm = state.persistent.channels[ch].bloomMag;
+        for (let k = 0; k < numBins; k++) bm[k] *= f;
+      }
+    }
+  }
 
   const binDecay = state.coefficients.binDecay;
   const binDecayEnergy = state.coefficients.binDecayEnergy;
@@ -461,6 +500,7 @@ export function processBloom(frame, state, parameters, context) {
   const attackCoeff = state.coefficients.attackCoeff;
   const diffStep = state.coefficients.diffusionStep;
   const diffScratch = state.scratch.diffScratch;
+  const preDiffMag = state.scratch.preDiffMag;
   const pair = state.scratch.complexPair;
 
   const ch0 = state.persistent.channels[0];
@@ -478,6 +518,7 @@ export function processBloom(frame, state, parameters, context) {
     const bMag = c.bloomMag;
     const bPhase = c.bloomPhase;
     const bDelta = c.bloomPhaseDelta;
+    const prevM = c.prevInMag;
     const prevP = c.prevInPhase;
 
     for (let k = 0; k < numBins; k++) {
@@ -485,16 +526,17 @@ export function processBloom(frame, state, parameters, context) {
       const pIn = phase[k];
       const isRealBin = k === 0 || k === lastBin;
 
-      // Instantaneous frequency estimate of incoming bin
+      // Instantaneous frequency estimate requires both current & previous frames above reliableFloor
       let inDelta = omega[k];
-      if (!isRealBin && hasPrev && mIn > 1e-8) {
+      if (!isRealBin && hasPrev && mIn > reliableFloor && prevM[k] > reliableFloor) {
         inDelta = omega[k] + wrapPhase(pIn - prevP[k] - omega[k]);
       }
+      prevM[k] = mIn;
       prevP[k] = pIn;
 
-      // Thresholded & mode-masked injection (prevents noise floor buildup in infinite mode)
+      // Thresholded & mode-masked injection (disabled while clearing or holding)
       let inj = 0;
-      if (!hold && mIn > threshAbs) {
+      if (!hold && !state.persistent.clearing && mIn > threshAbs) {
         const effIn = (mIn - threshAbs) * captureGain;
         inj = mode === 'harmonic' ? effIn * harmonicMask[k] : effIn;
       }
@@ -556,32 +598,24 @@ export function processBloom(frame, state, parameters, context) {
       }
     }
 
-    // 2. Order-independent O(K) conservative spectral diffusion using pre-allocated scratch
+    // 2. Exact unilateral-energy-conserving O(K) spectral diffusion (M5 Part A Sec 9.2 & 9.3)
     if (diffStep > 1e-5) {
-      const isEnergySpace = mode === 'energy';
-      const keep = 1.0 - diffStep;
-      const halfD = 0.5 * diffStep;
-
-      if (isEnergySpace) {
-        diffScratch[0] = bMag[0] * bMag[0];
-        diffScratch[lastBin] = bMag[lastBin] * bMag[lastBin];
-        for (let k = 1; k < lastBin; k++) {
-          const eC = bMag[k] * bMag[k];
-          const eL = bMag[k - 1] * bMag[k - 1];
-          const eR = bMag[k + 1] * bMag[k + 1];
-          diffScratch[k] = keep * eC + halfD * (eL + eR);
-        }
-        for (let k = 1; k < lastBin; k++) {
-          bMag[k] = Math.sqrt(diffScratch[k] > 0 ? diffScratch[k] : 0);
-        }
+      preDiffMag.set(bMag);
+      if (mode === 'energy') {
+        diffuseMagnitudeEnergyConservative(bMag, diffScratch, numBins, diffStep);
       } else {
-        diffScratch[0] = bMag[0];
-        diffScratch[lastBin] = bMag[lastBin];
-        for (let k = 1; k < lastBin; k++) {
-          diffScratch[k] = keep * bMag[k] + halfD * (bMag[k - 1] + bMag[k + 1]);
-        }
-        for (let k = 1; k < lastBin; k++) {
-          bMag[k] = diffScratch[k];
+        // Magnitude-conserving unilateral stencil (strictly non-expansive in unilateral energy)
+        diffuseScalarConservative(bMag, diffScratch, numBins, diffStep);
+      }
+
+      // Ensure bins newly energized by diffusion receive well-defined phase evolution
+      for (let k = 1; k < lastBin; k++) {
+        if (preDiffMag[k] <= 1e-7 && bMag[k] > 1e-7) {
+          // Initialize from stronger neighbor phase with bin-center natural frequency evolution
+          const leftM = preDiffMag[k - 1];
+          const rightM = preDiffMag[k + 1];
+          bDelta[k] = omega[k];
+          bPhase[k] = wrapPhase((leftM >= rightM ? bPhase[k - 1] : bPhase[k + 1]) + omega[k]);
         }
       }
     }
@@ -628,6 +662,8 @@ export function processBloom(frame, state, parameters, context) {
 }
 
 export function processBloomBypass(frame, state) {
+  state.persistent.channels[0].prevInMag.set(frame.magL);
+  state.persistent.channels[1].prevInMag.set(frame.magR);
   state.persistent.channels[0].prevInPhase.set(frame.phaseL);
   state.persistent.channels[1].prevInPhase.set(frame.phaseR);
   state.persistent.hasPrevPhase = true;
@@ -637,8 +673,8 @@ export function estimateBloomResources(config) {
   const numBins = (config.fftSize >> 1) + 1;
   const f32Buf = numBins * F32;
 
-  const persistentBytes = 2 * 4 * f32Buf; // 2ch * (bloomMag, bloomPhase, bloomPhaseDelta, prevInPhase)
-  const scratchBytes = f32Buf + 2 * F32; // diffScratch, complexPair
+  const persistentBytes = 2 * 5 * f32Buf; // 2ch * (bloomMag, bloomPhase, bloomPhaseDelta, prevInMag, prevInPhase)
+  const scratchBytes = 2 * f32Buf + 2 * F32; // diffScratch, preDiffMag, complexPair
   const coefficientBytes = 3 * f32Buf; // binDecay, binDecayEnergy, harmonicMask
 
   return {
@@ -651,8 +687,10 @@ export function estimateBloomResources(config) {
       { name: 'channels[2].bloomMag', classification: 'persistent', dtype: 'Float32Array', length: 2 * numBins, bytes: 2 * f32Buf },
       { name: 'channels[2].bloomPhase', classification: 'persistent', dtype: 'Float32Array', length: 2 * numBins, bytes: 2 * f32Buf },
       { name: 'channels[2].bloomPhaseDelta', classification: 'persistent', dtype: 'Float32Array', length: 2 * numBins, bytes: 2 * f32Buf },
+      { name: 'channels[2].prevInMag', classification: 'persistent', dtype: 'Float32Array', length: 2 * numBins, bytes: 2 * f32Buf },
       { name: 'channels[2].prevInPhase', classification: 'persistent', dtype: 'Float32Array', length: 2 * numBins, bytes: 2 * f32Buf },
       { name: 'diffScratch', classification: 'scratch', dtype: 'Float32Array', length: numBins, bytes: f32Buf },
+      { name: 'preDiffMag', classification: 'scratch', dtype: 'Float32Array', length: numBins, bytes: f32Buf },
       { name: 'complexPair', classification: 'scratch', dtype: 'Float32Array', length: 2, bytes: 2 * F32 },
       { name: 'binDecay', classification: 'coefficients', dtype: 'Float32Array', length: numBins, bytes: f32Buf },
       { name: 'binDecayEnergy', classification: 'coefficients', dtype: 'Float32Array', length: numBins, bytes: f32Buf },

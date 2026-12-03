@@ -19,7 +19,14 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { SpectralProcessor, Radix2FFT } from './dsp-core.js';
 import { createSpectralFrameContext } from './core/spectral-frame.js';
-import { SpectralMemoryBank } from './core/spectral-memory-bank.js';
+import { SpectralMemoryBank, validateCaptureCombination } from './core/spectral-memory-bank.js';
+import {
+  diffuseMagnitudeEnergyConservative,
+  diffuseScalarConservative,
+} from './core/spectral-diffusion.js';
+import { computeSpectralEnergy } from './core/spectral-normalization.js';
+import { selectiveFreezeModule } from './modules/selective-freeze.js';
+import { bloomModule } from './modules/bloom.js';
 import { mathModule } from './modules/math.js';
 import { morphModule } from './modules/morph.js';
 import { contrastModule } from './modules/contrast.js';
@@ -491,4 +498,237 @@ test('M4 Integration: all 16 modules active, 15 M4 presets with factory assets, 
     assertAllFinite(r.outR, `All-16 SR=${testSr} R`);
     assert.equal(eng.getDiagnostics().nonFiniteOutputs, 0);
   }
+});
+
+// ============================================================================
+// 7. M5 Part A — Hardened M4 Integrity, Stereo, Zero-Params & Conservation
+// ============================================================================
+
+test('M5 Part A: Atomic Memory Bank import preserves slot bit-for-bit on any rejection (including F32 overflow & bad phase)', () => {
+  const cfg = { sampleRate: 48000, fftSize: 512, overlap: 4, windowType: 'hann', coherentGain: 0.5 };
+  const bank = new SpectralMemoryBank(cfg);
+  const frame = createSpectralFrameContext(cfg);
+
+  for (let k = 0; k < frame.numBins; k++) {
+    frame.magL[k] = 10 + (k % 7);
+    frame.magR[k] = 25 + (k % 5);
+    frame.phaseL[k] = ((k * 0.13) % 3) - 1.5;
+    frame.phaseR[k] = ((k * 0.27) % 3) - 1.5;
+  }
+
+  bank.requestCapture('M1', {
+    capturePoint: 'inputA',
+    captureMode: 'instant',
+    representation: 'coherentFreeze',
+    channelMode: 'stereoIndependent',
+  });
+  bank.processCapturePoint('inputA', frame);
+  // Advance phases slightly for frame 2
+  for (let k = 1; k < frame.numBins - 1; k++) {
+    frame.phaseL[k] += 0.2;
+    frame.phaseR[k] += 0.35;
+  }
+  assert.equal(bank.processCapturePoint('inputA', frame), true);
+  bank.renameSlot('M1', 'Precious Stereo');
+
+  const slot = bank.getSlot('M1')!;
+  const snap = {
+    name: slot.name,
+    representation: slot.representation,
+    channels: slot.channels,
+    valid: slot.valid,
+    occupied: slot.occupied,
+    hasPhase: slot.hasPhase,
+    hasInstantFreq: slot.hasInstantFreq,
+    revision: slot.revision,
+    meta: { ...slot.meta },
+    mag: new Float32Array(slot.mag),
+    magR: new Float32Array(slot.magR),
+    phase: new Float32Array(slot.phase),
+    phaseR: new Float32Array(slot.phaseR),
+    omegaInstant: new Float32Array(slot.omegaInstant),
+    omegaInstantR: new Float32Array(slot.omegaInstantR),
+  };
+
+  const validExport: any = bank.exportSlotToAsset('M1')!;
+  const badCases = [
+    // Bad phase length after valid mag
+    { ...validExport, data: { ...validExport.data, phase: [0, 1] } },
+    // Non-finite phase
+    { ...validExport, data: { ...validExport.data, phase: validExport.data.phase.map((v: number, i: number) => (i === 5 ? NaN : v)) } },
+    // JS finite number that overflows Float32 (1e39 -> Infinity in F32)
+    { ...validExport, data: { ...validExport.data, mag: validExport.data.mag.map((v: number, i: number) => (i === 3 ? 1e39 : v)) } },
+    // Stereo complex missing phaseR
+    { ...validExport, data: { mag: validExport.data.mag, magR: validExport.data.magR, phase: validExport.data.phase } },
+    // Out-of-bounds omegaInstant (> 2*PI rad/sample)
+    { ...validExport, data: { ...validExport.data, omegaInstant: validExport.data.omegaInstant.map((v: number, i: number) => (i === 4 ? 100 : v)) } },
+  ];
+
+  for (const bad of badCases) {
+    const res = bank.importAssetToSlot('M1', bad);
+    assert.equal(res.ok, false, 'Invalid asset must be rejected');
+    assert.equal(slot.name, snap.name);
+    assert.equal(slot.representation, snap.representation);
+    assert.equal(slot.channels, snap.channels);
+    assert.equal(slot.valid, snap.valid);
+    assert.equal(slot.occupied, snap.occupied);
+    assert.equal(slot.hasPhase, snap.hasPhase);
+    assert.equal(slot.hasInstantFreq, snap.hasInstantFreq);
+    assert.equal(slot.revision, snap.revision);
+    assert.deepEqual(slot.meta, snap.meta);
+    assert.deepEqual(slot.mag, snap.mag);
+    assert.deepEqual(slot.magR, snap.magR);
+    assert.deepEqual(slot.phase, snap.phase);
+    assert.deepEqual(slot.phaseR, snap.phaseR);
+    assert.deepEqual(slot.omegaInstant, snap.omegaInstant);
+    assert.deepEqual(slot.omegaInstantR, snap.omegaInstantR);
+  }
+});
+
+test('M5 Part A: Stereo Memory Bank round-trip, Right phase, valid capture matrix, Math/Morph/Freeze stereo, and identical STFT reconfigure', () => {
+  const cfg = { sampleRate: 48000, fftSize: 512, overlap: 4, windowType: 'hann', coherentGain: 0.5 };
+  const bank = new SpectralMemoryBank(cfg);
+  const frame = createSpectralFrameContext(cfg);
+
+  // Distinct L and R magnitudes & phases
+  frame.magL.fill(5);
+  frame.magR.fill(40);
+  frame.phaseL.fill(0.4);
+  frame.phaseR.fill(-1.2);
+
+  // 1. Capture channelMode='right' must use phaseR, NOT phaseL!
+  bank.requestCapture('M1', { captureMode: 'instant', representation: 'complex', channelMode: 'right' });
+  bank.processCapturePoint('inputA', frame);
+  const m1 = bank.getSlot('M1')!;
+  assert.ok(Math.abs(m1.mag[10] - 40) < 1e-4);
+  assert.ok(Math.abs(m1.phase[10] - -1.2) < 1e-4, `Right capture must use phaseR (-1.2), got ${m1.phase[10]}`);
+
+  // 2. Capture stereoIndependent complex & verify export -> import round-trip preserves magR & phaseR
+  bank.requestCapture('M2', { captureMode: 'instant', representation: 'complex', channelMode: 'stereoIndependent' });
+  bank.processCapturePoint('inputA', frame);
+  const exported: any = bank.exportSlotToAsset('M2')!;
+  assert.equal(exported.channels, 2);
+  assert.ok(Array.isArray(exported.data.magR) && Array.isArray(exported.data.phaseR));
+  const imp = bank.importAssetToSlot('M3', JSON.stringify(exported));
+  assert.equal(imp.ok, true);
+  const m3 = bank.getSlot('M3')!;
+  assert.equal(m3.channels, 2);
+  assert.ok(Math.abs(m3.mag[10] - 5) < 1e-3);
+  assert.ok(Math.abs(m3.magR[10] - 40) < 1e-3, 'Imported stereo slot must preserve magR independently');
+  assert.ok(Math.abs(m3.phase[10] - 0.4) < 1e-3);
+  assert.ok(Math.abs(m3.phaseR[10] - -1.2) < 1e-3, 'Imported stereo slot must preserve phaseR independently');
+
+  // 3. Incompatible combinations (avgMag + coherentFreeze, stereoEnergyMean + complex) rejected/downgraded
+  assert.equal(validateCaptureCombination('coherentFreeze', 'left', 'avgMag', 'inputA').valid, false);
+  assert.equal(validateCaptureCombination('complex', 'stereoEnergyMean', 'instant', 'inputA').valid, false);
+  assert.equal(
+    bank.requestCapture('M4', { captureMode: 'avgMag', representation: 'coherentFreeze', strict: true }),
+    false
+  );
+
+  // 4. Math consumes stereo M3 independently on L and R
+  const fMath = createSpectralFrameContext(cfg);
+  fMath.magL.fill(10);
+  fMath.magR.fill(10);
+  const pMath = {
+    ...createDefaultState().modules.math,
+    bypass: false,
+    source: 'M3',
+    operation: 'add',
+    normalization: 'raw',
+    amount: 1.0,
+    bGain: 1.0,
+  };
+  const stMath = mathModule.prepare(cfg, fMath.shared, pMath);
+  mathModule.process(fMath, stMath, pMath, { inStftLoop: false, memoryBank: bank });
+  assert.ok(fMath.magR[10] > fMath.magL[10] + 10, `Math must apply M3 magR independently: L=${fMath.magL[10]} R=${fMath.magR[10]}`);
+
+  // 5. Identical STFT reconfigure must preserve phases & revision completely!
+  const revBefore = m3.revision;
+  const changed = bank.reconfigure({ ...cfg });
+  assert.equal(changed, false);
+  assert.equal(m3.revision, revBefore);
+  assert.equal(m3.hasPhase, true);
+  assert.ok(Math.abs(m3.phase[10] - 0.4) < 1e-3);
+  assert.ok(Math.abs(m3.phaseR[10] - -1.2) < 1e-3);
+
+  // 6. Round-trip STFT reconfigure (512 -> 1024 -> 512) restores original magnitude without cumulative blur
+  const origMag10 = m3.mag[10];
+  bank.reconfigure({ ...cfg, fftSize: 1024 });
+  assert.equal(m3.hasPhase, false);
+  bank.reconfigure({ ...cfg, fftSize: 512 });
+  assert.ok(Math.abs(m3.mag[10] - origMag10) < 1e-4, 'Origin-backed remap must prevent cumulative blurring');
+});
+
+test('M5 Part A: Zero-value parameters (diffusion=0, damping=0, threshold=0), Freeze first-frame & dual-frame IF, and exact unilateral energy diffusion', () => {
+  const cfg = { sampleRate: 48000, fftSize: 512, overlap: 4, windowType: 'hann', coherentGain: 0.5 };
+  const frame = createSpectralFrameContext(cfg);
+
+  // 1. Exact unilateral Parseval energy conservation in diffusion (including DC & Nyquist boundaries!)
+  const numBins = frame.numBins;
+  const mag = new Float32Array(numBins);
+  const scratch = new Float32Array(numBins);
+  mag[0] = 12.0; // DC
+  mag[1] = 8.0;
+  mag[40] = 20.0;
+  mag[numBins - 2] = 6.0;
+  mag[numBins - 1] = 15.0; // Nyquist
+  const energyBefore = computeSpectralEnergy(mag, numBins);
+  for (let step = 0; step < 50; step++) {
+    diffuseMagnitudeEnergyConservative(mag, scratch, numBins, 0.35);
+  }
+  const energyAfter = computeSpectralEnergy(mag, numBins);
+  const relErr = Math.abs(energyAfter - energyBefore) / energyBefore;
+  assert.ok(relErr < 1e-4, `Unilateral energy must be conserved across 50 diffusion steps, relErr=${relErr}`);
+
+  // Scalar diffusion must be strictly non-expansive in unilateral energy
+  const mag2 = new Float32Array(numBins);
+  mag2[0] = 12.0;
+  mag2[40] = 20.0;
+  mag2[numBins - 1] = 15.0;
+  const e2Before = computeSpectralEnergy(mag2, numBins);
+  diffuseScalarConservative(mag2, scratch, numBins, 0.35);
+  const e2After = computeSpectralEnergy(mag2, numBins);
+  assert.ok(e2After <= e2Before + 1e-5, `Scalar diffusion must never increase unilateral energy: ${e2After} > ${e2Before}`);
+
+  // 2. Bloom damping=0 must yield identical decay across low and high bins
+  const pBloom = { ...createDefaultState().modules.bloom, bypass: false, damping: 0, threshold: 0, decay: 4.0 };
+  const stBloom = bloomModule.prepare(cfg, frame.shared, pBloom);
+  assert.ok(
+    Math.abs(stBloom.coefficients.binDecay[5] - stBloom.coefficients.binDecay[numBins - 5]) < 1e-6,
+    `Bloom damping=0 must not fall back to 0.45: low=${stBloom.coefficients.binDecay[5]} high=${stBloom.coefficients.binDecay[numBins - 5]}`
+  );
+
+  // 3. Selective Freeze: first capture frame must NOT prematurely advance phase, and silent prev frame falls back to omega[k]
+  const pFrz = {
+    ...createDefaultState().modules.selectiveFreeze,
+    bypass: false,
+    selectMode: 'full',
+    phaseMode: 'coherent',
+    diffusion: 0,
+    hold: true,
+    amount: 1.0,
+    attack: 0.005,
+  };
+  const stFrz = selectiveFreezeModule.prepare(cfg, frame.shared, pFrz);
+  // Frame 1: silent
+  frame.magL.fill(0);
+  frame.magR.fill(0);
+  frame.phaseL.fill(1.23);
+  frame.phaseR.fill(1.23);
+  selectiveFreezeModule.process(frame, stFrz, pFrz, { inStftLoop: false });
+  // Frame 2: sudden tone at bin 20 (prev frame was silent -> IF must fall back to omega[20], and phase must NOT advance on capture frame)
+  frame.magL[20] = 30.0;
+  frame.magR[20] = 30.0;
+  frame.phaseL[20] = 0.77;
+  frame.phaseR[20] = 0.77;
+  selectiveFreezeModule.process(frame, stFrz, pFrz, { inStftLoop: false });
+  assert.ok(
+    Math.abs(stFrz.persistent.channels[0].frozenPhaseDelta[20] - frame.shared.omega[20]) < 1e-6,
+    'Silent previous frame must fall back to bin center omega[k]'
+  );
+  assert.ok(
+    Math.abs(stFrz.persistent.channels[0].frozenPhase[20] - 0.77) < 1e-6,
+    `Capture frame must preserve exact captured phase (0.77) without premature advance, got ${stFrz.persistent.channels[0].frozenPhase[20]}`
+  );
 });
