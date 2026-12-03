@@ -245,12 +245,18 @@ async function run() {
       }
     })()`);
 
-    // Switch through all 5 Modulation Lab tabs & verify MIDI unavailable banner (headless has no MIDI HW)
+    // Switch through all 5 Modulation Lab tabs & verify MIDI graceful status (denied OR 0 physical devices)
     for (const tabId of ['sources', 'matrix', 'sequencers', 'triggers', 'midi']) {
       await cdp.evalJs(`document.getElementById('mod-tab-${tabId}').click()`);
     }
+    await cdp.evalJs(`document.getElementById('btn-init-midi')?.click()`);
+    await waitForCondition(
+      cdp,
+      `Boolean(document.getElementById('midi-unavailable-banner') || document.getElementById('midi-no-device-banner'))`,
+      'MIDI graceful fallback status shown'
+    );
     const midiBannerText = await cdp.evalJs<string>(
-      `document.getElementById('midi-unavailable-banner')?.textContent || ''`
+      `(document.getElementById('midi-unavailable-banner') || document.getElementById('midi-no-device-banner'))?.textContent || ''`
     );
     assert.ok(
       midiBannerText.length > 10,

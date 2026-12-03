@@ -261,7 +261,12 @@ export class ModulationLabUI {
   }
 
   setMidiStatus(status) {
-    this.midiStatus = { ...this.midiStatus, ...(status || {}) };
+    const s = status || {};
+    this.midiStatus = {
+      ...this.midiStatus,
+      ...s,
+      initialized: Boolean(s.supported && !s.error),
+    };
     if (this.isExpanded && this.activeTab === 'midi') {
       this.render();
     }
@@ -1242,10 +1247,11 @@ export class ModulationLabUI {
 
     const statusTxt = document.createElement('span');
     statusTxt.className = 'panel-meta';
+    statusTxt.id = 'midi-status-readout';
     statusTxt.textContent = !ms.supported
       ? 'Web MIDI: Não suportado'
-      : ms.inputs?.length
-      ? `Dispositivos conectados (${ms.inputs.length}): ${ms.inputs.map((d) => d.name).join(', ')}`
+      : ms.connected && ms.deviceName
+      ? `Dispositivo conectado: ${ms.deviceName} (${ms.inputCount || 1})`
       : ms.initialized
       ? 'Web MIDI ativo · Nenhum controlador USB/MIDI detectado'
       : 'Web MIDI pronto para inicializar';
@@ -1261,6 +1267,15 @@ export class ModulationLabUI {
     });
     top.append(statusTxt, connectBtn);
     ctrlCard.appendChild(top);
+
+    if (ms.supported && ms.initialized && !ms.connected && !ms.error) {
+      const noDevBanner = document.createElement('div');
+      noDevBanner.className = 'midi-unavailable-banner';
+      noDevBanner.id = 'midi-no-device-banner';
+      noDevBanner.textContent =
+        'Web MIDI conectado sem controladores externos detectados. Você pode usar Macros, Sequencers e Modulação interna normalmente.';
+      ctrlCard.appendChild(noDevBanner);
+    }
 
     // Learn bar
     const learnRow = document.createElement('div');
