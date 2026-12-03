@@ -7,6 +7,7 @@ import { ENGINE_STATES, SpectralAudioEngine } from './audio/engine.js';
 import {
   FACTORY_PRESETS,
   NUM_BANDS,
+  buildFactoryMemoryAsset,
   cloneState,
   createDefaultState,
   createFlatDelayCurve,
@@ -164,7 +165,22 @@ class SpectralLabApp {
       // Signal flow & rack
       flowChain: document.getElementById('signal-flow-chain'),
       rack: document.getElementById('modular-rack'),
+
+      // M4 Spectral Memory Bank
+      memBankStatus: document.getElementById('mem-bank-status'),
+      memCapturePoint: document.getElementById('mem-capture-point'),
+      memCaptureMode: document.getElementById('mem-capture-mode'),
+      memCaptureRepr: document.getElementById('mem-capture-repr'),
+      memCaptureChan: document.getElementById('mem-capture-chan'),
+      memCaptureDur: document.getElementById('mem-capture-dur'),
+      memCaptureDurVal: document.getElementById('val-mem-dur'),
+      memSlotsList: document.getElementById('mem-slots-list'),
+      memExportBtn: document.getElementById('btn-mem-export'),
+      memImportBtn: document.getElementById('btn-mem-import'),
+      memImportInput: document.getElementById('input-mem-import'),
     };
+    this.selectedMemorySlotId = 'M1';
+    this.memoryBankSummary = null;
 
     this.engine = new SpectralAudioEngine({
       onSpectrum: (msg) => this.handleSpectrumMessage(msg),
@@ -233,6 +249,30 @@ class SpectralLabApp {
       onSidechainFileEnded: () => {
         if (this.dom.scFilePlayBtn) this.dom.scFilePlayBtn.textContent = 'Play';
       },
+      onMemoryBank: (summary, importResult) => {
+        if (summary) this.updateMemoryBankUi(summary);
+        if (importResult && !importResult.ok) {
+          this.showBanner(`Erro ao importar memória: ${importResult.error}`, true);
+        } else if (importResult && importResult.ok) {
+          this.showBanner(`Memória importada no slot ${importResult.slotId}`);
+        }
+      },
+      onMemoryExport: (slotId, asset) => {
+        if (!asset) {
+          this.showBanner(`Slot ${slotId} está vazio — nada para exportar.`, true);
+          return;
+        }
+        const blob = new Blob([JSON.stringify(asset, null, 2)], { type: 'application/json' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `spectral-memory-${slotId.toLowerCase()}.json`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        URL.revokeObjectURL(url);
+        this.showBanner(`Slot ${slotId} exportado como ${a.download}`);
+      },
     });
 
     this.canvas = new SpectrumCanvas(this.dom.canvas, {
@@ -299,13 +339,27 @@ class SpectralLabApp {
           key === 'mode' ||
           key === 'routing' ||
           key === 'bands' ||
+          key === 'source' ||
+          key === 'operation' ||
+          key === 'selectMode' ||
+          key === 'hold' ||
+          key === 'infinite' ||
+          key === 'outputComp' ||
+          key === 'stereoMode' ||
+          key === 'envResolution' ||
           (moduleId === 'warp' && key === 'amount')
         ) {
           this.rackUI.syncState(this.state, this.canvasEditMode === 'view' ? null : this.canvasEditMode);
-          if (key === 'bypass') {
+          if (key === 'bypass' || key === 'source') {
             this.updateStftSpecs();
           }
         }
+      },
+      onSelectiveFreezeCapture: () => {
+        this.engine.triggerSelectiveFreezeCapture();
+      },
+      onBloomClear: () => {
+        this.engine.clearBloomMemory();
       },
       onToggleCanvasEdit: (moduleId) => {
         const nextMode = this.canvasEditMode === moduleId ? 'view' : moduleId;
@@ -489,6 +543,17 @@ class SpectralLabApp {
       const preset = FACTORY_PRESETS.find((p) => p.id === presetId);
       if (preset) {
         this.loadState(cloneState(preset.state));
+        if (preset.factoryMemorySlots) {
+          const sr = this.sampleRate || 48000;
+          const fftSize = preset.state.global.fftSize || 2048;
+          const slots = this.memoryBankSummary ? this.memoryBankSummary.slots : [];
+          for (const [slotId, assetKind] of Object.entries(preset.factoryMemorySlots)) {
+            const existing = slots.find((s) => s.id === slotId);
+            if (!existing || !existing.occupied) {
+              this.engine.importMemoryAsset(slotId, buildFactoryMemoryAsset(assetKind, fftSize, sr));
+            }
+          }
+        }
         this.showBanner(`Preset carregado: ${preset.name} — ${preset.description}`);
       }
     });
@@ -751,6 +816,124 @@ class SpectralLabApp {
         this.dom.toggleScOverlayBtn.setAttribute('aria-pressed', String(next));
       });
     }
+
+    // M4 Spectral Memory Bank controls
+    if (this.dom.memCaptureDur && this.dom.memCaptureDurVal) {
+      this.dom.memCaptureDur.addEventListener('input', () => {
+        this.dom.memCaptureDurVal.textContent = `${Number(this.dom.memCaptureDur.value).toFixed(1)} s`;
+      });
+    }
+    if (this.dom.memExportBtn) {
+      this.dom.memExportBtn.addEventListener('click', () => {
+        this.engine.exportMemoryAsset(this.selectedMemorySlotId);
+      });
+    }
+    if (this.dom.memImportBtn && this.dom.memImportInput) {
+      this.dom.memImportBtn.addEventListener('click', () => this.dom.memImportInput.click());
+      this.dom.memImportInput.addEventListener('change', async (e) => {
+        const file = e.target.files && e.target.files[0];
+        if (!file) return;
+        try {
+          const text = await file.text();
+          this.engine.importMemoryAsset(this.selectedMemorySlotId, text);
+        } catch (err) {
+          this.showBanner(`Erro ao importar memória: ${err.message}`, true);
+        }
+        e.target.value = '';
+      });
+    }
+    this.renderMemoryBankSlots(null);
+  }
+
+  updateMemoryBankUi(summary) {
+    this.memoryBankSummary = summary;
+    if (this.dom.memBankStatus && summary && summary.memory) {
+      this.dom.memBankStatus.textContent = `${summary.memory.occupiedSlots}/${summary.slotCount} · ${formatResourceBytes(summary.memory.occupiedDataBytes)}`;
+    }
+    this.renderMemoryBankSlots(summary);
+  }
+
+  renderMemoryBankSlots(summary) {
+    const container = this.dom.memSlotsList;
+    if (!container) return;
+    const slots =
+      summary && Array.isArray(summary.slots)
+        ? summary.slots
+        : Array.from({ length: 8 }, (_, i) => ({
+            id: `M${i + 1}`,
+            name: `Memory ${i + 1}`,
+            occupied: false,
+            representation: 'magnitude',
+            channels: 1,
+          }));
+
+    container.innerHTML = '';
+    slots.forEach((slot) => {
+      const row = document.createElement('div');
+      row.className = `mem-slot-row${slot.occupied ? ' is-occupied' : ''}${
+        this.selectedMemorySlotId === slot.id ? ' is-selected' : ''
+      }`;
+
+      const info = document.createElement('div');
+      info.className = 'mem-slot-info';
+      info.title = 'Clique para selecionar e sobrepor este slot no espectro';
+      info.addEventListener('click', () => {
+        this.selectedMemorySlotId = slot.id;
+        this.engine.setSelectedMemoryVisSlot(slot.occupied ? slot.id : null);
+        this.renderMemoryBankSlots(this.memoryBankSummary);
+      });
+
+      const title = document.createElement('span');
+      title.className = 'mem-slot-title';
+      title.textContent = `${slot.id} · ${slot.name}`;
+
+      const meta = document.createElement('span');
+      meta.className = 'mem-slot-meta';
+      if (summary && summary.captureActive && summary.captureSlotId === slot.id) {
+        meta.textContent = `Capturando... ${Math.round((summary.captureProgress || 0) * 100)}%`;
+      } else if (slot.occupied) {
+        meta.textContent = `${slot.representation}${slot.channels === 2 ? ' · 2ch' : ''}${
+          slot.phaseInvalidatedByReconfig ? ' (fase inv.)' : ''
+        }`;
+      } else {
+        meta.textContent = 'Vazio';
+      }
+      info.append(title, meta);
+
+      const actions = document.createElement('div');
+      actions.className = 'mem-slot-actions';
+
+      const capBtn = document.createElement('button');
+      capBtn.type = 'button';
+      capBtn.className = 'btn-sm';
+      capBtn.textContent = 'Cap';
+      capBtn.title = `Capturar espectro no slot ${slot.id}`;
+      capBtn.addEventListener('click', () => {
+        this.selectedMemorySlotId = slot.id;
+        this.engine.requestMemoryCapture(slot.id, {
+          capturePoint: this.dom.memCapturePoint ? this.dom.memCapturePoint.value : 'inputA',
+          captureMode: this.dom.memCaptureMode ? this.dom.memCaptureMode.value : 'instant',
+          representation: this.dom.memCaptureRepr ? this.dom.memCaptureRepr.value : 'magnitude',
+          channelMode: this.dom.memCaptureChan ? this.dom.memCaptureChan.value : 'stereoEnergyMean',
+          durationSec: this.dom.memCaptureDur ? Number(this.dom.memCaptureDur.value) : 0.5,
+        });
+        this.engine.setSelectedMemoryVisSlot(slot.id);
+      });
+
+      const clrBtn = document.createElement('button');
+      clrBtn.type = 'button';
+      clrBtn.className = 'btn-sm';
+      clrBtn.textContent = '×';
+      clrBtn.title = `Limpar slot ${slot.id}`;
+      clrBtn.disabled = !slot.occupied;
+      clrBtn.addEventListener('click', () => {
+        this.engine.clearMemorySlot(slot.id);
+      });
+
+      actions.append(capBtn, clrBtn);
+      row.append(info, actions);
+      container.appendChild(row);
+    });
   }
 
   selectSidechainTab(src) {
@@ -1082,6 +1265,7 @@ class SpectralLabApp {
       const totalMods = this.state.chainOrder.length;
       const tags = [];
       if (dependencies.usesSidechain) tags.push('SC(1 FFT)');
+      if (dependencies.usesMemoryBank) tags.push(`MEM(${dependencies.memorySlotsUsed.length})`);
       if (dependencies.usesPhaseVocoder) tags.push('PV');
       if (dependencies.usesStochastic) tags.push('RNG');
       this.dom.specChainDeps.textContent = `${dependencies.activeCount}/${totalMods} · ${tags.length > 0 ? tags.join('·') : 'Linear'}`;
@@ -1092,6 +1276,17 @@ class SpectralLabApp {
   handleSpectrumMessage(msg) {
     this.canvas.pushSpectrumFrame(msg);
     this.updateMeters(msg.peakIn || 0, msg.peakOut || 0, msg.peakSc || 0);
+    if (msg.memoryBank) {
+      const prevCap = this.memoryBankSummary ? this.memoryBankSummary.captureActive : false;
+      const prevOcc = this.memoryBankSummary ? this.memoryBankSummary.memory.occupiedSlots : -1;
+      if (
+        msg.memoryBank.captureActive ||
+        prevCap !== msg.memoryBank.captureActive ||
+        prevOcc !== msg.memoryBank.memory.occupiedSlots
+      ) {
+        this.updateMemoryBankUi(msg.memoryBank);
+      }
+    }
     if (this.dom.legendScB) {
       if (!this.canvas.showSidechainB) {
         this.dom.legendScB.textContent = 'B: oculto';

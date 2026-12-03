@@ -311,6 +311,8 @@ export class ModularRackUI {
           btn.setAttribute('aria-pressed', String(selected));
         });
       } else if (id === 'math') {
+        const srcSel = card.querySelector('#ctrl-math-source');
+        if (srcSel && srcSel.value !== (mod.source || 'liveB')) srcSel.value = mod.source || 'liveB';
         const isComplex =
           mod.operation === 'complexAdd' ||
           mod.operation === 'complexSubtract' ||
@@ -331,6 +333,8 @@ export class ModularRackUI {
           compBtn.textContent = `Comp. Energia: ${mod.outputComp ? 'On' : 'Off'}`;
         }
       } else if (id === 'morph') {
+        const srcSel = card.querySelector('#ctrl-morph-source');
+        if (srcSel && srcSel.value !== (mod.source || 'liveB')) srcSel.value = mod.source || 'liveB';
         const isEnv = mod.mode === 'envelope' || mod.mode === 'detail';
         const isComplex = mod.mode === 'complex';
         const modeSel = card.querySelector('#ctrl-morph-mode');
@@ -375,6 +379,36 @@ export class ModularRackUI {
           compBtn.setAttribute('aria-pressed', String(Boolean(mod.outputComp)));
           compBtn.textContent = `Comp. Energia: ${mod.outputComp ? 'On' : 'Off'}`;
         }
+      } else if (id === 'selectiveFreeze') {
+        const holdBtn = card.querySelector('[data-role="sf-hold-btn"]');
+        if (holdBtn) {
+          holdBtn.classList.toggle('is-accent-active', Boolean(mod.hold));
+          holdBtn.setAttribute('aria-pressed', String(Boolean(mod.hold)));
+          holdBtn.textContent = mod.hold ? 'Hold: Travado' : 'Hold: Off';
+        }
+        const selMode = card.querySelector('#ctrl-sf-select');
+        if (selMode && selMode.value !== mod.selectMode) selMode.value = mod.selectMode;
+        const phMode = card.querySelector('#ctrl-sf-phase');
+        if (phMode && phMode.value !== mod.phaseMode) phMode.value = mod.phaseMode;
+        const srcSel = card.querySelector('#ctrl-sf-source');
+        if (srcSel && srcSel.value !== (mod.source || 'local')) srcSel.value = mod.source || 'local';
+      } else if (id === 'bloom') {
+        const modeSel = card.querySelector('#ctrl-bloom-mode');
+        if (modeSel && modeSel.value !== mod.mode) modeSel.value = mod.mode;
+        const infBtn = card.querySelector('[data-role="bloom-inf-btn"]');
+        if (infBtn) {
+          infBtn.classList.toggle('is-accent-active', Boolean(mod.infinite));
+          infBtn.setAttribute('aria-pressed', String(Boolean(mod.infinite)));
+          infBtn.textContent = mod.infinite ? 'Infinite: On' : 'Infinite: Off';
+        }
+        const holdBtn = card.querySelector('[data-role="bloom-hold-btn"]');
+        if (holdBtn) {
+          holdBtn.classList.toggle('is-accent-active', Boolean(mod.hold));
+          holdBtn.setAttribute('aria-pressed', String(Boolean(mod.hold)));
+          holdBtn.textContent = mod.hold ? 'Hold: On' : 'Hold: Off';
+        }
+        const phSel = card.querySelector('#ctrl-bloom-phase');
+        if (phSel && phSel.value !== mod.phaseMode) phSel.value = mod.phaseMode;
       }
     });
   }
@@ -1451,8 +1485,37 @@ export class ModularRackUI {
       scBadge.className = 'm3-sc-badge';
       scBadge.dataset.role = 'm3-sc-badge';
       scBadge.textContent = 'Sidechain B desconectado — passthrough seguro de A';
-      scBadge.hidden = this.sidechainConnected;
+      scBadge.hidden = this.sidechainConnected || (mod.source && mod.source !== 'liveB');
       body.appendChild(scBadge);
+
+      const srcRow = document.createElement('div');
+      srcRow.className = 'm3-select-row';
+      const srcLabel = document.createElement('label');
+      srcLabel.className = 'control-label';
+      srcLabel.htmlFor = 'ctrl-math-source';
+      srcLabel.textContent = 'Fonte Espectral (B / Memória)';
+      const srcSelect = document.createElement('select');
+      srcSelect.id = 'ctrl-math-source';
+      [
+        ['liveB', 'Live Sidechain B'],
+        ['M1', 'Memory M1'],
+        ['M2', 'Memory M2'],
+        ['M3', 'Memory M3'],
+        ['M4', 'Memory M4'],
+        ['M5', 'Memory M5'],
+        ['M6', 'Memory M6'],
+        ['M7', 'Memory M7'],
+        ['M8', 'Memory M8'],
+      ].forEach(([val, text]) => {
+        const opt = document.createElement('option');
+        opt.value = val;
+        opt.textContent = text;
+        opt.selected = (mod.source || 'liveB') === val;
+        srcSelect.appendChild(opt);
+      });
+      srcSelect.addEventListener('change', () => emit('source', srcSelect.value));
+      srcRow.append(srcLabel, srcSelect);
+      body.appendChild(srcRow);
 
       const isComplex =
         mod.operation === 'complexAdd' ||
@@ -1681,8 +1744,37 @@ export class ModularRackUI {
       scBadge.className = 'm3-sc-badge';
       scBadge.dataset.role = 'm3-sc-badge';
       scBadge.textContent = 'Sidechain B desconectado — passthrough seguro de A';
-      scBadge.hidden = this.sidechainConnected;
+      scBadge.hidden = this.sidechainConnected || (mod.source && mod.source !== 'liveB');
       body.appendChild(scBadge);
+
+      const srcRow = document.createElement('div');
+      srcRow.className = 'm3-select-row';
+      const srcLabel = document.createElement('label');
+      srcLabel.className = 'control-label';
+      srcLabel.htmlFor = 'ctrl-morph-source';
+      srcLabel.textContent = 'Fonte Alvo (B / Memória)';
+      const srcSelect = document.createElement('select');
+      srcSelect.id = 'ctrl-morph-source';
+      [
+        ['liveB', 'Live Sidechain B'],
+        ['M1', 'Memory M1'],
+        ['M2', 'Memory M2'],
+        ['M3', 'Memory M3'],
+        ['M4', 'Memory M4'],
+        ['M5', 'Memory M5'],
+        ['M6', 'Memory M6'],
+        ['M7', 'Memory M7'],
+        ['M8', 'Memory M8'],
+      ].forEach(([val, text]) => {
+        const opt = document.createElement('option');
+        opt.value = val;
+        opt.textContent = text;
+        opt.selected = (mod.source || 'liveB') === val;
+        srcSelect.appendChild(opt);
+      });
+      srcSelect.addEventListener('change', () => emit('source', srcSelect.value));
+      srcRow.append(srcLabel, srcSelect);
+      body.appendChild(srcRow);
 
       const isEnv = mod.mode === 'envelope' || mod.mode === 'detail';
       const isComplex = mod.mode === 'complex';
@@ -2087,6 +2179,444 @@ export class ModularRackUI {
       compBtn.textContent = `Comp. Energia: ${mod.outputComp ? 'On' : 'Off'}`;
       compBtn.addEventListener('click', () => emit('outputComp', !this.state.modules.contrast.outputComp));
       advBody.appendChild(compBtn);
+
+      adv.append(advSum, advBody);
+      body.appendChild(adv);
+      return;
+    }
+
+    if (id === 'selectiveFreeze') {
+      const actionRow = document.createElement('div');
+      actionRow.className = 'control-btn-row';
+
+      const capBtn = document.createElement('button');
+      capBtn.type = 'button';
+      capBtn.className = 'btn-sm is-accent-active';
+      capBtn.textContent = 'Capturar';
+      capBtn.title = 'Capturar ou recapturar o espectro no próximo frame válido';
+      capBtn.addEventListener('click', () => {
+        if (this.callbacks.onSelectiveFreezeCapture) this.callbacks.onSelectiveFreezeCapture();
+      });
+
+      const holdBtn = document.createElement('button');
+      holdBtn.type = 'button';
+      holdBtn.dataset.role = 'sf-hold-btn';
+      holdBtn.className = `btn-sm${mod.hold ? ' is-accent-active' : ''}`;
+      holdBtn.setAttribute('aria-pressed', String(Boolean(mod.hold)));
+      holdBtn.textContent = mod.hold ? 'Hold: Travado' : 'Hold: Off';
+      holdBtn.addEventListener('click', () => emit('hold', !this.state.modules.selectiveFreeze.hold));
+
+      actionRow.append(capBtn, holdBtn);
+      body.appendChild(actionRow);
+
+      const selRow = document.createElement('div');
+      selRow.className = 'm3-select-row';
+      const selLabel = document.createElement('label');
+      selLabel.className = 'control-label';
+      selLabel.htmlFor = 'ctrl-sf-select';
+      selLabel.textContent = 'Modo de Seleção';
+      const selSelect = document.createElement('select');
+      selSelect.id = 'ctrl-sf-select';
+      [
+        ['band', 'Band Freeze (Faixa Hz)'],
+        ['full', 'Full Freeze (Referência)'],
+        ['peak', 'Peak Freeze (Picos Dominantes)'],
+        ['texture', 'Texture Freeze (Complementar)'],
+        ['inverse', 'Inverse Band (Fora da Faixa)'],
+      ].forEach(([val, text]) => {
+        const opt = document.createElement('option');
+        opt.value = val;
+        opt.textContent = text;
+        opt.selected = mod.selectMode === val;
+        selSelect.appendChild(opt);
+      });
+      selSelect.addEventListener('change', () => emit('selectMode', selSelect.value));
+      selRow.append(selLabel, selSelect);
+      body.appendChild(selRow);
+
+      const phRow = document.createElement('div');
+      phRow.className = 'm3-select-row';
+      const phLabel = document.createElement('label');
+      phLabel.className = 'control-label';
+      phLabel.htmlFor = 'ctrl-sf-phase';
+      phLabel.textContent = 'Política de Fase';
+      const phSelect = document.createElement('select');
+      phSelect.id = 'ctrl-sf-phase';
+      [
+        ['coherent', 'Coherent Freeze (Freq. Instantânea)'],
+        ['diffuse', 'Diffuse Freeze (Atmosférico)'],
+        ['live', 'Live Phase (Fase ao Vivo)'],
+      ].forEach(([val, text]) => {
+        const opt = document.createElement('option');
+        opt.value = val;
+        opt.textContent = text;
+        opt.selected = mod.phaseMode === val;
+        phSelect.appendChild(opt);
+      });
+      phSelect.addEventListener('change', () => emit('phaseMode', phSelect.value));
+      phRow.append(phLabel, phSelect);
+      body.appendChild(phRow);
+
+      body.appendChild(
+        this.createSliderControl({
+          id: 'ctrl-sf-amount',
+          label: 'Amount',
+          min: 0,
+          max: 1,
+          step: 0.01,
+          value: mod.amount,
+          defaultValue: 0.85,
+          format: (v) => `${Math.round(v * 100)}%`,
+          onInput: (v) => emit('amount', v),
+        })
+      );
+
+      const srcRow = document.createElement('div');
+      srcRow.className = 'm3-select-row';
+      const srcLabel = document.createElement('label');
+      srcLabel.className = 'control-label';
+      srcLabel.htmlFor = 'ctrl-sf-source';
+      srcLabel.textContent = 'Fonte de Captura';
+      const srcSelect = document.createElement('select');
+      srcSelect.id = 'ctrl-sf-source';
+      [
+        ['local', 'Captura Local (Estéreo)'],
+        ['M1', 'Memory M1'],
+        ['M2', 'Memory M2'],
+        ['M3', 'Memory M3'],
+        ['M4', 'Memory M4'],
+        ['M5', 'Memory M5'],
+        ['M6', 'Memory M6'],
+        ['M7', 'Memory M7'],
+        ['M8', 'Memory M8'],
+      ].forEach(([val, text]) => {
+        const opt = document.createElement('option');
+        opt.value = val;
+        opt.textContent = text;
+        opt.selected = (mod.source || 'local') === val;
+        srcSelect.appendChild(opt);
+      });
+      srcSelect.addEventListener('change', () => emit('source', srcSelect.value));
+      srcRow.append(srcLabel, srcSelect);
+      body.appendChild(srcRow);
+
+      const adv = document.createElement('details');
+      adv.className = 'm3-advanced';
+      const advSum = document.createElement('summary');
+      advSum.textContent = 'Avançado (Faixa Hz · Env · Decay)';
+      const advBody = document.createElement('div');
+      advBody.className = 'm3-advanced-body';
+
+      advBody.appendChild(
+        this.createSliderControl({
+          id: 'ctrl-sf-fmin',
+          label: 'Freq Mín',
+          min: 20,
+          max: 10000,
+          step: 10,
+          value: mod.freqMin,
+          defaultValue: 200,
+          format: formatPivotHz,
+          onInput: (v) => emit('freqMin', v),
+        })
+      );
+      advBody.appendChild(
+        this.createSliderControl({
+          id: 'ctrl-sf-fmax',
+          label: 'Freq Máx',
+          min: 100,
+          max: 20000,
+          step: 20,
+          value: mod.freqMax,
+          defaultValue: 4000,
+          format: formatPivotHz,
+          onInput: (v) => emit('freqMax', v),
+        })
+      );
+      advBody.appendChild(
+        this.createSliderControl({
+          id: 'ctrl-sf-thresh',
+          label: 'Threshold (Peak/Tex)',
+          min: 0.25,
+          max: 3.0,
+          step: 0.05,
+          value: mod.threshold,
+          defaultValue: 1.25,
+          format: (v) => `${v.toFixed(2)}x`,
+          onInput: (v) => emit('threshold', v),
+        })
+      );
+      advBody.appendChild(
+        this.createSliderControl({
+          id: 'ctrl-sf-attack',
+          label: 'Attack',
+          min: 0.005,
+          max: 2.0,
+          step: 0.01,
+          value: mod.attack,
+          defaultValue: 0.06,
+          format: formatTimeMs,
+          onInput: (v) => emit('attack', v),
+        })
+      );
+      advBody.appendChild(
+        this.createSliderControl({
+          id: 'ctrl-sf-release',
+          label: 'Release',
+          min: 0.005,
+          max: 3.0,
+          step: 0.01,
+          value: mod.release,
+          defaultValue: 0.25,
+          format: formatTimeMs,
+          onInput: (v) => emit('release', v),
+        })
+      );
+      advBody.appendChild(
+        this.createSliderControl({
+          id: 'ctrl-sf-decay',
+          label: 'Decay',
+          min: 0,
+          max: 1,
+          step: 0.01,
+          value: mod.decay,
+          defaultValue: 0,
+          format: (v) => (v <= 0.005 ? '∞' : `${Math.round(v * 100)}%`),
+          onInput: (v) => emit('decay', v),
+        })
+      );
+      advBody.appendChild(
+        this.createSliderControl({
+          id: 'ctrl-sf-diff',
+          label: 'Diffusion',
+          min: 0,
+          max: 1,
+          step: 0.01,
+          value: mod.diffusion,
+          defaultValue: 0.35,
+          format: (v) => `${Math.round(v * 100)}%`,
+          onInput: (v) => emit('diffusion', v),
+        })
+      );
+
+      adv.append(advSum, advBody);
+      body.appendChild(adv);
+      return;
+    }
+
+    if (id === 'bloom') {
+      const modeRow = document.createElement('div');
+      modeRow.className = 'm3-select-row';
+      const modeLabel = document.createElement('label');
+      modeLabel.className = 'control-label';
+      modeLabel.htmlFor = 'ctrl-bloom-mode';
+      modeLabel.textContent = 'Modo de Acumulação';
+      const modeSelect = document.createElement('select');
+      modeSelect.id = 'ctrl-bloom-mode';
+      [
+        ['energy', 'Energy Bloom (Saturante)'],
+        ['max', 'Max Bloom (Peak Hold)'],
+        ['soft', 'Soft Accumulation'],
+        ['harmonic', 'Harmonic Bloom (Escala)'],
+      ].forEach(([val, text]) => {
+        const opt = document.createElement('option');
+        opt.value = val;
+        opt.textContent = text;
+        opt.selected = mod.mode === val;
+        modeSelect.appendChild(opt);
+      });
+      modeSelect.addEventListener('change', () => emit('mode', modeSelect.value));
+      modeRow.append(modeLabel, modeSelect);
+      body.appendChild(modeRow);
+
+      const actionRow = document.createElement('div');
+      actionRow.className = 'control-btn-row';
+
+      const infBtn = document.createElement('button');
+      infBtn.type = 'button';
+      infBtn.dataset.role = 'bloom-inf-btn';
+      infBtn.className = `btn-sm${mod.infinite ? ' is-accent-active' : ''}`;
+      infBtn.setAttribute('aria-pressed', String(Boolean(mod.infinite)));
+      infBtn.textContent = mod.infinite ? 'Infinite: On' : 'Infinite: Off';
+      infBtn.addEventListener('click', () => emit('infinite', !this.state.modules.bloom.infinite));
+
+      const holdBtn = document.createElement('button');
+      holdBtn.type = 'button';
+      holdBtn.dataset.role = 'bloom-hold-btn';
+      holdBtn.className = `btn-sm${mod.hold ? ' is-accent-active' : ''}`;
+      holdBtn.setAttribute('aria-pressed', String(Boolean(mod.hold)));
+      holdBtn.textContent = mod.hold ? 'Hold: On' : 'Hold: Off';
+      holdBtn.addEventListener('click', () => emit('hold', !this.state.modules.bloom.hold));
+
+      const clearBtn = document.createElement('button');
+      clearBtn.type = 'button';
+      clearBtn.className = 'btn-sm';
+      clearBtn.textContent = 'Clear';
+      clearBtn.title = 'Limpa imediatamente a nuvem acumulada';
+      clearBtn.addEventListener('click', () => {
+        if (this.callbacks.onBloomClear) this.callbacks.onBloomClear();
+      });
+
+      actionRow.append(infBtn, holdBtn, clearBtn);
+      body.appendChild(actionRow);
+
+      body.appendChild(
+        this.createSliderControl({
+          id: 'ctrl-bloom-mix',
+          label: 'Mix',
+          min: 0,
+          max: 1,
+          step: 0.01,
+          value: mod.mix,
+          defaultValue: 0.75,
+          format: (v) => `${Math.round(v * 100)}%`,
+          onInput: (v) => emit('mix', v),
+        })
+      );
+
+      body.appendChild(
+        this.createSliderControl({
+          id: 'ctrl-bloom-decay',
+          label: 'Decay (T60)',
+          min: 0.2,
+          max: 30,
+          step: 0.2,
+          value: mod.decay,
+          defaultValue: 6.0,
+          format: (v) => `${v.toFixed(1)} s`,
+          onInput: (v) => emit('decay', v),
+        })
+      );
+
+      body.appendChild(
+        this.createSliderControl({
+          id: 'ctrl-bloom-diff',
+          label: 'Diffusion',
+          min: 0,
+          max: 1,
+          step: 0.01,
+          value: mod.diffusion,
+          defaultValue: 0.25,
+          format: (v) => `${Math.round(v * 100)}%`,
+          onInput: (v) => emit('diffusion', v),
+        })
+      );
+
+      body.appendChild(
+        this.createSliderControl({
+          id: 'ctrl-bloom-damp',
+          label: 'Damping (HF)',
+          min: 0,
+          max: 1,
+          step: 0.01,
+          value: mod.damping,
+          defaultValue: 0.45,
+          format: (v) => `${Math.round(v * 100)}%`,
+          onInput: (v) => emit('damping', v),
+        })
+      );
+
+      const adv = document.createElement('details');
+      adv.className = 'm3-advanced';
+      const advSum = document.createElement('summary');
+      advSum.textContent = 'Avançado (Gain · Fase · Teto · Escala)';
+      const advBody = document.createElement('div');
+      advBody.className = 'm3-advanced-body';
+
+      advBody.appendChild(
+        this.createSliderControl({
+          id: 'ctrl-bloom-capgain',
+          label: 'Capture Gain',
+          min: 0,
+          max: 2.0,
+          step: 0.02,
+          value: mod.captureGain,
+          defaultValue: 0.85,
+          format: (v) => `${v.toFixed(2)}x`,
+          onInput: (v) => emit('captureGain', v),
+        })
+      );
+      advBody.appendChild(
+        this.createSliderControl({
+          id: 'ctrl-bloom-attack',
+          label: 'Attack',
+          min: 0.01,
+          max: 2.0,
+          step: 0.01,
+          value: mod.attack,
+          defaultValue: 0.18,
+          format: formatTimeMs,
+          onInput: (v) => emit('attack', v),
+        })
+      );
+      advBody.appendChild(
+        this.createSliderControl({
+          id: 'ctrl-bloom-thresh',
+          label: 'Threshold',
+          min: 0,
+          max: 0.5,
+          step: 0.005,
+          value: mod.threshold,
+          defaultValue: 0.02,
+          format: (v) => v.toFixed(3),
+          onInput: (v) => emit('threshold', v),
+        })
+      );
+      advBody.appendChild(
+        this.createSliderControl({
+          id: 'ctrl-bloom-maxe',
+          label: 'Max Energy',
+          min: 0.2,
+          max: 4.0,
+          step: 0.05,
+          value: mod.maxEnergy,
+          defaultValue: 1.2,
+          format: (v) => `${v.toFixed(2)}x`,
+          onInput: (v) => emit('maxEnergy', v),
+        })
+      );
+
+      const phRow = document.createElement('div');
+      phRow.className = 'm3-select-row';
+      const phLabel = document.createElement('label');
+      phLabel.className = 'control-label';
+      phLabel.htmlFor = 'ctrl-bloom-phase';
+      phLabel.textContent = 'Fase de Ressíntese';
+      const phSelect = document.createElement('select');
+      phSelect.id = 'ctrl-bloom-phase';
+      [
+        ['propagated', 'Propagated (Coerente)'],
+        ['diffuse', 'Diffuse (Nuvem)'],
+        ['dominant', 'Dominant (Tracking)'],
+      ].forEach(([val, text]) => {
+        const opt = document.createElement('option');
+        opt.value = val;
+        opt.textContent = text;
+        opt.selected = mod.phaseMode === val;
+        phSelect.appendChild(opt);
+      });
+      phSelect.addEventListener('change', () => emit('phaseMode', phSelect.value));
+      phRow.append(phLabel, phSelect);
+      advBody.appendChild(phRow);
+
+      const scaleRow = document.createElement('div');
+      scaleRow.className = 'm3-select-row';
+      const scaleLabel = document.createElement('label');
+      scaleLabel.className = 'control-label';
+      scaleLabel.htmlFor = 'ctrl-bloom-scale';
+      scaleLabel.textContent = 'Escala (Harmonic Bloom)';
+      const scaleSelect = document.createElement('select');
+      scaleSelect.id = 'ctrl-bloom-scale';
+      QUANTIZER_SCALES.forEach((sc) => {
+        const opt = document.createElement('option');
+        opt.value = sc.id;
+        opt.textContent = sc.name;
+        opt.selected = mod.scale === sc.id;
+        scaleSelect.appendChild(opt);
+      });
+      scaleSelect.addEventListener('change', () => emit('scale', scaleSelect.value));
+      scaleRow.append(scaleLabel, scaleSelect);
+      advBody.appendChild(scaleRow);
 
       adv.append(advSum, advBody);
       body.appendChild(adv);

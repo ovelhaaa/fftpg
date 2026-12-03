@@ -87,9 +87,12 @@ export class SpectrumCanvas {
     this.preDb = new Float32Array(this.visPoints).fill(SPEC_DB_MIN);
     this.postDb = new Float32Array(this.visPoints).fill(SPEC_DB_MIN);
     this.scDb = new Float32Array(this.visPoints).fill(SPEC_DB_MIN);
+    this.memDb = new Float32Array(this.visPoints).fill(SPEC_DB_MIN);
     this.showSidechainB = true;
     this.scValid = false;
     this.scRequired = false;
+    this.memValid = false;
+    this.memSlotId = null;
     this.isAudioActive = false;
 
     // Dedicated offscreen Waterfall spectrogram canvas + 256-color LUT
@@ -295,11 +298,13 @@ export class SpectrumCanvas {
    * Maps incoming FFT linear magnitude bins into 256 logarithmic display points.
    */
   pushSpectrumFrame(msg) {
-    const { pre, post, sc, scValid, scRequired, fftSize, sampleRate } = msg;
+    const { pre, post, sc, mem, memSlotId, scValid, scRequired, fftSize, sampleRate } = msg;
     if (!pre || !post || !fftSize || !sampleRate) return;
 
     this.scValid = Boolean(sc && scValid);
     this.scRequired = Boolean(scRequired);
+    this.memValid = Boolean(mem);
+    this.memSlotId = memSlotId || null;
 
     const numBins = pre.length;
     const binHz = sampleRate / fftSize;
@@ -317,6 +322,7 @@ export class SpectrumCanvas {
       let prePeak = 0;
       let postPeak = 0;
       let scPeak = 0;
+      let memPeak = 0;
       if (k0 === k1) {
         const exactBin = f0 / binHz;
         const lo = Math.max(0, Math.min(numBins - 1, Math.floor(exactBin)));
@@ -325,11 +331,13 @@ export class SpectrumCanvas {
         prePeak = pre[lo] * (1 - frac) + pre[hi] * frac;
         postPeak = post[lo] * (1 - frac) + post[hi] * frac;
         if (this.scValid) scPeak = sc[lo] * (1 - frac) + sc[hi] * frac;
+        if (this.memValid) memPeak = mem[lo] * (1 - frac) + mem[hi] * frac;
       } else {
         for (let k = k0; k <= k1; k++) {
           if (pre[k] > prePeak) prePeak = pre[k];
           if (post[k] > postPeak) postPeak = post[k];
           if (this.scValid && sc[k] > scPeak) scPeak = sc[k];
+          if (this.memValid && mem[k] > memPeak) memPeak = mem[k];
         }
       }
 
@@ -356,6 +364,11 @@ export class SpectrumCanvas {
           : prevSc * 0.78 + clampedSc * 0.22;
       } else {
         this.scDb[i] = this.scDb[i] * 0.75 + SPEC_DB_MIN * 0.25;
+      }
+
+      if (this.memValid) {
+        const rawMemDb = memPeak > 1e-6 ? 20 * Math.log10(memPeak) : SPEC_DB_MIN;
+        this.memDb[i] = Math.max(SPEC_DB_MIN, Math.min(SPEC_DB_MAX, rawMemDb));
       }
     }
 
@@ -748,11 +761,14 @@ export class SpectrumCanvas {
     ctx.rect(box.x, box.y, box.w, box.h);
     ctx.clip();
 
-    // 2. Draw Pre-FX, Sidechain B (optional), & Post-FX Traces in Curves mode
+    // 2. Draw Pre-FX, Sidechain B (optional), Memory Slot (optional), & Post-FX Traces in Curves mode
     if (!isWaterfall) {
       this.drawSpectrumTrace(ctx, this.preDb, box, false);
       if (this.showSidechainB && this.scValid) {
-        this.drawSidechainTrace(ctx, this.scDb, box);
+        this.drawSidechainTrace(ctx, this.scDb, box, 'rgba(251, 191, 36, 0.72)', [4, 3]);
+      }
+      if (this.memValid) {
+        this.drawSidechainTrace(ctx, this.memDb, box, 'rgba(192, 132, 252, 0.82)', [2, 2]);
       }
       this.drawSpectrumTrace(ctx, this.postDb, box, true);
     }
@@ -829,7 +845,7 @@ export class SpectrumCanvas {
     ctx.strokeRect(box.x + 0.5, box.y + 0.5, box.w - 1, box.h - 1);
   }
 
-  drawSidechainTrace(ctx, dbArray, box) {
+  drawSidechainTrace(ctx, dbArray, box, strokeStyle = 'rgba(251, 191, 36, 0.72)', dash = [4, 3]) {
     const pts = this.visPoints;
     ctx.save();
     ctx.beginPath();
@@ -839,9 +855,9 @@ export class SpectrumCanvas {
       if (i === 0) ctx.moveTo(x, y);
       else ctx.lineTo(x, y);
     }
-    ctx.strokeStyle = 'rgba(251, 191, 36, 0.72)';
+    ctx.strokeStyle = strokeStyle;
     ctx.lineWidth = 1.35;
-    ctx.setLineDash([4, 3]);
+    ctx.setLineDash(dash);
     ctx.stroke();
     ctx.setLineDash([]);
     ctx.restore();
