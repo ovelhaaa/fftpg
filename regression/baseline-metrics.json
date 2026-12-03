@@ -1,11 +1,11 @@
 {
   "schemaVersion": "m1.1-regression-manifest-v2",
   "label": "baseline",
-  "generatedAt": "2026-12-02T23:08:13.550Z",
-  "dspCommit": "82bfb5244cc2b1599ae93c1b500eb05912a96e6f",
-  "dspCoreSha256": "424ef37a092d2803",
+  "generatedAt": "2026-12-03T02:36:34.413Z",
+  "dspCommit": "55c4b5fafe1c04caf994ff299d7e897fe7dafc95",
+  "dspCoreSha256": "f66ea61205f6a4ac",
   "dspProvenanceMode": "modular",
-  "dspFileCount": 23,
+  "dspFileCount": 29,
   "dspManifest": [
     {
       "path": "src/dsp/core/fft.js",
@@ -20,8 +20,20 @@
       "sha256": "da41113c4e78c71c"
     },
     {
+      "path": "src/dsp/core/spectral-envelope.js",
+      "sha256": "25436b830022663e"
+    },
+    {
       "path": "src/dsp/core/spectral-frame.js",
-      "sha256": "23fa91f4b475fb29"
+      "sha256": "508c9496c23ab178"
+    },
+    {
+      "path": "src/dsp/core/spectral-interpolation.js",
+      "sha256": "f9369e0a9afaf055"
+    },
+    {
+      "path": "src/dsp/core/spectral-normalization.js",
+      "sha256": "b4c97bf26691aa39"
     },
     {
       "path": "src/dsp/core/stft.js",
@@ -40,6 +52,10 @@
       "sha256": "e3d6e7656ca41350"
     },
     {
+      "path": "src/dsp/modules/contrast.js",
+      "sha256": "61ab90c10d22af6a"
+    },
+    {
       "path": "src/dsp/modules/decimator.js",
       "sha256": "837770942d642cc6"
     },
@@ -50,6 +66,14 @@
     {
       "path": "src/dsp/modules/filter.js",
       "sha256": "dd6e42843fa492d9"
+    },
+    {
+      "path": "src/dsp/modules/math.js",
+      "sha256": "ca88c00a1ed68850"
+    },
+    {
+      "path": "src/dsp/modules/morph.js",
+      "sha256": "7ec2ae8f2e01430e"
     },
     {
       "path": "src/dsp/modules/pan.js",
@@ -81,26 +105,26 @@
     },
     {
       "path": "src/dsp/registry/module-registry.js",
-      "sha256": "0d1a5c1f4629b10e"
+      "sha256": "722b850ad24c509b"
     },
     {
       "path": "src/dsp/registry/parameter-schema.js",
-      "sha256": "565e186e133e7e5c"
+      "sha256": "aba3b2b77a56303d"
     },
     {
       "path": "src/dsp/runtime/diagnostics.js",
-      "sha256": "2556c954e4b2d019"
+      "sha256": "c4440fda0d3f1e13"
     },
     {
       "path": "src/dsp/runtime/spectral-processor.js",
-      "sha256": "15af13921630702a"
+      "sha256": "6b1d54c71f32f234"
     },
     {
       "path": "src/dsp/runtime/state-lifecycle.js",
       "sha256": "aa123c5a5d2ceac9"
     }
   ],
-  "harnessSha256": "f4af1c7bcf97a32a",
+  "harnessSha256": "e2b0d5ee8c91a40c",
   "fixtureVersion": "fftpg-fixtures-v1",
   "prngSeed": 1597463007,
   "sampleRate": 48000,
@@ -108,7 +132,7 @@
   "blockSize": 128,
   "nodeVersion": "v24.11.1",
   "isDirtyWorkingTree": false,
-  "gitCommit": "82bfb5244cc2b1599ae93c1b500eb05912a96e6f",
+  "gitCommit": "55c4b5fafe1c04caf994ff299d7e897fe7dafc95",
   "totalCases": 24,
   "cases": [
     {
@@ -929,5 +953,6 @@
     }
   ],
   "transitionCases": [],
-  "m3CreativeCases": []
+  "m3CreativeCases": [],
+  "m4MemoryCases": []
 }
