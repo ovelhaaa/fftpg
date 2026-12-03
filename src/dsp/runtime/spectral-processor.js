@@ -26,6 +26,7 @@ import {
   resetSpectralFrameBuffers,
 } from '../core/spectral-frame.js';
 import { SpectralMemoryBank } from '../core/spectral-memory-bank.js';
+import { createSpectralSourceDescriptor } from '../core/spectral-source-provider.js';
 import {
   VALID_MODULE_IDS,
   STATEFUL_MODULE_IDS,
@@ -564,6 +565,26 @@ export class SpectralProcessor {
     this.scMag = this.frame.sidechain.mag;
     this.scPhase = this.frame.sidechain.phase;
 
+    // Pre-allocated M7 zero-alloc buffers: Input A polar snapshot & causal 1-frame loopOut delay buffer
+    this._inputAMagL = new Float32Array(this.numBins);
+    this._inputAPhaseL = new Float32Array(this.numBins);
+    this._inputAMagR = new Float32Array(this.numBins);
+    this._inputAPhaseR = new Float32Array(this.numBins);
+    this._prevLoopOutMagL = new Float32Array(this.numBins);
+    this._prevLoopOutPhaseL = new Float32Array(this.numBins);
+    this._prevLoopOutMagR = new Float32Array(this.numBins);
+    this._prevLoopOutPhaseR = new Float32Array(this.numBins);
+    this._prevLoopOutDesc = createSpectralSourceDescriptor();
+    this._prevLoopOutDesc.sourceId = 'loopOut';
+    this._prevLoopOutDesc.sourceIdentity = 'loopOut:empty';
+    this._prevLoopOutDesc.isLiveSidechain = false;
+    this._prevLoopOutDesc.channels = 2;
+    this._prevLoopOutDesc.representation = 'complex';
+    this._prevLoopOutDesc.magnitude = this._prevLoopOutMagL;
+    this._prevLoopOutDesc.magnitudeR = this._prevLoopOutMagR;
+    this._prevLoopOutDesc.phase = this._prevLoopOutPhaseL;
+    this._prevLoopOutDesc.phaseR = this._prevLoopOutPhaseR;
+
     // 2. Time-constant smoothing coefficients based on hop duration in seconds (M1.6)
     const hopSec = this.hopSize / this.sampleRate;
     this.frameSmoothAlpha = Math.exp(-hopSec / 0.018); // 18 ms for scalar params & filter
@@ -804,6 +825,58 @@ export class SpectralProcessor {
     const mod = MODULE_REGISTRY.get('feedbackMatrix');
     if (!mod || !this.moduleStates.feedbackMatrix) return false;
     return mod.clearMemory(this.moduleStates.feedbackMatrix, options);
+  }
+
+  // --- M7 Temporal Resynthesis, Looper & Scrambler Commands ---
+
+  requestGranulatorSpawn() {
+    const mod = MODULE_REGISTRY.get('granulator');
+    if (!mod || !this.moduleStates.granulator) return false;
+    return mod.requestSpawn(this.moduleStates.granulator, this.params.granulator);
+  }
+
+  clearGranulatorHistory() {
+    const mod = MODULE_REGISTRY.get('granulator');
+    if (!mod || !this.moduleStates.granulator) return false;
+    return mod.clearHistory(this.moduleStates.granulator);
+  }
+
+  sendLooperCommand(action, options = {}) {
+    const mod = MODULE_REGISTRY.get('looper');
+    const st = this.moduleStates.looper;
+    if (!mod || !st) return { ok: false, reason: 'looper-uninitialized' };
+    return mod.sendCommand(st, action, this.params.looper, this.transport, options);
+  }
+
+  captureLooperToMemory(slotId = 'M1') {
+    const mod = MODULE_REGISTRY.get('looper');
+    const st = this.moduleStates.looper;
+    if (!mod || !st || !this.memoryBank) return false;
+    return mod.captureToMemory(st, this.memoryBank, slotId);
+  }
+
+  exportLooperAsset(options = {}) {
+    const mod = MODULE_REGISTRY.get('looper');
+    const st = this.moduleStates.looper;
+    if (!mod || !st) return null;
+    return mod.exportAsset(st, options);
+  }
+
+  importLooperAsset(assetOrJson) {
+    const mod = MODULE_REGISTRY.get('looper');
+    const st = this.moduleStates.looper;
+    if (!mod || !st) return { ok: false, error: 'looper-uninitialized' };
+    return mod.importAsset(st, this.params.looper, assetOrJson);
+  }
+
+  reseedScrambler(seed = undefined) {
+    const mod = MODULE_REGISTRY.get('scrambler');
+    const st = this.moduleStates.scrambler;
+    if (!mod || !st) return false;
+    if (typeof seed === 'number' && Number.isFinite(seed)) {
+      this.setModuleParam('scrambler', 'seed', seed);
+    }
+    return mod.reseed(st, this.params.scrambler);
   }
 
   // --- Derived Coefficient Updaters (delegated to modules) ---
@@ -1413,6 +1486,48 @@ export class SpectralProcessor {
             effectiveSyncSec: delayCoeff.effectiveSyncSec || 0,
           }
         : null,
+      granulator: (() => {
+        const gp = this.moduleStates.granulator && this.moduleStates.granulator.persistent;
+        if (!gp) return null;
+        return {
+          allocated: Boolean(gp.allocated),
+          profile: gp.profile,
+          activeVoices: gp.activeVoiceCount || 0,
+          maxVoices: gp.voices ? gp.voices.length : 0,
+          occupiedFrames: gp.timeline ? gp.timeline.validFrames : 0,
+          maxFrames: gp.timeline ? gp.timeline.maxFrames : 0,
+          spawnedCount: gp.spawnedCount || 0,
+          stolenCount: gp.stolenCount || 0,
+          overwrittenDropCount: gp.overwrittenDropCount || 0,
+        };
+      })(),
+      looper: (() => {
+        const lp = this.moduleStates.looper && this.moduleStates.looper.persistent;
+        if (!lp) return null;
+        const total = Math.max(1, lp.exactLoopFramesFloat || lp.recordedFrames || 1);
+        return {
+          allocated: Boolean(lp.allocated),
+          profile: lp.profile,
+          state: lp.looperState,
+          pendingCommand: lp.pendingCommand,
+          recordedFrames: lp.recordedFrames || 0,
+          maxFrames: lp.timeline ? lp.timeline.maxFrames : 0,
+          playheadNorm: lp.recordedFrames > 0 ? clamp(lp.playHead / total, 0, 1) : 0,
+          capacityWarning: Boolean(lp.capacityWarning),
+          capacityWarningReason: lp.capacityWarningReason || null,
+          lastQuantizationErrorMs: lp.lastQuantizationErrorMs || 0,
+        };
+      })(),
+      scrambler: (() => {
+        const sp = this.moduleStates.scrambler && this.moduleStates.scrambler.persistent;
+        if (!sp) return null;
+        return {
+          mapGeneration: sp.mapGeneration || 0,
+          transitionAlpha: sp.transitionAlpha ?? 1,
+          evolPhase: sp.evolPhase || 0,
+          mapPreview: sp.mapPreview ? Array.from(sp.mapPreview) : [],
+        };
+      })(),
       effectiveDestinations: this.modulationMatrix.getActiveDestinationSnapshot(
         this.params,
         this.effectiveParams,
@@ -1518,6 +1633,49 @@ export class SpectralProcessor {
         break;
       case 'memSeqReset':
         this.memorySequencer.reset();
+        break;
+      case 'granulatorSpawn':
+        this.requestGranulatorSpawn();
+        break;
+      case 'granulatorHold':
+        this.setModuleParam(
+          'granulator',
+          'holdHistory',
+          route.toggleMode ? !this.params.granulator.holdHistory : true
+        );
+        break;
+      case 'granulatorClear':
+        this.clearGranulatorHistory();
+        break;
+      case 'looperRecord':
+        this.sendLooperCommand('record');
+        break;
+      case 'looperPlay':
+        this.sendLooperCommand('play');
+        break;
+      case 'looperStop':
+        this.sendLooperCommand('stop');
+        break;
+      case 'looperOverdub':
+        this.sendLooperCommand('overdub');
+        break;
+      case 'looperClear':
+        this.sendLooperCommand('clear');
+        break;
+      case 'looperReverse': {
+        const cur = this.params.looper.direction;
+        const nextDir = cur === 'reverse' ? 'forward' : 'reverse';
+        this.setModuleParam('looper', 'direction', nextDir);
+        break;
+      }
+      case 'looperRestart':
+        this.sendLooperCommand('restart');
+        break;
+      case 'looperCaptureMemory':
+        this.captureLooperToMemory(route.captureSlotId || 'M1');
+        break;
+      case 'scramblerReseed':
+        this.reseedScrambler();
         break;
     }
   }
@@ -1853,9 +2011,21 @@ export class SpectralProcessor {
     analyzeRingToPolar(stft, stft.rings[0].inputRing, frameStart, magL, phaseL);
     analyzeRingToPolar(stft, stft.rings[1].inputRing, frameStart, magR, phaseR);
 
-    // 1a. Optional Input A capture point for Spectral Memory Bank (zero extra FFT)
+    // 1a. Optional Input A capture point for Spectral Memory Bank & Granulator 'inputA' (zero extra FFT)
     if (this.memoryBank) {
       this.memoryBank.processCapturePoint('inputA', frame);
+    }
+    if (
+      this.params.granulator &&
+      !this.params.granulator.bypass &&
+      this.effectiveParams.granulator &&
+      this.effectiveParams.granulator.source === 'inputA' &&
+      this._inputAMagL
+    ) {
+      this._inputAMagL.set(magL);
+      this._inputAPhaseL.set(phaseL);
+      this._inputAMagR.set(magR);
+      this._inputAPhaseR.set(phaseR);
     }
 
     // 1b. On-demand generalized mono Sidechain B forward FFT (only when Live B consumer, B capture, or B modulation requires it)
@@ -2032,6 +2202,17 @@ export class SpectralProcessor {
     ctx.paramSmoothingEnabled = this.paramSmoothingEnabled;
     ctx.transport = this.transport;
     ctx.memorySequencer = this.memorySequencer;
+    ctx.inputAMagL = this._inputAMagL;
+    ctx.inputAPhaseL = this._inputAPhaseL;
+    ctx.inputAMagR = this._inputAMagR;
+    ctx.inputAPhaseR = this._inputAPhaseR;
+    // Causal loopOut: modules before looper read previous-frame looper output (1-frame causal delay)
+    const causalLoopDesc = this._prevLoopOutDesc && this._prevLoopOutDesc.valid ? this._prevLoopOutDesc : null;
+    ctx.looperOutputDescriptor = causalLoopDesc;
+    frame.looperOutputDescriptor = causalLoopDesc;
+
+    let liveLoopDesc = null;
+    let looperActiveThisFrame = false;
 
     const plan = this.executionPlan;
     const planLen = plan.length;
@@ -2039,8 +2220,48 @@ export class SpectralProcessor {
       const step = plan[i];
       if (step.params.bypass) {
         step.modDef.processBypass(frame, step.state, step.effectiveParams, ctx);
+        if (step.id === 'looper') {
+          looperActiveThisFrame = false;
+          ctx.looperOutputDescriptor = null;
+          frame.looperOutputDescriptor = null;
+        }
       } else {
         step.modDef.process(frame, step.state, step.effectiveParams, ctx);
+        if (step.id === 'looper') {
+          looperActiveThisFrame = true;
+          liveLoopDesc = step.state && step.state.persistent ? step.state.persistent.outputDescriptor : null;
+          const validLive = Boolean(liveLoopDesc && liveLoopDesc.valid && liveLoopDesc.magnitude);
+          ctx.looperOutputDescriptor = validLive ? liveLoopDesc : null;
+          frame.looperOutputDescriptor = validLive ? liveLoopDesc : null;
+        }
+      }
+    }
+
+    // Persist causal snapshot of loopOut for upstream consumers on next frame (zero allocation)
+    if (this._prevLoopOutDesc) {
+      if (looperActiveThisFrame && liveLoopDesc && liveLoopDesc.valid && liveLoopDesc.magnitude) {
+        this._prevLoopOutMagL.set(liveLoopDesc.magnitude);
+        if (liveLoopDesc.phase) this._prevLoopOutPhaseL.set(liveLoopDesc.phase);
+        if (liveLoopDesc.magnitudeR) this._prevLoopOutMagR.set(liveLoopDesc.magnitudeR);
+        else this._prevLoopOutMagR.set(liveLoopDesc.magnitude);
+        if (liveLoopDesc.phaseR) this._prevLoopOutPhaseR.set(liveLoopDesc.phaseR);
+        else if (liveLoopDesc.phase) this._prevLoopOutPhaseR.set(liveLoopDesc.phase);
+
+        this._prevLoopOutDesc.sourceIdentity = liveLoopDesc.sourceIdentity || 'loopOut:live';
+        this._prevLoopOutDesc.available = true;
+        this._prevLoopOutDesc.valid = true;
+        this._prevLoopOutDesc.silent = Boolean(liveLoopDesc.silent);
+        this._prevLoopOutDesc.revision = liveLoopDesc.revision || 0;
+        this._prevLoopOutDesc.contentRevision = liveLoopDesc.contentRevision || 0;
+        this._prevLoopOutDesc.phaseCompatible = Boolean(liveLoopDesc.phaseCompatible);
+        this._prevLoopOutDesc.representation = liveLoopDesc.representation || 'complex';
+        this._prevLoopOutDesc.channels = liveLoopDesc.channels || 2;
+        this._prevLoopOutDesc.hasPhase = Boolean(liveLoopDesc.hasPhase);
+        this._prevLoopOutDesc.hasInstantFreq = false;
+      } else {
+        this._prevLoopOutDesc.available = false;
+        this._prevLoopOutDesc.valid = false;
+        this._prevLoopOutDesc.silent = true;
       }
     }
 

@@ -461,6 +461,8 @@ export class SpectralAudioEngine {
         this.callbacks.onMemoryBank(msg.summary, msg.importResult || null);
       } else if (msg.type === 'memoryExport' && this.callbacks.onMemoryExport) {
         this.callbacks.onMemoryExport(msg.slotId, msg.asset);
+      } else if (msg.type === 'looperExport' && this.callbacks.onLooperExport) {
+        this.callbacks.onLooperExport(msg.asset);
       }
     };
 
@@ -2811,6 +2813,48 @@ export class SpectralAudioEngine {
   clearFeedbackMatrixMemory() {
     if (!this.workletNode) return false;
     this.workletNode.port.postMessage({ type: 'feedbackMatrixClear' });
+    return true;
+  }
+
+  requestGranulatorSpawn() {
+    if (!this.workletNode) return false;
+    this.workletNode.port.postMessage({ type: 'granulatorSpawn' });
+    return true;
+  }
+
+  clearGranulatorHistory() {
+    if (!this.workletNode) return false;
+    this.workletNode.port.postMessage({ type: 'granulatorClear' });
+    return true;
+  }
+
+  sendLooperCommand(action, options = {}) {
+    if (!this.workletNode) return false;
+    this.workletNode.port.postMessage({ type: 'looperCommand', action, options });
+    return true;
+  }
+
+  captureLooperToMemory(slotId = 'M1') {
+    if (!this.workletNode) return false;
+    this.workletNode.port.postMessage({ type: 'looperCaptureMemory', slotId });
+    return true;
+  }
+
+  exportLooperAsset(options = {}) {
+    if (!this.workletNode) return false;
+    this.workletNode.port.postMessage({ type: 'looperExportAsset', options });
+    return true;
+  }
+
+  importLooperAsset(asset) {
+    if (!this.workletNode) return false;
+    this.workletNode.port.postMessage({ type: 'looperImportAsset', asset });
+    return true;
+  }
+
+  reseedScrambler(seed = undefined) {
+    if (!this.workletNode) return false;
+    this.workletNode.port.postMessage({ type: 'scramblerReseed', seed });
     return true;
   }
 

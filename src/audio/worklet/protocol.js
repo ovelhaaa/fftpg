@@ -42,6 +42,13 @@ export const WORKLET_MESSAGE_TYPES = Object.freeze({
   MIDI_CONTROL_EVENT: 'midiControlEvent',
   MIDI_LEARN_ARM: 'midiLearnArm',
   MIDI_LEARN_CANCEL: 'midiLearnCancel',
+  GRANULATOR_SPAWN: 'granulatorSpawn',
+  GRANULATOR_CLEAR: 'granulatorClear',
+  LOOPER_COMMAND: 'looperCommand',
+  LOOPER_CAPTURE_MEMORY: 'looperCaptureMemory',
+  LOOPER_EXPORT_ASSET: 'looperExportAsset',
+  LOOPER_IMPORT_ASSET: 'looperImportAsset',
+  SCRAMBLER_RESEED: 'scramblerReseed',
 
   // Worklet -> Main thread
   CONFIGURED: 'configured',
@@ -50,6 +57,7 @@ export const WORKLET_MESSAGE_TYPES = Object.freeze({
   STATE_ACK: 'stateAck',
   MODULATION_ACK: 'modulationAck',
   MIDI_LEARN_STATUS: 'midiLearnStatus',
+  LOOPER_EXPORT: 'looperExport',
   SPECTRUM: 'spectrum',
   DIAGNOSTICS: 'diagnostics',
   TRANSITION_STATE: 'transitionState',

@@ -850,6 +850,44 @@ export class WorkletTransitionController {
         this.engine.clearFeedbackMatrixMemory();
         break;
 
+      case 'granulatorSpawn':
+        this.engine.requestGranulatorSpawn();
+        break;
+
+      case 'granulatorClear':
+        this.engine.clearGranulatorHistory();
+        break;
+
+      case 'looperCommand':
+        this.engine.sendLooperCommand(msg.action, msg.options || {});
+        break;
+
+      case 'looperCaptureMemory': {
+        const ok = this.engine.captureLooperToMemory(msg.slotId || 'M1');
+        if (ok) {
+          this.port.postMessage({ type: 'memoryBank', summary: this.engine.getMemoryBankSummary() });
+        }
+        break;
+      }
+
+      case 'looperExportAsset': {
+        const asset = this.engine.exportLooperAsset(msg.options || {});
+        this.port.postMessage({
+          type: 'looperExport',
+          asset,
+        });
+        break;
+      }
+
+      case 'looperImportAsset': {
+        this.engine.importLooperAsset(msg.asset);
+        break;
+      }
+
+      case 'scramblerReseed':
+        this.engine.reseedScrambler(msg.seed);
+        break;
+
       // M6 Modulation, Transport, Sequencing, Trigger & MIDI Learn commands (causally ordered!)
       case 'transportControl':
       case 'tapTempo':
