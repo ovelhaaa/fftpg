@@ -15,11 +15,11 @@
  * Pure ES module, zero DOM/Web Audio/Node dependencies, zero hot-path allocations.
  */
 
-import { TWO_PI, HALF_PI, clamp, wrapPhase, finiteOr } from '../core/math.js';
+import { TWO_PI, HALF_PI, clamp, wrapPhase, finiteOr, resolveValidIf, enforceRealBinPhase, softLimitMagnitude } from '../core/math.js';
 import { DEFAULT_RNG_SEEDS, stepXorshift32 } from '../core/prng.js';
 import { SPECTRAL_REPRESENTATIONS } from '../core/spectral-frame.js';
 import { STATE_POLICIES } from '../runtime/state-lifecycle.js';
-import { clampSafeMagnitude } from '../core/spectral-normalization.js';
+import { clampSafeMagnitude, computeSpectralRms } from '../core/spectral-normalization.js';
 import {
   SpectralTimeline,
   TIMELINE_CAPACITY_PROFILES,
@@ -385,6 +385,9 @@ export function prepareLooper(config, _shared, parameters) {
       playHead: 0,
       pingPongDir: 1,
       phaseInitialized: false,
+      prevPhasePolicy: 'source',
+      phasePolicyBlend: 1.0,
+      lastOverdubSeq: -1,
       rngState: DEFAULT_RNG_SEEDS.looper,
       smoothedMix: parameters ? parameters.mix : LOOPER_PARAM_SPECS.mix.default,
       pendingCommand: null,
@@ -393,6 +396,8 @@ export function prepareLooper(config, _shared, parameters) {
       lastQuantizationErrorMs: 0,
       capacityWarning: false,
       capacityWarningReason: null,
+      lastRejectedCommand: null,
+      lastCaptureResult: null,
       synthPhaseL: null,
       synthPhaseR: null,
       outMagL: null,
@@ -402,6 +407,7 @@ export function prepareLooper(config, _shared, parameters) {
       outIfL: null,
       outIfR: null,
       outputRevision: 0,
+      contentRevision: 0,
       outputDescriptor: createEmptyOutputDescriptor(),
     },
     scratch: {},
@@ -447,11 +453,16 @@ export function resetLooper(state, policy = STATE_POLICIES.RESET, parameters = n
   p.playHead = 0;
   p.pingPongDir = 1;
   p.phaseInitialized = false;
+  p.prevPhasePolicy = 'source';
+  p.phasePolicyBlend = 1.0;
+  p.lastOverdubSeq = -1;
   p.pendingCommand = null;
   p.pendingTargetBeat = -1;
   p.capacityWarning = false;
   p.capacityWarningReason = null;
+  p.lastRejectedCommand = null;
   p.rngState = DEFAULT_RNG_SEEDS.looper;
+  p.contentRevision++;
   if (parameters) p.smoothedMix = parameters.mix;
   if (p.timeline) p.timeline.clear();
   if (p.synthPhaseL) p.synthPhaseL.fill(0);
@@ -459,12 +470,56 @@ export function resetLooper(state, policy = STATE_POLICIES.RESET, parameters = n
   clearOutputDescriptor(p);
 }
 
+/**
+ * Releases allocated SpectralTimeline and playback buffers explicitly (e.g., on explicit
+ * Release Resources policy). Bypass alone defaults to Suspend to preserve user recordings.
+ */
+export function releaseLooperResources(state) {
+  if (!state || !state.persistent) return false;
+  const p = state.persistent;
+  if (p.timeline) {
+    p.timeline.physicalReset();
+    p.timeline = null;
+  }
+  p.allocated = false;
+  p.looperState = LOOPER_STATES.EMPTY;
+  p.recordedFrames = 0;
+  p.exactLoopFramesFloat = 0;
+  p.targetRecordFramesFloat = 0;
+  p.playHead = 0;
+  p.pingPongDir = 1;
+  p.phaseInitialized = false;
+  p.lastOverdubSeq = -1;
+  p.pendingCommand = null;
+  p.pendingTargetBeat = -1;
+  p.synthPhaseL = null;
+  p.synthPhaseR = null;
+  p.outMagL = null;
+  p.outMagR = null;
+  p.outPhaseL = null;
+  p.outPhaseR = null;
+  p.outIfL = null;
+  p.outIfR = null;
+  state.scratch = {};
+  p.contentRevision++;
+  clearOutputDescriptor(p);
+  return true;
+}
+
 export function onLooperParamChange(state, parameters, key, prevVal, newVal) {
   if (key === 'bypass' && newVal === false) {
     ensureLooperAllocated(state, parameters);
-  } else if (key === 'capacityProfile' && prevVal !== newVal && !parameters.bypass) {
+    if (state.persistent.timeline) {
+      state.persistent.timeline.invalidatePhaseContinuity();
+    }
+  } else if (key === 'capacityProfile' && prevVal !== newVal && (state.persistent.allocated || !parameters.bypass)) {
+    const hadRecording = state.persistent.recordedFrames > 0;
     resetLooper(state, STATE_POLICIES.RESET, parameters);
     ensureLooperAllocated(state, parameters);
+    if (hadRecording) {
+      state.persistent.capacityWarning = true;
+      state.persistent.capacityWarningReason = `Profile changed (${prevVal} -> ${newVal}): previous loop recording cleared`;
+    }
   }
 }
 
@@ -531,14 +586,17 @@ function applyLooperStateTransition(state, action, parameters, transport) {
       p.playHead = 0;
       p.pingPongDir = 1;
       p.phaseInitialized = false;
+      p.lastOverdubSeq = -1;
       p.capacityWarning = false;
       p.capacityWarningReason = null;
+      p.contentRevision++;
       clearOutputDescriptor(p);
       return true;
     }
     case 'arm': {
       if (p.looperState === LOOPER_STATES.RECORDING) return false;
       p.looperState = LOOPER_STATES.ARMED;
+      p.lastOverdubSeq = -1;
       clearOutputDescriptor(p);
       return true;
     }
@@ -547,6 +605,7 @@ function applyLooperStateTransition(state, action, parameters, transport) {
       if (!cap.ok) {
         // Never silently truncate a musical/fixed loop that exceeds capacity
         p.looperState = p.recordedFrames > 0 ? LOOPER_STATES.STOPPED : LOOPER_STATES.EMPTY;
+        p.lastRejectedCommand = { action: 'record', reason: p.capacityWarningReason };
         return false;
       }
       tl.clear();
@@ -556,7 +615,9 @@ function applyLooperStateTransition(state, action, parameters, transport) {
       p.playHead = 0;
       p.pingPongDir = 1;
       p.phaseInitialized = false;
+      p.lastOverdubSeq = -1;
       p.looperState = LOOPER_STATES.RECORDING;
+      p.contentRevision++;
       clearOutputDescriptor(p);
       return true;
     }
@@ -573,6 +634,7 @@ function applyLooperStateTransition(state, action, parameters, transport) {
       p.playHead = parameters.direction === 'reverse' ? Math.max(0, p.exactLoopFramesFloat - 1) : 0;
       p.pingPongDir = parameters.direction === 'reverse' ? -1 : 1;
       p.phaseInitialized = false;
+      p.lastOverdubSeq = -1;
       p.looperState = LOOPER_STATES.PLAYING;
       return true;
     }
@@ -584,6 +646,7 @@ function applyLooperStateTransition(state, action, parameters, transport) {
       if (p.looperState === LOOPER_STATES.EMPTY || p.looperState === LOOPER_STATES.STOPPED) {
         p.phaseInitialized = false;
       }
+      p.lastOverdubSeq = -1;
       p.looperState = LOOPER_STATES.PLAYING;
       return true;
     }
@@ -601,6 +664,7 @@ function applyLooperStateTransition(state, action, parameters, transport) {
           p.pingPongDir = parameters.direction === 'reverse' ? -1 : 1;
         }
       }
+      p.lastOverdubSeq = -1;
       clearOutputDescriptor(p);
       return true;
     }
@@ -608,6 +672,7 @@ function applyLooperStateTransition(state, action, parameters, transport) {
       if (p.recordedFrames <= 0) {
         return applyLooperStateTransition(state, 'record', parameters, transport);
       }
+      p.lastOverdubSeq = -1;
       if (p.looperState === LOOPER_STATES.OVERDUBBING) {
         p.looperState = LOOPER_STATES.PLAYING;
       } else {
@@ -615,6 +680,7 @@ function applyLooperStateTransition(state, action, parameters, transport) {
       }
       return true;
     }
+    case 'restart':
     case 'retrigger': {
       if (p.recordedFrames <= 0) return false;
       const startNorm = clamp(parameters.loopStart, 0, 0.9);
@@ -625,6 +691,7 @@ function applyLooperStateTransition(state, action, parameters, transport) {
       p.playHead = parameters.direction === 'reverse' ? Math.max(regStart, regEnd - 1) : regStart;
       p.pingPongDir = parameters.direction === 'reverse' ? -1 : 1;
       p.phaseInitialized = false;
+      p.lastOverdubSeq = -1;
       if (p.looperState === LOOPER_STATES.STOPPED) {
         p.looperState = LOOPER_STATES.PLAYING;
       }
@@ -636,9 +703,17 @@ function applyLooperStateTransition(state, action, parameters, transport) {
 }
 
 export function sendLooperCommand(state, action, parameters, transport = null) {
-  if (!state || !state.persistent) return { ok: false, queued: false };
+  if (!state || !state.persistent) return { ok: false, queued: false, reason: 'looper-uninitialized' };
   ensureLooperAllocated(state, parameters);
   const p = state.persistent;
+
+  if (action === 'record') {
+    const cap = checkCapacityForParams(state, parameters, transport);
+    if (!cap.ok) {
+      p.lastRejectedCommand = { action: 'record', reason: p.capacityWarningReason };
+      return { ok: false, queued: false, reason: p.capacityWarningReason };
+    }
+  }
 
   const qMode = parameters && LOOPER_QUANTIZE_MODES.includes(parameters.quantize)
     ? parameters.quantize
@@ -649,7 +724,13 @@ export function sendLooperCommand(state, action, parameters, transport = null) {
     p.pendingTargetBeat = -1;
     p.lastQuantizationErrorMs = 0;
     const ok = applyLooperStateTransition(state, action, parameters, transport);
-    return { ok, queued: false };
+    if (!ok) {
+      const reason = p.capacityWarningReason || `Looper command "${action}" rejected in state ${p.looperState}`;
+      p.lastRejectedCommand = { action, reason };
+      return { ok: false, queued: false, reason };
+    }
+    p.lastRejectedCommand = null;
+    return { ok: true, queued: false };
   }
 
   const beat = transport.beatPosition;
@@ -671,91 +752,157 @@ export function sendLooperCommand(state, action, parameters, transport = null) {
   p.pendingCommand = action;
   p.pendingTargetBeat = targetBeat;
   p.pendingScheduledAtBeat = beat;
+  p.lastRejectedCommand = null;
   if (action === 'record' && p.looperState === LOOPER_STATES.EMPTY) {
     p.looperState = LOOPER_STATES.ARMED;
   }
   return { ok: true, queued: true, targetBeat };
 }
 
-function applyOverdubToSlot(tl, slotIdx, frame, parameters) {
+/**
+ * Encapsulated sequence-based overdub update.
+ * - Reads current stored frame by logical sequence (`targetSeq`).
+ * - Applies mode-specific bounded retention + injection gain + soft ceiling.
+ * - Commits via `tl.updateFrameBySeq` so IF arrays for `targetSeq` and `targetSeq+1`
+ *   remain consistent with modified magnitudes/phases.
+ */
+function applyOverdubToSeq(state, tl, targetSeq, frame, parameters) {
+  const sc = state.scratch;
+  const st = tl.readFrameBySeq(
+    targetSeq,
+    sc.overdubMagL,
+    sc.overdubPhaseL,
+    sc.overdubMagR,
+    sc.overdubPhaseR,
+    sc.overdubIfL,
+    sc.overdubIfR
+  );
+  if (st !== TIMELINE_READ_OK) return false;
+
   const K = tl.numBins;
-  const base = slotIdx * K;
   const mode = parameters.overdubMode || 'energy';
   const odGain = clamp(parameters.overdubGain, 0, 1.5);
   const fb = clamp(parameters.feedback, 0, 0.98);
   const isStereo = tl.channels === 2;
+  const hasTlPhase = tl.representation !== 'magnitude';
+
+  // Bounded injection attenuation for coherent/linear modes so steady-state gain stays controlled at fb=0.98
+  const magMixInjScale = Math.min(1.0, 1.0 - fb * 0.78);
+  const complexInjScale = Math.min(1.0, Math.sqrt(Math.max(0.08, 1.0 - fb * fb * 0.65)));
+
+  // Reference STFT full-scale bin magnitude (~ 0.5 * N * coherentGain)
+  const refFullScale = Math.max(1.0, state.meta.fftSize * (frame.coherentGain || 0.5) * 0.5);
+  const binKnee = refFullScale * 1.5;
+  const binCeiling = refFullScale * 2.5;
 
   const inMagL = frame.magL;
   const inPhL = frame.phaseL;
   const inMagR = frame.magR;
   const inPhR = frame.phaseR;
 
-  const mL = tl.magL;
-  const pL = tl.phaseL;
-  const mR = tl.magR;
-  const pR = tl.phaseR;
+  const curMagL = sc.overdubMagL;
+  const curPhL = sc.overdubPhaseL;
+  const curMagR = sc.overdubMagR;
+  const curPhR = sc.overdubPhaseR;
 
   for (let k = 0; k < K; k++) {
-    const oldML = mL[base + k] * fb;
-    const newML = inMagL[k] * odGain;
+    const isReal = k === 0 || k === K - 1;
+    const oldML = curMagL[k] * fb;
+    const rawNewML = inMagL[k] * odGain;
     let outML = oldML;
-    let outPL = pL ? pL[base + k] : inPhL[k];
+    let outPL = hasTlPhase ? curPhL[k] : inPhL[k];
 
     if (mode === 'replace') {
-      outML = newML;
+      outML = rawNewML;
       outPL = inPhL[k];
     } else if (mode === 'magMix') {
-      outML = oldML + newML;
+      outML = oldML + rawNewML * magMixInjScale;
+      if (rawNewML > oldML * 0.5) outPL = inPhL[k];
     } else if (mode === 'max') {
-      if (newML > oldML) {
-        outML = newML;
+      if (rawNewML > oldML) {
+        outML = rawNewML;
         outPL = inPhL[k];
       }
-    } else if (mode === 'complex' && pL) {
-      const re = oldML * Math.cos(outPL) + newML * Math.cos(inPhL[k]);
-      const im = oldML * Math.sin(outPL) + newML * Math.sin(inPhL[k]);
+    } else if (mode === 'complex' && hasTlPhase) {
+      const scaledNew = rawNewML * complexInjScale;
+      const re = oldML * Math.cos(outPL) + scaledNew * Math.cos(inPhL[k]);
+      const im = oldML * Math.sin(outPL) + scaledNew * Math.sin(inPhL[k]);
       outML = Math.hypot(re, im);
       outPL = outML > 1e-12 ? Math.atan2(im, re) : 0;
     } else {
       // 'energy' (RSS bounded energy combination)
-      outML = Math.sqrt(oldML * oldML + newML * newML);
-      if (newML > oldML) outPL = inPhL[k];
+      const scaledNew = rawNewML * complexInjScale;
+      outML = Math.sqrt(oldML * oldML + scaledNew * scaledNew);
+      if (scaledNew > oldML) outPL = inPhL[k];
     }
 
-    mL[base + k] = clampSafeMagnitude(outML);
-    if (pL) pL[base + k] = outPL;
+    curMagL[k] = softLimitMagnitude(clampSafeMagnitude(outML), binKnee, binCeiling);
+    curPhL[k] = isReal ? enforceRealBinPhase(outPL) : wrapPhase(outPL);
 
     if (isStereo) {
-      const oldMR = mR[base + k] * fb;
-      const newMR = inMagR[k] * odGain;
+      const oldMR = curMagR[k] * fb;
+      const rawNewMR = inMagR[k] * odGain;
       let outMR = oldMR;
-      let outPR = pR ? pR[base + k] : inPhR[k];
+      let outPR = hasTlPhase ? curPhR[k] : inPhR[k];
 
       if (mode === 'replace') {
-        outMR = newMR;
+        outMR = rawNewMR;
         outPR = inPhR[k];
       } else if (mode === 'magMix') {
-        outMR = oldMR + newMR;
+        outMR = oldMR + rawNewMR * magMixInjScale;
+        if (rawNewMR > oldMR * 0.5) outPR = inPhR[k];
       } else if (mode === 'max') {
-        if (newMR > oldMR) {
-          outMR = newMR;
+        if (rawNewMR > oldMR) {
+          outMR = rawNewMR;
           outPR = inPhR[k];
         }
-      } else if (mode === 'complex' && pR) {
-        const re = oldMR * Math.cos(outPR) + newMR * Math.cos(inPhR[k]);
-        const im = oldMR * Math.sin(outPR) + newMR * Math.sin(inPhR[k]);
+      } else if (mode === 'complex' && hasTlPhase) {
+        const scaledNew = rawNewMR * complexInjScale;
+        const re = oldMR * Math.cos(outPR) + scaledNew * Math.cos(inPhR[k]);
+        const im = oldMR * Math.sin(outPR) + scaledNew * Math.sin(inPhR[k]);
         outMR = Math.hypot(re, im);
         outPR = outMR > 1e-12 ? Math.atan2(im, re) : 0;
       } else {
-        outMR = Math.sqrt(oldMR * oldMR + newMR * newMR);
-        if (newMR > oldMR) outPR = inPhR[k];
+        const scaledNew = rawNewMR * complexInjScale;
+        outMR = Math.sqrt(oldMR * oldMR + scaledNew * scaledNew);
+        if (scaledNew > oldMR) outPR = inPhR[k];
       }
 
-      mR[base + k] = clampSafeMagnitude(outMR);
-      if (pR) pR[base + k] = outPR;
+      curMagR[k] = softLimitMagnitude(clampSafeMagnitude(outMR), binKnee, binCeiling);
+      curPhR[k] = isReal ? enforceRealBinPhase(outPR) : wrapPhase(outPR);
     }
   }
-  tl.revision++;
+
+  // Global Parseval-consistent RMS ceiling (~1.25 / coherentGain norm) prevents dense-spectrum runaway
+  const maxFrameRms = 1.25 * (frame.coherentGain || 0.5) * Math.sqrt(state.meta.fftSize);
+  const rmsL = computeSpectralRms(curMagL, K) * Math.sqrt(state.meta.fftSize);
+  if (rmsL > maxFrameRms && rmsL > 1e-9) {
+    const sL = maxFrameRms / rmsL;
+    for (let k = 0; k < K; k++) curMagL[k] *= sL;
+  }
+  if (isStereo) {
+    const rmsR = computeSpectralRms(curMagR, K) * Math.sqrt(state.meta.fftSize);
+    if (rmsR > maxFrameRms && rmsR > 1e-9) {
+      const sR = maxFrameRms / rmsR;
+      for (let k = 0; k < K; k++) curMagR[k] *= sR;
+    }
+  }
+
+  const res = tl.updateFrameBySeq(
+    targetSeq,
+    {
+      magL: curMagL,
+      phaseL: hasTlPhase ? curPhL : null,
+      magR: isStereo ? curMagR : null,
+      phaseR: isStereo && hasTlPhase ? curPhR : null,
+      recomputeIf: true,
+    },
+    frame.shared.omega
+  );
+  if (res.ok) {
+    state.persistent.contentRevision++;
+  }
+  return res.ok;
 }
 
 export function processLooper(frame, state, parameters, context) {
@@ -834,15 +981,22 @@ export function processLooper(frame, state, parameters, context) {
     p.playHead = regStart + (((p.playHead - regStart) % regLen) + regLen) % regLen;
   }
 
-  // Overdub writes current input into current slot BEFORE reading/advancing
-  if (p.looperState === LOOPER_STATES.OVERDUBBING) {
-    const slotIdx = clamp(Math.floor(p.playHead), 0, p.recordedFrames - 1);
-    applyOverdubToSlot(tl, slotIdx, frame, parameters);
-  }
-
   const sc = state.scratch;
   const oldest = tl.getOldestSeq();
-  const maxReadableSeq = oldest + p.recordedFrames - 1;
+  const maxRelIdx = Math.max(0, p.recordedFrames - 1);
+  const maxReadableSeq = oldest + maxRelIdx;
+
+  // Overdub writes current input into current logical sequence BEFORE reading/advancing.
+  // At fractional speeds < 1x, only apply once per visit to each logical frame (`lastOverdubSeq`)
+  // so feedback does not double-attenuate or double-accumulate on repeated reads of the same slot.
+  if (p.looperState === LOOPER_STATES.OVERDUBBING) {
+    const targetSeq = clamp(oldest + Math.floor(p.playHead), oldest, maxReadableSeq);
+    if (regLen <= 1.5 || p.lastOverdubSeq !== targetSeq) {
+      applyOverdubToSeq(state, tl, targetSeq, frame, parameters);
+      p.lastOverdubSeq = targetSeq;
+    }
+  }
+
   const readSeq = clamp(oldest + p.playHead, oldest, maxReadableSeq);
 
   const st = tl.readFractionalBySeq(
@@ -859,17 +1013,49 @@ export function processLooper(frame, state, parameters, context) {
     return;
   }
 
-  // Seam crossfade at wrap boundaries (dual-read cosine blend)
+  // Direction-aware seam crossfade at wrap/turnaround boundaries (preserves exact regLen)
   const seamFrames = Math.min(
     regLen * 0.35,
     clamp(finiteOr(parameters.seamMs, 35), 0, 250) / (state.meta.hopSec * 1000)
   );
   let seamAlpha = 0;
   if (seamFrames >= 1.0 && regLen > 2.0) {
-    const distFromEnd = regEnd - p.playHead;
-    if (distFromEnd >= 0 && distFromEnd < seamFrames) {
-      const wrapPos = clamp(regStart + (seamFrames - distFromEnd), oldest, p.recordedFrames - 1);
-      const wrapSeq = clamp(oldest + wrapPos, oldest, maxReadableSeq);
+    let wrapRel = -1;
+    let u = 0;
+    if (dir === 'reverse') {
+      const distFromStart = p.playHead - regStart;
+      if (distFromStart >= 0 && distFromStart < seamFrames) {
+        const intoWrap = (seamFrames - distFromStart) % regLen;
+        wrapRel = regEnd - intoWrap;
+        u = 1.0 - distFromStart / seamFrames;
+      }
+    } else if (dir === 'pingPong') {
+      if (p.pingPongDir >= 0) {
+        const distFromEnd = regEnd - p.playHead;
+        if (distFromEnd >= 0 && distFromEnd < seamFrames) {
+          wrapRel = Math.max(regStart, regEnd - (seamFrames - distFromEnd));
+          u = 1.0 - distFromEnd / seamFrames;
+        }
+      } else {
+        const distFromStart = p.playHead - regStart;
+        if (distFromStart >= 0 && distFromStart < seamFrames) {
+          wrapRel = Math.min(regEnd - 1e-4, regStart + (seamFrames - distFromStart));
+          u = 1.0 - distFromStart / seamFrames;
+        }
+      }
+    } else {
+      // 'forward'
+      const distFromEnd = regEnd - p.playHead;
+      if (distFromEnd >= 0 && distFromEnd < seamFrames) {
+        const intoWrap = (seamFrames - distFromEnd) % regLen;
+        wrapRel = regStart + intoWrap;
+        u = 1.0 - distFromEnd / seamFrames;
+      }
+    }
+
+    if (wrapRel >= 0) {
+      const clampedRel = clamp(wrapRel, 0, maxRelIdx);
+      const wrapSeq = clamp(oldest + clampedRel, oldest, maxReadableSeq);
       if (
         tl.readFractionalBySeq(
           wrapSeq,
@@ -881,7 +1067,6 @@ export function processLooper(frame, state, parameters, context) {
           sc.seamIfR
         ) === TIMELINE_READ_OK
       ) {
-        const u = 1.0 - distFromEnd / seamFrames;
         seamAlpha = 0.5 * (1.0 - Math.cos(Math.PI * clamp(u, 0, 1)));
       }
     }
@@ -897,16 +1082,32 @@ export function processLooper(frame, state, parameters, context) {
   const outIfR = p.outIfR;
   const isNative1xForward =
     Math.abs(speed - 1.0) < 1e-4 && dir === 'forward' && pitchMode !== 'diffuse';
+  const targetPolicy = isNative1xForward || pitchMode === 'sourcePhase'
+    ? 'source'
+    : pitchMode === 'diffuse'
+      ? 'diffuse'
+      : 'propagate';
+  if (!p.phaseInitialized) {
+    p.prevPhasePolicy = targetPolicy;
+    p.phasePolicyBlend = 1.0;
+  } else if (targetPolicy !== p.prevPhasePolicy) {
+    p.prevPhasePolicy = targetPolicy;
+    p.phasePolicyBlend = 0.25;
+  } else if (p.phasePolicyBlend < 1.0) {
+    p.phasePolicyBlend = Math.min(1.0, p.phasePolicyBlend + 0.25);
+  }
+  const policyBlend = p.phasePolicyBlend;
   const expectedOmega = frame.shared.omega;
   let peakOut = 0;
 
   for (let k = 0; k < numBins; k++) {
+    const isReal = k === 0 || k === numBins - 1;
     let mL = sc.tmpMagL[k];
     let mR = sc.tmpMagR[k];
     let phSrcL = sc.tmpPhaseL[k];
     let phSrcR = sc.tmpPhaseR[k];
-    let wL = sc.tmpIfL[k];
-    let wR = sc.tmpIfR[k];
+    let wL = resolveValidIf(sc.tmpIfL[k], expectedOmega[k]);
+    let wR = resolveValidIf(sc.tmpIfR[k], expectedOmega[k]);
 
     if (seamAlpha > 1e-4) {
       const om = 1.0 - seamAlpha;
@@ -914,15 +1115,29 @@ export function processLooper(frame, state, parameters, context) {
       mR = mR * om + sc.seamMagR[k] * seamAlpha;
       phSrcL = wrapPhase(phSrcL + wrapPhase(sc.seamPhaseL[k] - phSrcL) * seamAlpha);
       phSrcR = wrapPhase(phSrcR + wrapPhase(sc.seamPhaseR[k] - phSrcR) * seamAlpha);
-      wL = wL * om + sc.seamIfL[k] * seamAlpha;
-      wR = wR * om + sc.seamIfR[k] * seamAlpha;
+      const seamWL = resolveValidIf(sc.seamIfL[k], expectedOmega[k]);
+      const seamWR = resolveValidIf(sc.seamIfR[k], expectedOmega[k]);
+      wL = wL * om + seamWL * seamAlpha;
+      wR = wR * om + seamWR * seamAlpha;
     }
 
     let phOutL;
     let phOutR;
-    if (isNative1xForward || pitchMode === 'sourcePhase') {
-      phOutL = phSrcL;
-      phOutR = phSrcR;
+    if (isReal) {
+      phOutL = enforceRealBinPhase(phSrcL);
+      phOutR = enforceRealBinPhase(phSrcR);
+      synthPhL[k] = phOutL;
+      synthPhR[k] = phOutR;
+    } else if (targetPolicy === 'source') {
+      if (policyBlend < 1.0 && p.phaseInitialized) {
+        const propL = wrapPhase(synthPhL[k] + wL);
+        const propR = wrapPhase(synthPhR[k] + wR);
+        phOutL = wrapPhase(propL + wrapPhase(phSrcL - propL) * policyBlend);
+        phOutR = wrapPhase(propR + wrapPhase(phSrcR - propR) * policyBlend);
+      } else {
+        phOutL = phSrcL;
+        phOutR = phSrcR;
+      }
       synthPhL[k] = phOutL;
       synthPhR[k] = phOutR;
     } else if (!p.phaseInitialized) {
@@ -930,16 +1145,20 @@ export function processLooper(frame, state, parameters, context) {
       phOutR = phSrcR;
       synthPhL[k] = phOutL;
       synthPhR[k] = phOutR;
-    } else if (pitchMode === 'diffuse') {
+    } else if (targetPolicy === 'diffuse') {
       const jit = (nextRand(state) - 0.5) * 0.85 * Math.PI;
-      phOutL = wrapPhase(synthPhL[k] + (wL || expectedOmega[k]) + jit);
-      phOutR = wrapPhase(synthPhR[k] + (wR || expectedOmega[k]) - jit * 0.7);
+      const diffL = wrapPhase(synthPhL[k] + wL + jit);
+      const diffR = wrapPhase(synthPhR[k] + wR - jit * 0.7);
+      phOutL = policyBlend < 1.0 ? wrapPhase(phSrcL + wrapPhase(diffL - phSrcL) * policyBlend) : diffL;
+      phOutR = policyBlend < 1.0 ? wrapPhase(phSrcR + wrapPhase(diffR - phSrcR) * policyBlend) : diffR;
       synthPhL[k] = phOutL;
       synthPhR[k] = phOutR;
     } else {
       // 'phasePropagate': keep positive IF evolution even during reverse/variable speed
-      phOutL = wrapPhase(synthPhL[k] + (wL || expectedOmega[k]));
-      phOutR = wrapPhase(synthPhR[k] + (wR || expectedOmega[k]));
+      const propL = wrapPhase(synthPhL[k] + wL);
+      const propR = wrapPhase(synthPhR[k] + wR);
+      phOutL = policyBlend < 1.0 ? wrapPhase(phSrcL + wrapPhase(propL - phSrcL) * policyBlend) : propL;
+      phOutR = policyBlend < 1.0 ? wrapPhase(phSrcR + wrapPhase(propR - phSrcR) * policyBlend) : propR;
       synthPhL[k] = phOutL;
       synthPhR[k] = phOutR;
     }
@@ -963,7 +1182,7 @@ export function processLooper(frame, state, parameters, context) {
   desc.valid = true;
   desc.silent = peakOut <= 1e-9;
   desc.revision = p.outputRevision;
-  desc.contentRevision = p.outputRevision;
+  desc.contentRevision = p.contentRevision;
   desc.transitionProgress = 1.0;
   desc.transitioning = false;
   desc.phaseCompatible = true;
@@ -978,25 +1197,38 @@ export function processLooper(frame, state, parameters, context) {
   desc.instantaneousFrequency = outIfL;
   desc.instantaneousFrequencyR = tl.channels === 2 ? outIfR : outIfL;
 
-  // 6. Advance playHead cleanly with fractional wrap
+  // 6. Advance playHead cleanly with fractional wrap & overshoot-preserving Ping-Pong reflection
   if (dir === 'pingPong') {
-    p.playHead += p.pingPongDir * speed;
-    if (p.playHead >= regEnd) {
-      p.playHead = Math.max(regStart, regEnd - (p.playHead - regEnd) - 1e-4);
-      p.pingPongDir = -1;
-    } else if (p.playHead < regStart) {
-      p.playHead = Math.min(regEnd - 1e-4, regStart + (regStart - p.playHead));
-      p.pingPongDir = 1;
+    if (regLen <= 1e-4) {
+      p.playHead = regStart;
+    } else {
+      p.playHead += p.pingPongDir * speed;
+      let guard = 0;
+      let bounced = false;
+      while ((p.playHead >= regEnd || p.playHead < regStart) && guard++ < 16) {
+        bounced = true;
+        if (p.playHead >= regEnd) {
+          p.playHead = regEnd - (p.playHead - regEnd);
+          p.pingPongDir = -1;
+        } else if (p.playHead < regStart) {
+          p.playHead = regStart + (regStart - p.playHead);
+          p.pingPongDir = 1;
+        }
+      }
+      if (bounced) p.lastOverdubSeq = -1;
+      p.playHead = clamp(p.playHead, regStart, Math.max(regStart, regEnd - 1e-6));
     }
   } else if (dir === 'reverse') {
     p.playHead -= speed;
     if (p.playHead < regStart) {
       p.playHead = regStart + (((p.playHead - regStart) % regLen) + regLen) % regLen;
+      p.lastOverdubSeq = -1;
     }
   } else {
     p.playHead += speed;
     if (p.playHead >= regEnd) {
       p.playHead = regStart + ((p.playHead - regStart) % regLen);
+      p.lastOverdubSeq = -1;
     }
   }
 
@@ -1022,17 +1254,18 @@ export function processLooper(frame, state, parameters, context) {
   }
 
   for (let k = 0; k < numBins; k++) {
+    const isReal = k === 0 || k === numBins - 1;
     const rL = magL[k] * dryMix * Math.cos(phaseL[k]) + outMagL[k] * mix * Math.cos(outPhL[k]);
-    const iL = magL[k] * dryMix * Math.sin(phaseL[k]) + outMagL[k] * mix * Math.sin(outPhL[k]);
-    const mL = clampSafeMagnitude(Math.hypot(rL, iL));
+    const iL = isReal ? 0 : magL[k] * dryMix * Math.sin(phaseL[k]) + outMagL[k] * mix * Math.sin(outPhL[k]);
+    const mL = clampSafeMagnitude(isReal ? Math.abs(rL) : Math.hypot(rL, iL));
     magL[k] = mL;
-    phaseL[k] = mL > 1e-12 ? Math.atan2(iL, rL) : 0;
+    phaseL[k] = isReal ? (rL < 0 ? Math.PI : 0) : (mL > 1e-12 ? Math.atan2(iL, rL) : 0);
 
     const rR = magR[k] * dryMix * Math.cos(phaseR[k]) + outMagR[k] * mix * Math.cos(outPhR[k]);
-    const iR = magR[k] * dryMix * Math.sin(phaseR[k]) + outMagR[k] * mix * Math.sin(outPhR[k]);
-    const mR = clampSafeMagnitude(Math.hypot(rR, iR));
+    const iR = isReal ? 0 : magR[k] * dryMix * Math.sin(phaseR[k]) + outMagR[k] * mix * Math.sin(outPhR[k]);
+    const mR = clampSafeMagnitude(isReal ? Math.abs(rR) : Math.hypot(rR, iR));
     magR[k] = mR;
-    phaseR[k] = mR > 1e-12 ? Math.atan2(iR, rR) : 0;
+    phaseR[k] = isReal ? (rR < 0 ? Math.PI : 0) : (mR > 1e-12 ? Math.atan2(iR, rR) : 0);
   }
 }
 
@@ -1042,10 +1275,19 @@ export function processLooperBypass(frame, state) {
   }
 }
 
-export function captureLooperFrameToMemory(state, memoryBank, slotId = 'M1') {
+export function captureLooperFrameToMemory(state, memoryBank, slotId = 'M1', options = {}) {
   if (!state || !state.persistent || !memoryBank) return false;
   const p = state.persistent;
-  if (!p.allocated || p.recordedFrames <= 0 || !p.timeline) return false;
+  if (!p.allocated || p.recordedFrames <= 0 || !p.timeline) {
+    p.lastCaptureResult = { ok: false, error: 'Looper has no recorded frames' };
+    return false;
+  }
+
+  const existingSlot = typeof memoryBank.getSlot === 'function' ? memoryBank.getSlot(slotId) : null;
+  if (existingSlot && existingSlot.occupied && !existingSlot.isFactory && options.allowOverwritePersonal === false) {
+    p.lastCaptureResult = { ok: false, error: `Slot ${slotId} contains personal memory and overwrite is disabled` };
+    return false;
+  }
 
   const isStereo = p.timeline.channels === 2;
   const K = state.meta.numBins;
@@ -1058,13 +1300,17 @@ export function captureLooperFrameToMemory(state, memoryBank, slotId = 'M1') {
   if (!p.outputDescriptor.valid && p.timeline.validFrames > 0) {
     const oldest = p.timeline.getOldestSeq();
     const seq = clamp(oldest + Math.floor(p.playHead), oldest, oldest + p.recordedFrames - 1);
-    p.timeline.readFrameBySeq(
+    const st = p.timeline.readFrameBySeq(
       seq,
       state.scratch.tmpMagL,
       state.scratch.tmpPhaseL,
       state.scratch.tmpMagR,
       state.scratch.tmpPhaseR
     );
+    if (st !== TIMELINE_READ_OK) {
+      p.lastCaptureResult = { ok: false, error: `Failed to read timeline frame (code=${st})` };
+      return false;
+    }
     magL = state.scratch.tmpMagL;
     phaseL = state.scratch.tmpPhaseL;
     magR = state.scratch.tmpMagR;
@@ -1093,6 +1339,7 @@ export function captureLooperFrameToMemory(state, memoryBank, slotId = 'M1') {
     },
   };
   const res = memoryBank.importAssetToSlot(slotId, asset, { isFactory: false });
+  p.lastCaptureResult = res || { ok: false, error: 'Memory bank import failed' };
   return Boolean(res && res.ok);
 }
 
@@ -1101,10 +1348,10 @@ export function exportLooperAsset(state, options = {}) {
   return state.persistent.timeline.exportAsset({ name: options.name || 'Looper Timeline' });
 }
 
-export function importLooperAsset(state, parameters, assetOrJson) {
+export function importLooperAsset(state, parameters, assetOrJson, options = {}) {
   if (!state || !state.persistent) return { ok: false, error: 'Looper state missing' };
   ensureLooperAllocated(state, parameters);
-  const res = state.persistent.timeline.importAsset(assetOrJson);
+  const res = state.persistent.timeline.importAsset(assetOrJson, options);
   if (!res.ok) return res;
   const p = state.persistent;
   p.recordedFrames = p.timeline.validFrames;
@@ -1112,11 +1359,14 @@ export function importLooperAsset(state, parameters, assetOrJson) {
   p.playHead = 0;
   p.pingPongDir = 1;
   p.phaseInitialized = false;
+  p.lastOverdubSeq = -1;
+  p.contentRevision++;
   p.looperState = p.recordedFrames > 0 ? LOOPER_STATES.STOPPED : LOOPER_STATES.EMPTY;
+  clearOutputDescriptor(p);
   return res;
 }
 
-export function estimateLooperResources(config, parameters = null) {
+export function estimateLooperResources(config, parameters = null, runtimeState = null) {
   const fftSize = config && config.fftSize ? config.fftSize : 2048;
   const overlap = config && config.overlap ? config.overlap : 4;
   const sampleRate = config && config.sampleRate ? config.sampleRate : 48000;
@@ -1140,13 +1390,27 @@ export function estimateLooperResources(config, parameters = null) {
   const projectedPersistentBytes = tlEst.totalBytes + persistentExtraBytes;
   const projectedTotalBytes = projectedPersistentBytes + moduleScratchBytes;
 
-  const isAllocated = parameters ? parameters.bypass === false : true;
+  const isActive = parameters ? parameters.bypass === false : true;
+  const hasRuntimeAllocated = Boolean(
+    runtimeState && runtimeState.persistent && runtimeState.persistent.allocated && runtimeState.persistent.timeline
+  );
+  const actualTimelineBytes = hasRuntimeAllocated ? runtimeState.persistent.timeline.allocatedBytes : 0;
+  const occupiedBytes = hasRuntimeAllocated ? runtimeState.persistent.timeline.occupiedBytes : 0;
+  const isAllocated = runtimeState ? hasRuntimeAllocated : isActive;
+  const actualPersistentBytes = runtimeState
+    ? (hasRuntimeAllocated ? actualTimelineBytes + persistentExtraBytes : 0)
+    : (isActive ? projectedPersistentBytes : 0);
+  const actualScratchBytes = runtimeState
+    ? (hasRuntimeAllocated ? moduleScratchBytes : 0)
+    : (isActive ? moduleScratchBytes : 0);
+  const retainedBytes = !isActive && hasRuntimeAllocated ? actualPersistentBytes + actualScratchBytes : 0;
+
   return {
     moduleId: 'looper',
-    persistentBytes: isAllocated ? projectedPersistentBytes : 0,
-    scratchBytes: isAllocated ? moduleScratchBytes : 0,
+    persistentBytes: actualPersistentBytes,
+    scratchBytes: actualScratchBytes,
     coefficientBytes: 0,
-    totalBytes: isAllocated ? projectedTotalBytes : 0,
+    totalBytes: actualPersistentBytes + actualScratchBytes,
     details: {
       profile: profName,
       representation: prof.representation,
@@ -1154,14 +1418,17 @@ export function estimateLooperResources(config, parameters = null) {
       maxFrames: tlEst.maxFrames,
       effectiveDurationSec: tlEst.effectiveDurationSec,
       bytesPerFrame: tlEst.bytesPerFrame,
-      timelineBytes: tlEst.totalBytes,
-      crossfadeAndOutputBytes: persistentExtraBytes,
+      timelineBytes: runtimeState ? actualTimelineBytes : (isActive ? tlEst.totalBytes : 0),
+      occupiedBytes,
+      retainedBytes,
+      crossfadeAndOutputBytes: isAllocated ? persistentExtraBytes : 0,
       projectedTimelineBytes: tlEst.totalBytes,
       projectedPersistentBytes,
       projectedScratchBytes: moduleScratchBytes,
       projectedTotalBytes,
       lazyAllocated: true,
       allocated: isAllocated,
+      active: isActive,
     },
     complexityClass: 'O(K)',
     opsPerFrameEstimate: null,
@@ -1172,6 +1439,7 @@ export const looperModule = Object.freeze({
   descriptor: looperDescriptor,
   prepare: prepareLooper,
   reset: resetLooper,
+  releaseResources: releaseLooperResources,
   updateParameters: updateLooperParameters,
   onParamChange: onLooperParamChange,
   stepFrameSmoother: stepLooperFrameSmoother,
