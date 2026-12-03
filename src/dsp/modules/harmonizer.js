@@ -328,6 +328,7 @@ function createChannelState(numBins) {
     voices,
     initialized: false,
     numPeaks: 0,
+    peakMag: 0,
     transientScore: 0,
   };
 }
@@ -360,6 +361,7 @@ export function prepareHarmonizer(config, _shared, parameters, existingState = n
     sampleRate,
     numBins,
     frameToken: 1,
+    lastStereoMode: (parameters && parameters.stereoMode) || 'trueStereo',
     smoothedMix:
       parameters && Number.isFinite(parameters.mix)
         ? clamp(parameters.mix, 0, 1)
@@ -373,6 +375,8 @@ export function prepareHarmonizer(config, _shared, parameters, existingState = n
     sumWetIm: new Float32Array(numBins),
     linkedMag: new Float32Array(numBins),
     linkedPhase: new Float32Array(numBins),
+    dstPeakMag: new Float32Array(numBins),
+    dstPeakSrc: new Int32Array(numBins),
     envTable,
     bandScratchA: new Float32Array(MAX_ENV_BANDS),
     bandScratchB: new Float32Array(MAX_ENV_BANDS),
@@ -472,7 +476,7 @@ function analyzeChannelSpectrum(mag, phase, numBins, ch, scratch, omega, compute
     const diff = m - prevMag[k];
     if (diff > 0) fluxPos += diff;
 
-    if (ch.initialized && m > 1e-12) {
+    if (ch.initialized && m > 1e-12 && prevMag[k] > 1e-12) {
       trueFreq[k] = w + wrapPhase(ph - prevInPhase[k] - w);
     } else {
       trueFreq[k] = w;
@@ -530,7 +534,7 @@ function analyzeChannelSpectrum(mag, phase, numBins, ch, scratch, omega, compute
   }
 
   // 3. Shared spectral envelope & residual (when formant preservation is active)
-  if (computeFormant) {
+  if (computeFormant && peakMag > 1e-7) {
     extractLogBandEnvelope(
       mag,
       numBins,
@@ -542,10 +546,14 @@ function analyzeChannelSpectrum(mag, phase, numBins, ch, scratch, omega, compute
     );
     const floorAbs = Math.max(1e-5, peakMag * 0.015);
     computeSpectralResidual(mag, ch.sourceEnv, ch.residual, numBins, floorAbs, 8.0);
+  } else if (computeFormant) {
+    ch.sourceEnv.fill(0);
+    ch.residual.fill(0);
   }
 
   ch.initialized = true;
   ch.numPeaks = numPeaks;
+  ch.peakMag = peakMag;
   ch.transientScore = transientScore;
 }
 
@@ -588,7 +596,6 @@ function synthesizeChannelVoices(
   sumWetIm.fill(0);
 
   const mode = parameters.mode || 'fixed';
-  const stereoLinked = (parameters.stereoMode || 'trueStereo') === 'linked';
   const smoothedGains = state.persistent.smoothedVoiceGains;
   const useSmoothed = Boolean(arguments[16]);
 
@@ -601,7 +608,10 @@ function synthesizeChannelVoices(
   const roiEnd = analysisCh.roiEnd;
   const trueFreq = analysisCh.trueFreq;
   const sourceEnv = analysisCh.sourceEnv;
-  const residual = analysisCh.residual;
+  const envFloor = Math.max(1e-5, (analysisCh.peakMag || 0) * 0.015);
+  const canApplyFormant = useFormant && analysisCh.peakMag > 1e-7;
+  const dstPeakMag = scratch.dstPeakMag;
+  const dstPeakSrc = scratch.dstPeakSrc;
 
   for (let v = 0; v < HARMONIZER_NUM_VOICES; v++) {
     const n = v + 1;
@@ -622,16 +632,14 @@ function synthesizeChannelVoices(
     );
     if (baseGain <= 1e-6) {
       voice.currentSemitones = targetSt;
+      voice.initialized = false;
       continue;
     }
 
-    // Equal-power stereo pan normalized to 1.0 at center in trueStereo
-    let panGain = 1.0;
-    if (!stereoLinked) {
-      const pan = clamp(finiteOr(parameters[`v${n}Pan`], DEFAULT_VOICE_PANS[v]), -1, 1);
-      const theta = (pan + 1) * (Math.PI * 0.25);
-      panGain = channelIndex === 0 ? Math.cos(theta) * SQRT2 : Math.sin(theta) * SQRT2;
-    }
+    // Equal-power stereo pan normalized to 1.0 at center (active in both linked and trueStereo)
+    const pan = clamp(finiteOr(parameters[`v${n}Pan`], DEFAULT_VOICE_PANS[v]), -1, 1);
+    const theta = (pan + 1) * (Math.PI * 0.25);
+    const panGain = channelIndex === 0 ? Math.cos(theta) * SQRT2 : Math.sin(theta) * SQRT2;
 
     const voiceGain = baseGain * panGain;
     activeGainSum += baseGain;
@@ -655,12 +663,53 @@ function synthesizeChannelVoices(
       voice.currentSemitones += (targetSt - voice.currentSemitones) * glideAlpha;
     }
 
-    const ratio = Math.pow(2, voice.currentSemitones / 12);
     const synthPhase = voice.synthPhase;
     const synthToken = voice.synthToken;
+
+    // Specialized identity path for 0-semitone voices (preserves source phase cleanly)
+    if (Math.abs(voice.currentSemitones) < 1e-4) {
+      for (let k = 1; k < numBins - 1; k++) {
+        const km = mag[k];
+        if (km <= 1e-12) continue;
+        const ph = phase[k];
+        synthPhase[k] = ph;
+        const scaledM = km * voiceGain;
+        sumWetRe[k] += scaledM * Math.cos(ph);
+        sumWetIm[k] += scaledM * Math.sin(ph);
+      }
+      continue;
+    }
+
+    const ratio = Math.pow(2, voice.currentSemitones / 12);
     const token = state.persistent.frameToken++;
 
     if (peakLock) {
+      // Pass 1: Resolve peak collisions at destination bins by dominant source magnitude
+      for (let i = 0; i < numPeaks; i++) {
+        const p = peaks[i];
+        const pMag = mag[p];
+        if (pMag <= 1e-12) continue;
+        const dstPeak = Math.round(p * ratio);
+        if (dstPeak < 1 || dstPeak >= numBins - 1) continue;
+        if (synthToken[dstPeak] !== token || pMag > dstPeakMag[dstPeak]) {
+          synthToken[dstPeak] = token;
+          dstPeakMag[dstPeak] = pMag;
+          dstPeakSrc[dstPeak] = p;
+        }
+      }
+
+      // Pass 2: Advance synthPhase once per occupied destination peak using its dominant source peak
+      for (let i = 0; i < numPeaks; i++) {
+        const p = peaks[i];
+        if (mag[p] <= 1e-12) continue;
+        const dstPeak = Math.round(p * ratio);
+        if (dstPeak < 1 || dstPeak >= numBins - 1) continue;
+        if (synthToken[dstPeak] === token && dstPeakSrc[dstPeak] === p) {
+          synthPhase[dstPeak] = wrapPhase(synthPhase[dstPeak] + trueFreq[p] * ratio);
+        }
+      }
+
+      // Pass 3: Synthesize valley-bounded ROIs locked to destination peak phase
       for (let i = 0; i < numPeaks; i++) {
         const p = peaks[i];
         const pMag = mag[p];
@@ -669,15 +718,7 @@ function synthesizeChannelVoices(
         const dstPeak = Math.round(p * ratio);
         if (dstPeak < 1 || dstPeak >= numBins - 1) continue;
 
-        let basePeakPhase;
-        if (synthToken[dstPeak] !== token) {
-          synthToken[dstPeak] = token;
-          basePeakPhase = wrapPhase(synthPhase[dstPeak] + trueFreq[p] * ratio);
-          synthPhase[dstPeak] = basePeakPhase;
-        } else {
-          basePeakPhase = synthPhase[dstPeak];
-        }
-
+        const basePeakPhase = synthPhase[dstPeak];
         const rStart = roiStart[i];
         const rEnd = roiEnd[i];
         const pPhase = phase[p];
@@ -690,16 +731,14 @@ function synthesizeChannelVoices(
           if (dstBin < 1 || dstBin >= numBins - 1) continue;
 
           let outM = km;
-          if (useFormant) {
-            const formantM = stereoLinked
-              ? km * clamp(sourceEnv[dstBin] / Math.max(1e-5, sourceEnv[k]), 0, 8.0)
-              : residual[k] * sourceEnv[dstBin];
+          if (canApplyFormant) {
+            const formantM = km * clamp(sourceEnv[dstBin] / Math.max(envFloor, sourceEnv[k]), 0, 8.0);
             outM = km * (1 - formantAmount) + formantM * formantAmount;
           }
           const scaledM = outM * voiceGain;
           const phi = basePeakPhase + (phase[k] - pPhase);
 
-          if (dstBin !== dstPeak && synthToken[dstBin] !== token) {
+          if (synthToken[dstBin] !== token) {
             synthPhase[dstBin] = wrapPhase(phi);
           }
 
@@ -726,10 +765,8 @@ function synthesizeChannelVoices(
         }
 
         let outM = km;
-        if (useFormant) {
-          const formantM = stereoLinked
-            ? km * clamp(sourceEnv[dstBin] / Math.max(1e-5, sourceEnv[k]), 0, 8.0)
-            : residual[k] * sourceEnv[dstBin];
+        if (canApplyFormant) {
+          const formantM = km * clamp(sourceEnv[dstBin] / Math.max(envFloor, sourceEnv[k]), 0, 8.0);
           outM = km * (1 - formantAmount) + formantM * formantAmount;
         }
         const scaledM = outM * voiceGain;
@@ -752,17 +789,18 @@ function synthesizeChannelVoices(
 
 function finalizeChannelOutput(mag, phase, numBins, sumWetRe, sumWetIm, normScale, dryWeight, wetScale) {
   for (let k = 0; k < numBins; k++) {
+    const isReal = k === 0 || k === numBins - 1;
     const m = mag[k];
     const ph = phase[k];
     const dryRe = m * dryWeight * Math.cos(ph);
-    const dryIm = m * dryWeight * Math.sin(ph);
+    const dryIm = isReal ? 0 : m * dryWeight * Math.sin(ph);
 
     const outRe = dryRe + sumWetRe[k] * normScale * wetScale;
-    const outIm = dryIm + sumWetIm[k] * normScale * wetScale;
+    const outIm = isReal ? 0 : dryIm + sumWetIm[k] * normScale * wetScale;
 
-    const outM = clampSafeMagnitude(Math.hypot(outRe, outIm));
+    const outM = clampSafeMagnitude(isReal ? Math.abs(outRe) : Math.hypot(outRe, outIm));
     mag[k] = outM;
-    phase[k] = outM > 1e-12 ? Math.atan2(outIm, outRe) : 0;
+    phase[k] = isReal ? (outRe < 0 ? Math.PI : 0) : (outM > 1e-12 ? Math.atan2(outIm, outRe) : 0);
   }
 }
 
@@ -771,6 +809,17 @@ export function processHarmonizer(frame, state, parameters, context) {
   const p = state.persistent;
   const scratch = state.scratch;
   const omega = frame.shared ? frame.shared.omega : null;
+
+  const stereoModeNow = parameters.stereoMode || 'trueStereo';
+  if (p.lastStereoMode !== stereoModeNow) {
+    p.lastStereoMode = stereoModeNow;
+    p.channels[1].initialized = false;
+    for (let c = 0; c < p.channels.length; c++) {
+      for (let v = 0; v < p.channels[c].voices.length; v++) {
+        p.channels[c].voices[v].initialized = false;
+      }
+    }
+  }
 
   const useSmoothed = Boolean(context && context.inStftLoop && context.paramSmoothingEnabled);
   const effectiveMix = clamp(useSmoothed ? p.smoothedMix : finiteOr(parameters.mix, 0.65), 0, 1);
@@ -1008,12 +1057,13 @@ export function estimateHarmonizerResources(config) {
   // Per channel: 5*F32 + 3*I32 + 4 voices * (F32 + I32) = 16 arrays per bin
   const persistentBytes = channels * 16 * numBins * F32;
   // Shared scratch:
-  // sumWetRe, sumWetIm, linkedMag, linkedPhase (4 * numBins * F32)
+  // sumWetRe, sumWetIm, linkedMag, linkedPhase, dstPeakMag (5 * numBins * F32) + dstPeakSrc (numBins * I32)
   // envTable: binToBand (I32) + binPos (F32) + bandCounts (64 * I32)
   // bandScratchA/B: 2 * 64 * F32
   // persistent smoothedVoiceGains: 4 * F32
   const scratchBytes =
-    4 * numBins * F32 +
+    5 * numBins * F32 +
+    numBins * I32 +
     numBins * I32 +
     numBins * F32 +
     MAX_ENV_BANDS * I32 +
