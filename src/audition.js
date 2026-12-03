@@ -259,7 +259,10 @@ class AuditionApp {
       const m4MemoryCases = Array.isArray(this.comparison.m4MemoryCases)
         ? this.comparison.m4MemoryCases
         : [];
-      this.cases = [...comparedCases, ...transitionCases, ...m3CreativeCases, ...m4MemoryCases];
+      const m5ResonanceSpaceCases = Array.isArray(this.comparison.m5ResonanceSpaceCases)
+        ? this.comparison.m5ResonanceSpaceCases
+        : [];
+      this.cases = [...comparedCases, ...transitionCases, ...m3CreativeCases, ...m4MemoryCases, ...m5ResonanceSpaceCases];
 
       if (this.cases.length === 0) {
         throw new Error('Nenhum caso encontrado em comparison.json');

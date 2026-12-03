@@ -459,8 +459,8 @@ test('Modular AudioWorklet processor instantiates cleanly and presets serialize/
   const sm = smoothCurve([0, -60, 0], -60, 6);
   assert.equal(sm[1], -30);
 
-  // Preset JSON round-trip for all factory presets (12 legacy M2 + 16 M3 + 15 M4 = 43)
-  assert.equal(FACTORY_PRESETS.length, 43);
+  // Preset JSON round-trip for all factory presets (12 M2 + 16 M3 + 15 M4 + 18 M5 = 61)
+  assert.equal(FACTORY_PRESETS.length, 61);
   for (const preset of FACTORY_PRESETS) {
     const json = serializePresetJson(preset.state);
     const restored = parseAndValidatePresetJson(json);
@@ -661,10 +661,10 @@ test('Backwards compatibility: v1 JSON preset with only 6 modules migrates clean
   assert.equal(migrated.presetName, 'Legacy v1 Patch');
   assert.equal(migrated.global.windowType, 'blackman');
   assert.equal(migrated.global.dryWet, 0.75);
-  assert.equal(migrated.chainOrder.length, 16);
+  assert.equal(migrated.chainOrder.length, 19);
   // Original 6-module ordering preserved at front, 5 M2 + 3 M3 + 2 M4 modules appended at end
   assert.deepEqual(migrated.chainOrder.slice(0, 6), ['pitch', 'filter', 'delay', 'blur', 'tracer', 'phase']);
-  assert.deepEqual(migrated.chainOrder.slice(6), ['quantizer', 'decimator', 'pan', 'warp', 'vocoder', 'math', 'morph', 'contrast', 'selectiveFreeze', 'bloom']);
+  assert.deepEqual(migrated.chainOrder.slice(6), ['quantizer', 'decimator', 'pan', 'warp', 'vocoder', 'math', 'morph', 'contrast', 'selectiveFreeze', 'bloom', 'resonator', 'diffusionReverb', 'feedbackMatrix']);
 
   // Existing v1 module params preserved
   assert.equal(migrated.modules.pitch.pitchSemitones, 5);
@@ -913,8 +913,8 @@ test('Backwards compatibility: pre-warp v2 JSON preset (9 modules without warp) 
 
   const migrated = parseAndValidatePresetJson(JSON.stringify(preWarpJson));
   assert.equal(migrated.presetName, 'Legacy v2 Without Warp');
-  assert.equal(migrated.chainOrder.length, 16);
-  assert.deepEqual(migrated.chainOrder.slice(9), ['warp', 'vocoder', 'math', 'morph', 'contrast', 'selectiveFreeze', 'bloom']);
+  assert.equal(migrated.chainOrder.length, 19);
+  assert.deepEqual(migrated.chainOrder.slice(9), ['warp', 'vocoder', 'math', 'morph', 'contrast', 'selectiveFreeze', 'bloom', 'resonator', 'diffusionReverb', 'feedbackMatrix']);
   assert.deepEqual(migrated.chainOrder.slice(0, 9), preWarpJson.chainOrder);
 
   // Preserved existing settings
@@ -1274,8 +1274,11 @@ test('Vocoder Raw and Phase Swap modes stay numerically stable and pre-vocoder 1
   };
 
   const migrated = parseAndValidatePresetJson(JSON.stringify(preVocoderJson));
-  assert.equal(migrated.chainOrder.length, 16);
-  assert.deepEqual(migrated.chainOrder.slice(10), ['vocoder', 'math', 'morph', 'contrast', 'selectiveFreeze', 'bloom'], 'Missing vocoder + M3/M4 modules must be appended at end');
+  assert.equal(migrated.chainOrder.length, 19);
+  assert.deepEqual(migrated.chainOrder.slice(10), ['vocoder', 'math', 'morph', 'contrast', 'selectiveFreeze', 'bloom', 'resonator', 'diffusionReverb', 'feedbackMatrix'], 'Missing vocoder + M3/M4/M5 modules must be appended at end');
+  assert.equal(migrated.modules.resonator.bypass, true);
+  assert.equal(migrated.modules.diffusionReverb.bypass, true);
+  assert.equal(migrated.modules.feedbackMatrix.bypass, true);
   assert.equal(migrated.modules.selectiveFreeze.bypass, true);
   assert.equal(migrated.modules.bloom.bypass, true);
   assert.equal(migrated.modules.math.bypass, true);

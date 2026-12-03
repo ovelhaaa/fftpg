@@ -553,9 +553,99 @@ function main() {
     { id: 'm4-bloom-44k', name: 'M4 Bloom Energy+Diff (44.1k, N=2048, ov=4)', sampleRate: 44100, fftSize: 2048, overlap: 4, useSidechain: false, setup: buildIsolated('bloom', { mode: 'energy', diffusion: 0.4, damping: 0.5 }) },
     { id: 'm4-bloom-96k', name: 'M4 Bloom Energy+Diff (96k, N=2048, ov=4)', sampleRate: 96000, fftSize: 2048, overlap: 4, useSidechain: false, setup: buildIsolated('bloom', { mode: 'energy', diffusion: 0.4, damping: 0.5 }) },
 
+    // --- M5 Spectral Resonance & Space Scenarios ---
     {
-      id: 'all-16-active-48k',
-      name: 'Stress: All 16 Modules Active (48 kHz, N=2048, ov=4)',
+      id: 'm5-resonator-harmonic-16',
+      name: 'M5 Resonator: Harmonic (16 modes, 48k, N=2048, ov=4)',
+      sampleRate: 48000,
+      fftSize: 2048,
+      overlap: 4,
+      useSidechain: false,
+      setup: buildIsolated('resonator', { mode: 'harmonic', partials: 16, mix: 0.7 }),
+    },
+    {
+      id: 'm5-resonator-chord-64',
+      name: 'M5 Resonator: Chord (Max 64 modes, 48k, N=2048, ov=4)',
+      sampleRate: 48000,
+      fftSize: 2048,
+      overlap: 4,
+      useSidechain: false,
+      setup: buildIsolated('resonator', { mode: 'chord', chord: 'minor9', partials: 64, mix: 0.7 }),
+    },
+    {
+      id: 'm5-resonator-memory',
+      name: 'M5 Resonator: Memory Slot M4 (20 modes, 48k, N=2048, ov=4)',
+      sampleRate: 48000,
+      fftSize: 2048,
+      overlap: 4,
+      useSidechain: false,
+      setup: (engine) => {
+        engine.importMemoryAsset('M4', buildFactoryMemoryAsset('crystallineBell', engine.fftSize, engine.sampleRate));
+        buildIsolated('resonator', { mode: 'memory', memorySlot: 'M4', partials: 20, mix: 0.7 })(engine);
+      },
+    },
+    {
+      id: 'm5-reverb-compact',
+      name: 'M5 Diffusion Reverb: Compact (1-frame O(K), 48k, N=2048, ov=4)',
+      sampleRate: 48000,
+      fftSize: 2048,
+      overlap: 4,
+      useSidechain: false,
+      setup: buildIsolated('diffusionReverb', { architecture: 'compact', mode: 'cloud', mix: 0.6 }),
+    },
+    {
+      id: 'm5-reverb-multilayer',
+      name: 'M5 Diffusion Reverb: Multi-Layer FDN (48k, N=2048, ov=4)',
+      sampleRate: 48000,
+      fftSize: 2048,
+      overlap: 4,
+      useSidechain: false,
+      setup: buildIsolated('diffusionReverb', { architecture: 'multiLayer', mode: 'cloud', mix: 0.6 }),
+    },
+    {
+      id: 'm5-feedback-matrix-cyclic',
+      name: 'M5 Feedback Matrix: Cyclic Structured (48k, N=2048, ov=4)',
+      sampleRate: 48000,
+      fftSize: 2048,
+      overlap: 4,
+      useSidechain: false,
+      setup: buildIsolated('feedbackMatrix', { mode: 'cyclic', feedback: 0.85, transfer: 0.7, mix: 0.6 }),
+    },
+    {
+      id: 'm5-combo-res-bloom-rev',
+      name: 'M5 Combo: Resonator + Bloom + Diffusion Reverb (48k, N=2048, ov=4)',
+      sampleRate: 48000,
+      fftSize: 2048,
+      overlap: 4,
+      useSidechain: false,
+      setup: (engine) => {
+        const preset = FACTORY_PRESETS.find((p) => p.id === 'm5-harmonic-cathedral')!;
+        engine.applyFullState(cloneState(preset.state));
+      },
+    },
+    {
+      id: 'm5-combo-fbm-rev',
+      name: 'M5 Combo: Feedback Matrix + Diffusion Reverb (48k, N=2048, ov=4)',
+      sampleRate: 48000,
+      fftSize: 2048,
+      overlap: 4,
+      useSidechain: false,
+      setup: (engine) => {
+        const st = createDefaultState();
+        for (const id of Object.keys(st.modules)) (st.modules as any)[id].bypass = !['feedbackMatrix', 'diffusionReverb'].includes(id);
+        engine.applyFullState(st);
+      },
+    },
+    { id: 'm5-rev-n512-ov2', name: 'M5 Reverb Multi-Layer (48k, N=512, ov=2)', sampleRate: 48000, fftSize: 512, overlap: 2, useSidechain: false, setup: buildIsolated('diffusionReverb', { architecture: 'multiLayer' }) },
+    { id: 'm5-rev-n1024-ov4', name: 'M5 Reverb Multi-Layer (48k, N=1024, ov=4)', sampleRate: 48000, fftSize: 1024, overlap: 4, useSidechain: false, setup: buildIsolated('diffusionReverb', { architecture: 'multiLayer' }) },
+    { id: 'm5-rev-n4096-ov4', name: 'M5 Reverb Multi-Layer (48k, N=4096, ov=4)', sampleRate: 48000, fftSize: 4096, overlap: 4, useSidechain: false, setup: buildIsolated('diffusionReverb', { architecture: 'multiLayer' }) },
+    { id: 'm5-rev-ov8', name: 'M5 Reverb Multi-Layer (48k, N=2048, ov=8)', sampleRate: 48000, fftSize: 2048, overlap: 8, useSidechain: false, setup: buildIsolated('diffusionReverb', { architecture: 'multiLayer' }) },
+    { id: 'm5-rev-44k', name: 'M5 Reverb Multi-Layer (44.1k, N=2048, ov=4)', sampleRate: 44100, fftSize: 2048, overlap: 4, useSidechain: false, setup: buildIsolated('diffusionReverb', { architecture: 'multiLayer' }) },
+    { id: 'm5-rev-96k', name: 'M5 Reverb Multi-Layer (96k, N=2048, ov=4)', sampleRate: 96000, fftSize: 2048, overlap: 4, useSidechain: false, setup: buildIsolated('diffusionReverb', { architecture: 'multiLayer' }) },
+
+    {
+      id: 'all-19-active-48k',
+      name: 'Stress: All 19 Modules Active (48 kHz, N=2048, ov=4)',
       sampleRate: 48000,
       fftSize: 2048,
       overlap: 4,
@@ -570,8 +660,8 @@ function main() {
       },
     },
     {
-      id: 'all-16-active-96k',
-      name: 'Stress: All 16 Modules Active (96 kHz, N=2048, ov=4)',
+      id: 'all-19-active-96k',
+      name: 'Stress: All 19 Modules Active (96 kHz, N=2048, ov=4)',
       sampleRate: 96000,
       fftSize: 2048,
       overlap: 4,

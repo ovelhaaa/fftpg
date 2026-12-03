@@ -24,7 +24,7 @@ import { FACTORY_PRESETS, LEGACY_M2_PRESET_IDS, createDefaultState, cloneState }
 
 test('M2/M3/M4 IR: Lossless round-trip across all factory presets (12 M2 + 16 M3 + 15 M4 = 43)', () => {
   assert.equal(LEGACY_M2_PRESET_IDS.length, 12);
-  assert.equal(FACTORY_PRESETS.length, 43);
+  assert.equal(FACTORY_PRESETS.length, 61);
 
   for (const preset of FACTORY_PRESETS) {
     const ir1 = legacyPresetToSpectralIR(preset);
@@ -32,7 +32,7 @@ test('M2/M3/M4 IR: Lossless round-trip across all factory presets (12 M2 + 16 M3
     assert.equal(validation.valid, true, `${preset.id}: IR invalid: ${validation.errors.join('; ')}`);
     assert.equal(ir1.kind, SPECTRAL_IR_KIND);
     assert.equal(ir1.schemaVersion, SPECTRAL_IR_SCHEMA_VERSION);
-    assert.equal(ir1.chain.length, 16);
+    assert.equal(ir1.chain.length, 19);
 
     const restoredState = spectralIRToRuntimeState(ir1);
     assert.deepEqual(restoredState.global, preset.state.global, `${preset.id}: global mismatch`);
@@ -102,7 +102,7 @@ test('M2 IR: Legacy v1 (6-module) and intermediate (10-module) presets migrate c
   const ir = legacyPresetToSpectralIR(JSON.stringify(v1SixModulePreset));
   assert.equal(validateSpectralIR(ir).valid, true);
   assert.equal(ir.stft.fftSize, 1024);
-  assert.equal(ir.chain.length, 16);
+  assert.equal(ir.chain.length, 19);
   // Missing v2 & M3 modules default to bypassed (enabled: false)
   const quantNode = ir.chain.find((n) => n.id === 'quantizer');
   const warpNode = ir.chain.find((n) => n.id === 'warp');

@@ -1375,6 +1375,262 @@ function renderM4AuditionCases(
   return results;
 }
 
+const M5_AUDITION_DURATION_SEC = 15.0;
+
+function renderM5AuditionCases(
+  bundle: { Radix2FFT: any; SpectralProcessor: any },
+  m5OutDir: string,
+  origOutDir: string
+) {
+  fs.mkdirSync(m5OutDir, { recursive: true });
+  const results: any[] = [];
+
+  const specs: Array<{
+    id: string;
+    name: string;
+    signalId: string;
+    note: string;
+    configure: (engine: any) => void;
+  }> = [
+    {
+      id: 'm5-res-modal-percussion',
+      name: 'M5 Resonator: Modal Percussion (Transient → Minor 9 Chord)',
+      signalId: 'percTextureCombo',
+      note: 'Ataques percussivos excitando acorde Minor 9 sustentado (compare com Spectral Quantizer).',
+      configure: (e) => {
+        const st = createDefaultState();
+        for (const id of Object.keys(st.modules)) (st.modules as any)[id].bypass = id !== 'resonator';
+        Object.assign(st.modules.resonator, {
+          mode: 'chord', root: 2, octave: 3, chord: 'minor9', resonance: 0.88, decay: 4.0,
+          excitation: 'transient', exciteGain: 1.5, partials: 24, damping: 0.35, spread: 0.65, mix: 0.78,
+        });
+        e.applyFullState(st);
+      },
+    },
+    {
+      id: 'm5-res-sympathetic-guitar',
+      name: 'M5 Resonator: Sympathetic Harmonic Strings (A2 = 110 Hz)',
+      signalId: 'musicalArpStrings',
+      note: 'Cordas simpáticas harmônicas excitadas dinamicamente pelas notas do arpejo.',
+      configure: (e) => {
+        const st = createDefaultState();
+        for (const id of Object.keys(st.modules)) (st.modules as any)[id].bypass = id !== 'resonator';
+        Object.assign(st.modules.resonator, {
+          mode: 'harmonic', root: 9, octave: 2, resonance: 0.85, decay: 4.8,
+          excitation: 'direct', exciteGain: 1.3, partials: 20, damping: 0.35, spread: 0.4, mix: 0.7,
+        });
+        e.applyFullState(st);
+      },
+    },
+    {
+      id: 'm5-res-inharmonic-bells',
+      name: 'M5 Resonator: Inharmonic Glass Bells (Metallic Series)',
+      signalId: 'percTextureCombo',
+      note: 'Série inarmônica metálica/cristalina transformando transientes em sinos sustentados.',
+      configure: (e) => {
+        const st = createDefaultState();
+        for (const id of Object.keys(st.modules)) (st.modules as any)[id].bypass = id !== 'resonator';
+        Object.assign(st.modules.resonator, {
+          mode: 'inharmonic', root: 4, octave: 3, resonance: 0.9, decay: 5.5,
+          excitation: 'broadband', exciteGain: 1.2, partials: 18, harmonicTilt: 0.25, damping: 0.2, inharmonicity: 0.55, spread: 0.5, mix: 0.72,
+        });
+        e.applyFullState(st);
+      },
+    },
+    {
+      id: 'm5-res-captured-memory',
+      name: 'M5 Resonator: Captured Instrument (Memory Slot M4)',
+      signalId: 'percTextureCombo',
+      note: 'Memory Resonator extraindo modos sub-bin da assinatura Crystalline Bell em M4.',
+      configure: (e) => {
+        e.importMemoryAsset('M4', buildFactoryMemoryAsset('crystallineBell', 2048, SAMPLE_RATE), { isFactory: true });
+        const st = createDefaultState();
+        for (const id of Object.keys(st.modules)) (st.modules as any)[id].bypass = id !== 'resonator';
+        Object.assign(st.modules.resonator, {
+          mode: 'memory', memorySlot: 'M4', resonance: 0.85, decay: 4.2,
+          excitation: 'broadband', exciteGain: 1.3, partials: 20, damping: 0.3, spread: 0.45, mix: 0.75,
+        });
+        e.applyFullState(st);
+      },
+    },
+    {
+      id: 'm5-rev-spectral-cathedral',
+      name: 'M5 Diffusion Reverb: Spectral Cathedral (4-Layer FDN Cloud)',
+      signalId: 'musicalArpStrings',
+      note: 'Reverberação espectral FDN de 4 camadas com difusão progressiva e cauda longa (9.5s).',
+      configure: (e) => {
+        const st = createDefaultState();
+        for (const id of Object.keys(st.modules)) (st.modules as any)[id].bypass = id !== 'diffusionReverb';
+        Object.assign(st.modules.diffusionReverb, {
+          mode: 'cloud', architecture: 'multiLayer', mix: 0.62, decay: 9.5, size: 0.9,
+          density: 0.85, diffusion: 0.6, damping: 0.42, attack: 0.35, preDelay: 0.04, modulation: 0.32, width: 0.85,
+        });
+        e.applyFullState(st);
+      },
+    },
+    {
+      id: 'm5-rev-glass-atmosphere',
+      name: 'M5 Diffusion Reverb: Glass Atmosphere (Bright Phase Dispersion)',
+      signalId: 'percTextureCombo',
+      note: 'Modo Glass brilhante com dispersão de fase organizada e baixa atenuação de agudos.',
+      configure: (e) => {
+        const st = createDefaultState();
+        for (const id of Object.keys(st.modules)) (st.modules as any)[id].bypass = id !== 'diffusionReverb';
+        Object.assign(st.modules.diffusionReverb, {
+          mode: 'glass', architecture: 'multiLayer', mix: 0.58, decay: 6.5, size: 0.72,
+          density: 0.75, diffusion: 0.38, damping: 0.15, attack: 0.2, preDelay: 0.025, modulation: 0.22, width: 0.78,
+        });
+        e.applyFullState(st);
+      },
+    },
+    {
+      id: 'm5-rev-compact-chamber',
+      name: 'M5 Diffusion Reverb: Compact Architecture (1-Frame O(K) Chamber)',
+      signalId: 'percTextureCombo',
+      note: 'Arquitetura Compact O(K) para comparação direta com a versão Multi-Layer.',
+      configure: (e) => {
+        const st = createDefaultState();
+        for (const id of Object.keys(st.modules)) (st.modules as any)[id].bypass = id !== 'diffusionReverb';
+        Object.assign(st.modules.diffusionReverb, {
+          mode: 'harmonicSpace', architecture: 'compact', mix: 0.5, decay: 2.2, size: 0.4,
+          density: 0.65, diffusion: 0.3, damping: 0.45, attack: 0.08, preDelay: 0.01, modulation: 0.15, width: 0.6,
+        });
+        e.applyFullState(st);
+      },
+    },
+    {
+      id: 'm5-fbm-ascending-cascade',
+      name: 'M5 Feedback Matrix: Ascending Octave Cascade',
+      signalId: 'musicalArpStrings',
+      note: 'Energia espectral migrando progressivamente para oitavas superiores com estabilidade garantida.',
+      configure: (e) => {
+        const st = createDefaultState();
+        for (const id of Object.keys(st.modules)) (st.modules as any)[id].bypass = id !== 'feedbackMatrix';
+        Object.assign(st.modules.feedbackMatrix, {
+          mode: 'octaveCascade', feedback: 0.84, transfer: 0.65, interval: 12,
+          diffusion: 0.2, damping: 0.25, excitation: 0.9, maxEnergy: 1.4, phaseMode: 'propagate', mix: 0.62,
+        });
+        e.applyFullState(st);
+      },
+    },
+    {
+      id: 'm5-fbm-cyclic-orbit',
+      name: 'M5 Feedback Matrix: Cyclic Spectral Orbit (16 Bands)',
+      signalId: 'percTextureCombo',
+      note: 'Ciclos contínuos de realimentação orbitando energia entre 16 bandas espectrais.',
+      configure: (e) => {
+        const st = createDefaultState();
+        for (const id of Object.keys(st.modules)) (st.modules as any)[id].bypass = id !== 'feedbackMatrix';
+        Object.assign(st.modules.feedbackMatrix, {
+          mode: 'cyclic', feedback: 0.86, transfer: 0.72, interval: 6,
+          diffusion: 0.22, damping: 0.3, excitation: 0.85, maxEnergy: 1.5, phaseMode: 'diffuse', mix: 0.65,
+        });
+        e.applyFullState(st);
+      },
+    },
+    {
+      id: 'm5-fbm-mirror-structure',
+      name: 'M5 Feedback Matrix: Mirror Cascade around 1 kHz',
+      signalId: 'musicalArpStrings',
+      note: 'Redistribuição espelhada em frequência logarítmica em torno de 1 kHz.',
+      configure: (e) => {
+        const st = createDefaultState();
+        for (const id of Object.keys(st.modules)) (st.modules as any)[id].bypass = id !== 'feedbackMatrix';
+        Object.assign(st.modules.feedbackMatrix, {
+          mode: 'mirror', feedback: 0.82, transfer: 0.68, center: 1000,
+          diffusion: 0.25, damping: 0.35, excitation: 0.85, maxEnergy: 1.4, phaseMode: 'propagate', mix: 0.62,
+        });
+        e.applyFullState(st);
+      },
+    },
+    {
+      id: 'm5-combo-harmonic-cathedral',
+      name: 'M5 Combo: Harmonic Cathedral (Resonator → Bloom → Diffusion Reverb)',
+      signalId: 'musicalArpStrings',
+      note: 'Cadeia combinada transformando arpejo em ressonâncias afinadas, nuvem Bloom e catedral espectral.',
+      configure: (e) => {
+        const preset = FACTORY_PRESETS.find((p) => p.id === 'm5-harmonic-cathedral')!;
+        e.applyFullState(cloneState(preset.state));
+      },
+    },
+    {
+      id: 'm5-combo-spectral-regenerator',
+      name: 'M5 Combo: Spectral Regenerator (Feedback Matrix → Resonator → Reverb)',
+      signalId: 'percTextureCombo',
+      note: 'Redistribuição harmônica + ressonância modal + espaço difuso regenerativo.',
+      configure: (e) => {
+        const preset = FACTORY_PRESETS.find((p) => p.id === 'm5-spectral-regenerator')!;
+        e.applyFullState(cloneState(preset.state));
+      },
+    },
+  ];
+
+  for (const spec of specs) {
+    const sig = generateReferenceSignal(spec.signalId, SAMPLE_RATE, M5_AUDITION_DURATION_SEC, DEFAULT_PRNG_SEED);
+    const totalSamples = sig.left.length;
+    const outL = new Float32Array(totalSamples);
+    const outR = new Float32Array(totalSamples);
+
+    const engine = new bundle.SpectralProcessor(SAMPLE_RATE, {
+      fftSize: 2048,
+      overlap: 4,
+      windowType: 'hann',
+      dryWet: 1.0,
+    });
+    spec.configure(engine);
+
+    const blockSize = 128;
+    for (let pos = 0; pos < totalSamples; pos += blockSize) {
+      const q = Math.min(blockSize, totalSamples - pos);
+      engine.processBlock(
+        [sig.left.subarray(pos, pos + q), sig.right.subarray(pos, pos + q)],
+        [outL.subarray(pos, pos + q), outR.subarray(pos, pos + q)]
+      );
+    }
+
+    const wavRelPath = `regression-audio/m5/${spec.id}.wav`;
+    fs.writeFileSync(path.join(m5OutDir, `${spec.id}.wav`), encodeStereoWav16(outL, outR, SAMPLE_RATE));
+
+    const origKey = `${spec.signalId}-15s`;
+    const origRelPath = `regression-audio/original/${origKey}.wav`;
+    const origAbsPath = path.join(origOutDir, `${origKey}.wav`);
+    if (!fs.existsSync(origAbsPath)) {
+      fs.writeFileSync(origAbsPath, encodeStereoWav16(sig.left, sig.right, SAMPLE_RATE));
+    }
+
+    results.push({
+      id: spec.id,
+      name: spec.name,
+      category: 'm5-resonance-space',
+      priority: false,
+      status: 'ok',
+      signalId: spec.signalId,
+      signalLabel: sig.description,
+      durationSec: M5_AUDITION_DURATION_SEC,
+      config: {
+        sampleRate: SAMPLE_RATE,
+        fftSize: 2048,
+        overlap: 4,
+        windowType: 'hann',
+        dryWet: 1.0,
+        latencySamples: 2047,
+      },
+      baselineWavPath: null,
+      currentWavPath: wavRelPath,
+      originalWavPath: origRelPath,
+      baselineMetrics: null,
+      currentMetrics: computeAudioMetrics(outL, outR, bundle.Radix2FFT),
+      delta: null,
+      float32Diff: null,
+      comparisonPrecision: 'm5-audition',
+      classification: 'M5 — Spectral Resonance & Space (Audição Direta)',
+      expectedChangeNote: spec.note,
+    });
+  }
+
+  return results;
+}
+
 function classifyDifference(
   caseId: string,
   rmsDeltaDb: number,
@@ -1604,6 +1860,7 @@ async function runRenderLabel(
   let transitionCases: any[] = [];
   let m3CreativeCases: any[] = [];
   let m4MemoryCases: any[] = [];
+  let m5ResonanceSpaceCases: any[] = [];
   if (label === 'current') {
     transitionCases = renderTransitionAuditionCases(
       bundle.Radix2FFT,
@@ -1620,6 +1877,11 @@ async function runRenderLabel(
       path.resolve('public/regression-audio/m4'),
       origOutDir
     );
+    m5ResonanceSpaceCases = renderM5AuditionCases(
+      bundle,
+      path.resolve('public/regression-audio/m5'),
+      origOutDir
+    );
   }
 
   const manifest = {
@@ -1633,6 +1895,7 @@ async function runRenderLabel(
     transitionCases,
     m3CreativeCases,
     m4MemoryCases,
+    m5ResonanceSpaceCases,
   };
 
   const manifestPath = path.join(regDir, `${label}-metrics.json`);
@@ -1956,6 +2219,7 @@ export function compareManifests(options: {
     transitionCases: Array.isArray(current.transitionCases) ? current.transitionCases : [],
     m3CreativeCases: Array.isArray(current.m3CreativeCases) ? current.m3CreativeCases : [],
     m4MemoryCases: Array.isArray(current.m4MemoryCases) ? current.m4MemoryCases : [],
+    m5ResonanceSpaceCases: Array.isArray(current.m5ResonanceSpaceCases) ? current.m5ResonanceSpaceCases : [],
   };
 
   if (options.outputPath) {
