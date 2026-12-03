@@ -22,6 +22,7 @@ import { ModularRackUI } from './ui/rack.js';
 import { SpectrumCanvas } from './ui/spectrum-canvas.js';
 import { TransportMacrosUI } from './ui/transport-macros.js';
 import { ModulationLabUI } from './ui/modulation-lab.js';
+import { ManualDrawerUI } from './ui/manual-drawer.js';
 import {
   createDefaultModulationState,
   mergeModulationPatch,
@@ -511,6 +512,12 @@ class SpectralLabApp {
       },
     });
 
+    this.manualDrawer = new ManualDrawerUI(this.dom.manualDrawer, this.dom.manualBackdrop, {
+      onLoadPreset: (presetId) => {
+        this.loadPresetById(presetId);
+      },
+    });
+
     this.populatePresetSelect();
     this.bindControls();
     this.syncUiFromState();
@@ -673,38 +680,16 @@ class SpectralLabApp {
     this.dom.canvasPanFan.addEventListener('click', () => this.applyPanCurveAction('fan'));
     this.dom.canvasPanSmooth.addEventListener('click', () => this.applyPanCurveAction('smooth'));
 
-    // Presets & JSON Export / Import
+    // Presets & JSON Export / Import + Manual Drawer
     this.dom.presetSelect.addEventListener('change', () => {
-      const presetId = this.dom.presetSelect.value;
-      if (presetId === 'init') {
-        this.loadState(createDefaultState());
-        this.showBanner('Preset carregado: Neutro (Init)');
-        return;
-      }
-      const preset = FACTORY_PRESETS.find((p) => p.id === presetId);
-      if (preset) {
-        this.loadState(cloneState(preset.state));
-        const preservedUserSlots = [];
-        if (preset.factoryMemorySlots) {
-          const sr = this.sampleRate || 48000;
-          const fftSize = preset.state.global.fftSize || 2048;
-          const slots = this.memoryBankSummary ? this.memoryBankSummary.slots : [];
-          for (const [slotId, assetKind] of Object.entries(preset.factoryMemorySlots)) {
-            const existing = slots.find((s) => s.id === slotId);
-            if (!existing || !existing.occupied || existing.isFactory) {
-              this.engine.importMemoryAsset(slotId, buildFactoryMemoryAsset(assetKind, fftSize, sr), { isFactory: true });
-            } else {
-              preservedUserSlots.push(slotId);
-            }
-          }
-        }
-        const preservedNote =
-          preservedUserSlots.length > 0
-            ? ` (Memória pessoal preservada em ${preservedUserSlots.join(', ')})`
-            : '';
-        this.showBanner(`Preset carregado: ${preset.name} — ${preset.description}${preservedNote}`);
-      }
+      this.loadPresetById(this.dom.presetSelect.value);
     });
+
+    if (this.dom.openManualBtn) {
+      this.dom.openManualBtn.addEventListener('click', () => {
+        this.manualDrawer?.openTopic('stft');
+      });
+    }
 
     this.dom.exportJsonBtn.addEventListener('click', () => this.exportJson());
     this.dom.importJsonBtn.addEventListener('click', () => this.dom.importJsonInput.click());
@@ -1386,6 +1371,40 @@ class SpectralLabApp {
     if (this.transportMacrosUI) this.transportMacrosUI.updateTelemetry(telemetry);
     if (this.modulationLabUI) this.modulationLabUI.updateTelemetry(telemetry);
     if (this.rackUI) this.rackUI.updateEffectiveValues(telemetry);
+  }
+
+  loadPresetById(presetId) {
+    if (this.dom.presetSelect) {
+      this.dom.presetSelect.value = presetId;
+    }
+    if (presetId === 'init') {
+      this.loadState(createDefaultState());
+      this.showBanner('Preset carregado: Neutro (Init)');
+      return true;
+    }
+    const preset = FACTORY_PRESETS.find((p) => p.id === presetId);
+    if (!preset) return false;
+    this.loadState(cloneState(preset.state));
+    const preservedUserSlots = [];
+    if (preset.factoryMemorySlots) {
+      const sr = this.sampleRate || 48000;
+      const fftSize = preset.state.global.fftSize || 2048;
+      const slots = this.memoryBankSummary ? this.memoryBankSummary.slots : [];
+      for (const [slotId, assetKind] of Object.entries(preset.factoryMemorySlots)) {
+        const existing = slots.find((s) => s.id === slotId);
+        if (!existing || !existing.occupied || existing.isFactory) {
+          this.engine.importMemoryAsset(slotId, buildFactoryMemoryAsset(assetKind, fftSize, sr), { isFactory: true });
+        } else {
+          preservedUserSlots.push(slotId);
+        }
+      }
+    }
+    const preservedNote =
+      preservedUserSlots.length > 0
+        ? ` (Memória pessoal preservada em ${preservedUserSlots.join(', ')})`
+        : '';
+    this.showBanner(`Preset carregado: ${preset.name} — ${preset.description}${preservedNote}`);
+    return true;
   }
 
   loadState(newState) {

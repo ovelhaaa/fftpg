@@ -1032,7 +1032,9 @@ export class ModulationLabUI {
     stepsWrap.className = 'mem-seq-steps';
     const slotInfoById = new Map();
     if (Array.isArray(this.memoryBankSummary?.slots)) {
-      for (const slot of this.memoryBankSummary.slots) slotInfoById.set(slot.slotId, slot);
+      for (const slot of this.memoryBankSummary.slots) {
+        slotInfoById.set(slot.id || slot.slotId, slot);
+      }
     }
 
     const activeLen = Math.max(1, Math.min(MEM_SEQ_MAX_STEPS, ms.length || 4));
