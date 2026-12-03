@@ -131,6 +131,8 @@ export class GlobalTransport {
     // Musical transport clock
     this.samplePosition = 0;
     this.beatPosition = 0;
+    this.lastStftSamplePosition = 0;
+    this.lastStftBeatPosition = 0;
     this.bpm = clamp(
       finiteOr(initial.bpm, TRANSPORT_DEFAULT_BPM),
       TRANSPORT_MIN_BPM,
@@ -152,6 +154,7 @@ export class GlobalTransport {
     this._justRestarted = false;
     this._justStopped = false;
     this._lastDeltaBeats = 0;
+    this._hopDeltaBeats = 0;
     this._lastDeltaSamples = 0;
   }
 
@@ -207,7 +210,10 @@ export class GlobalTransport {
     this.playing = false;
     this.samplePosition = 0;
     this.beatPosition = 0;
+    this.lastStftSamplePosition = this.dspSamplePosition;
+    this.lastStftBeatPosition = 0;
     this._lastDeltaBeats = 0;
+    this._hopDeltaBeats = 0;
     if (wasPlaying) this._justStopped = true;
     this.transportRevision++;
   }
@@ -215,6 +221,9 @@ export class GlobalTransport {
   restart() {
     this.samplePosition = 0;
     this.beatPosition = 0;
+    this.lastStftSamplePosition = this.dspSamplePosition;
+    this.lastStftBeatPosition = 0;
+    this._hopDeltaBeats = 0;
     this.playing = true;
     this._justStarted = true;
     this._justRestarted = true;
@@ -224,7 +233,10 @@ export class GlobalTransport {
   reset() {
     this.samplePosition = 0;
     this.beatPosition = 0;
+    this.lastStftSamplePosition = this.dspSamplePosition;
+    this.lastStftBeatPosition = 0;
     this._lastDeltaBeats = 0;
+    this._hopDeltaBeats = 0;
     this._justRestarted = true;
     this.transportRevision++;
   }
@@ -234,7 +246,17 @@ export class GlobalTransport {
    */
   resyncPhase(targetBeat = 0) {
     this.beatPosition = Number.isFinite(targetBeat) && targetBeat >= 0 ? targetBeat : 0;
+    this.lastStftBeatPosition = this.beatPosition;
+    this._hopDeltaBeats = 0;
+    this._justRestarted = true;
     this.transportRevision++;
+  }
+
+  markStftBoundary() {
+    this.lastStftSamplePosition = this.dspSamplePosition;
+    this.lastStftBeatPosition = this.beatPosition;
+    this._lastDeltaBeats = this._hopDeltaBeats;
+    this._hopDeltaBeats = 0;
   }
 
   /**
@@ -255,6 +277,7 @@ export class GlobalTransport {
       this.samplePosition += numSamples;
       this.beatPosition += deltaBeats;
       this._lastDeltaBeats = deltaBeats;
+      this._hopDeltaBeats += deltaBeats;
       return deltaBeats;
     }
 

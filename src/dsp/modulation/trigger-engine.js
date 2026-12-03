@@ -60,6 +60,10 @@ export const TRIGGER_DESTINATIONS = Object.freeze([
   'lfo2Reset',
   'lfo3Reset',
   'lfo4Reset',
+  'lfo1Trigger',
+  'lfo2Trigger',
+  'lfo3Trigger',
+  'lfo4Trigger',
   'seq1Reset',
   'seq2Reset',
   'memSeqReset',
@@ -93,11 +97,15 @@ export class MusicalTriggerEngine {
     this._midiNoteOnPending = false;
     this._midiNoteOffPending = false;
     this._midiCCValue = 0;
+    this._midiCCChannel = 0;
+    this._midiCCController = -1;
 
     // Diagnostics counters
     this.firedCount = 0;
     this.coalescedCount = 0;
     this.blockedOverwriteCount = 0;
+    this.lastFiredRouteId = null;
+    this.lastFiredBeat = -1;
   }
 
   addRoute(spec) {
@@ -132,6 +140,14 @@ export class MusicalTriggerEngine {
       quantize: TRIGGER_QUANTIZE_MODES.includes(spec.quantize) ? spec.quantize : 'immediate',
       quantizeDivision: isValidMusicalDivision(spec.quantizeDivision) ? spec.quantizeDivision : '1/4',
       toggleMode: Boolean(spec.toggleMode),
+      midiChannel:
+        spec.midiChannel === undefined || spec.midiChannel === null
+          ? 0
+          : clamp(Math.round(finiteOr(spec.midiChannel, 0)), 0, 16),
+      midiCc:
+        spec.midiCc === undefined || spec.midiCc === null || spec.midiCc < 0
+          ? -1
+          : clamp(Math.round(finiteOr(spec.midiCc, -1)), -1, 127),
       // Automated Memory Capture configuration (M6 Sec 80)
       captureSlotId: MEMORY_SLOT_IDS.includes(spec.captureSlotId) ? spec.captureSlotId : 'M1',
       capturePoint: MEMORY_CAPTURE_POINTS.includes(spec.capturePoint) ? spec.capturePoint : 'inputA',
@@ -178,8 +194,22 @@ export class MusicalTriggerEngine {
     this._midiNoteOffPending = true;
   }
 
-  notifyMidiCC(normalizedValue) {
+  notifyMidiCC(normalizedValue, channel = 0, controller = -1) {
     this._midiCCValue = clamp(finiteOr(normalizedValue, 0), 0, 1);
+    this._midiCCChannel = channel || 0;
+    this._midiCCController = controller >= 0 ? controller : -1;
+  }
+
+  clearPendingEvents() {
+    for (let i = 0; i < this.routes.length; i++) {
+      const r = this.routes[i];
+      r._queued = false;
+      r._queuedTargetBeat = -1;
+      r._lastClockTick = -1;
+    }
+    this._pendingManualIds.clear();
+    this._midiNoteOnPending = false;
+    this._midiNoteOffPending = false;
   }
 
   resetRuntimeState() {
@@ -317,9 +347,12 @@ export class MusicalTriggerEngine {
         case 'midiNoteOff':
           triggered = this._midiNoteOffPending;
           break;
-        case 'midiCCThreshold':
-          triggered = this._checkRisingEdge(r, this._midiCCValue);
+        case 'midiCCThreshold': {
+          const chMatch = !r.midiChannel || r.midiChannel === this._midiCCChannel;
+          const ccMatch = r.midiCc < 0 || r.midiCc === this._midiCCController;
+          triggered = chMatch && ccMatch ? this._checkRisingEdge(r, this._midiCCValue) : false;
           break;
+        }
       }
 
       if (triggered) {
@@ -327,6 +360,8 @@ export class MusicalTriggerEngine {
           if (nowMs - r._lastFiredTimeMs >= r.minRetriggerMs) {
             r._lastFiredTimeMs = nowMs;
             this.firedCount++;
+            this.lastFiredRouteId = r.id;
+            this.lastFiredBeat = beatPos;
             if (dispatchAction) dispatchAction(r);
           } else {
             this.coalescedCount++;
@@ -348,6 +383,8 @@ export class MusicalTriggerEngine {
         if (nowMs - r._lastFiredTimeMs >= r.minRetriggerMs) {
           r._lastFiredTimeMs = nowMs;
           this.firedCount++;
+          this.lastFiredRouteId = r.id;
+          this.lastFiredBeat = beatPos;
           if (dispatchAction) dispatchAction(r);
         } else {
           this.coalescedCount++;
@@ -373,6 +410,8 @@ export class MusicalTriggerEngine {
       quantize: r.quantize,
       quantizeDivision: r.quantizeDivision,
       toggleMode: r.toggleMode,
+      midiChannel: r.midiChannel,
+      midiCc: r.midiCc,
       captureSlotId: r.captureSlotId,
       capturePoint: r.capturePoint,
       captureMode: r.captureMode,

@@ -113,7 +113,7 @@ export const MODULE_REGISTRY = Object.freeze({
     return mod.estimateResources(config, parameters);
   },
 
-  inspectChainDependencies(chainOrder, modulesParams) {
+  inspectChainDependencies(chainOrder, modulesParams, modulation = null) {
     const order = Array.isArray(chainOrder) ? chainOrder : VALID_MODULE_IDS;
     const activeModules = [];
     const sidechainConsumers = [];
@@ -122,6 +122,23 @@ export const MODULE_REGISTRY = Object.freeze({
     let usesPhaseVocoder = false;
     let usesStochastic = false;
     let statefulCount = 0;
+
+    const addMemSlot = (slotId) => {
+      if (typeof slotId === 'string' && slotId.startsWith('M') && !memorySlotsUsed.includes(slotId)) {
+        memorySlotsUsed.push(slotId);
+      }
+    };
+
+    const collectMemSeqSlots = () => {
+      const ms = modulation && modulation.memorySequencer;
+      if (ms && Array.isArray(ms.steps)) {
+        const len = Math.min(ms.length || ms.steps.length, ms.steps.length);
+        for (let s = 0; s < len; s++) {
+          const st = ms.steps[s];
+          if (st && st.enabled !== false) addMemSlot(st.slotId);
+        }
+      }
+    };
 
     for (let i = 0; i < order.length; i++) {
       const id = order[i];
@@ -140,32 +157,52 @@ export const MODULE_REGISTRY = Object.freeze({
         usesSidechain = true;
         sidechainConsumers.push(id);
       }
-      if (p && typeof p.source === 'string' && p.source.startsWith('M') && !memorySlotsUsed.includes(p.source)) {
-        memorySlotsUsed.push(p.source);
+      if (p && typeof p.source === 'string') {
+        if (p.source === 'memSeq') collectMemSeqSlots();
+        else addMemSlot(p.source);
       }
-      if (
-        id === 'resonator' &&
-        p &&
-        p.mode === 'memory' &&
-        typeof p.memorySlot === 'string' &&
-        p.memorySlot.startsWith('M') &&
-        !memorySlotsUsed.includes(p.memorySlot)
-      ) {
-        memorySlotsUsed.push(p.memorySlot);
+      if (id === 'resonator' && p && p.mode === 'memory' && typeof p.memorySlot === 'string') {
+        if (p.memorySlot === 'memSeq') collectMemSeqSlots();
+        else addMemSlot(p.memorySlot);
       }
-      if (
-        id === 'feedbackMatrix' &&
-        p &&
-        typeof p.memorySlot === 'string' &&
-        p.memorySlot.startsWith('M') &&
-        !memorySlotsUsed.includes(p.memorySlot)
-      ) {
-        memorySlotsUsed.push(p.memorySlot);
+      if (id === 'feedbackMatrix' && p && typeof p.memorySlot === 'string') {
+        addMemSlot(p.memorySlot);
       }
       if (id === 'pitch' || id === 'warp') usesPhaseVocoder = true;
       if (mod.descriptor.stochastic) usesStochastic = true;
       if (mod.descriptor.stateful) statefulCount++;
     }
+
+    if (modulation && typeof modulation === 'object') {
+      if (Array.isArray(modulation.envelopes)) {
+        for (let i = 0; i < modulation.envelopes.length; i++) {
+          const env = modulation.envelopes[i];
+          if (env && env.enabled && env.source === 'inputB') {
+            usesSidechain = true;
+            if (!sidechainConsumers.includes(`env${i + 1}`)) sidechainConsumers.push(`env${i + 1}`);
+          }
+        }
+      }
+      if (modulation.spectralSources && modulation.spectralSources.source === 'inputB') {
+        const hasSpecRoute =
+          Array.isArray(modulation.routes) &&
+          modulation.routes.some(
+            (r) => r && r.enabled !== false && (String(r.sourceId).startsWith('spectral') || String(r.sourceId).startsWith('band'))
+          );
+        const hasSpecTrig =
+          Array.isArray(modulation.triggers) &&
+          modulation.triggers.some((t) => t && t.enabled !== false && t.source === 'spectralFluxThreshold');
+        if (hasSpecRoute || hasSpecTrig) {
+          usesSidechain = true;
+          if (!sidechainConsumers.includes('spectralSources')) sidechainConsumers.push('spectralSources');
+        }
+      }
+    }
+
+    const usesMemSeqDirect = activeModules.some((id) => {
+      const p = modulesParams && modulesParams[id];
+      return p && (p.source === 'memSeq' || (id === 'resonator' && p.mode === 'memory' && p.memorySlot === 'memSeq'));
+    });
 
     return {
       activeModules,
@@ -173,7 +210,7 @@ export const MODULE_REGISTRY = Object.freeze({
       usesSidechain,
       sidechainConsumers,
       sidechainFftCount: usesSidechain ? 1 : 0,
-      usesMemoryBank: memorySlotsUsed.length > 0,
+      usesMemoryBank: memorySlotsUsed.length > 0 || usesMemSeqDirect,
       memorySlotsUsed,
       usesPhaseVocoder,
       usesStochastic,

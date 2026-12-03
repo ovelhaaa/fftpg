@@ -32,6 +32,7 @@ import {
   PARAM_SPECS,
   createDefaultModuleParams,
   normalizeChainOrder,
+  getParameterModulationSpec,
 } from '../registry/parameter-schema.js';
 import { MODULE_REGISTRY } from '../registry/module-registry.js';
 import {
@@ -49,7 +50,12 @@ import { LfoEngine } from '../modulation/lfo-engine.js';
 import { EnvelopeFollowerEngine } from '../modulation/envelope-follower.js';
 import { SpectralModulationSources } from '../modulation/spectral-sources.js';
 import { MacroEngine } from '../modulation/macros.js';
-import { ModulationMatrix } from '../modulation/modulation-matrix.js';
+import {
+  ModulationMatrix,
+  normalizedToValue,
+  valueToNormalized,
+  resolveDestinationSpec,
+} from '../modulation/modulation-matrix.js';
 import { StepSequencerEngine } from '../modulation/step-sequencer.js';
 import { SpectralMemorySequencer } from '../modulation/memory-sequencer.js';
 import { MusicalTriggerEngine } from '../modulation/trigger-engine.js';
@@ -1335,6 +1341,18 @@ export class SpectralProcessor {
       case 'lfo4Reset':
         this.lfoEngine.resetLfo(3, false);
         break;
+      case 'lfo1Trigger':
+        this.lfoEngine.triggerLfo(0);
+        break;
+      case 'lfo2Trigger':
+        this.lfoEngine.triggerLfo(1);
+        break;
+      case 'lfo3Trigger':
+        this.lfoEngine.triggerLfo(2);
+        break;
+      case 'lfo4Trigger':
+        this.lfoEngine.triggerLfo(3);
+        break;
       case 'seq1Reset':
         this.stepSequencer.resetSequencer(0);
         break;
@@ -1372,8 +1390,39 @@ export class SpectralProcessor {
     this._rebuildModulatedModule(moduleId);
   }
 
+  _getNormalizedDestinationValue(dst) {
+    if (!dst || typeof dst !== 'string') return 0.5;
+    if (dst.startsWith('macro')) {
+      const m = this.macroEngine.getMacro(dst);
+      return m ? m.config.value : 0.5;
+    }
+    if (dst.startsWith('midiCC')) {
+      const idx = parseInt(dst.slice(6), 10) - 1;
+      return idx >= 0 && idx < this.midiCCValues.length ? this.midiCCValues[idx] : 0;
+    }
+    if (dst.startsWith('lfo')) {
+      const spec = resolveDestinationSpec(dst);
+      if (spec.valid && spec.isModOfMod) {
+        const lfo = this.lfoEngine.lfos[spec.lfoIndex];
+        return lfo ? valueToNormalized(lfo.config[spec.key], spec.min, spec.max, spec.isExp) : 0.5;
+      }
+    }
+    const dot = dst.indexOf('.');
+    if (dot > 0) {
+      const modId = dst.slice(0, dot);
+      const key = dst.slice(dot + 1);
+      if (modId === 'global' && key === 'dryWet') return this._dryWetTarget;
+      const modSpec = getParameterModulationSpec(modId, key);
+      const val = this.params[modId] ? this.params[modId][key] : undefined;
+      if (modSpec && typeof val === 'number') {
+        return valueToNormalized(val, modSpec.min, modSpec.max, modSpec.scale === 'exponential');
+      }
+    }
+    return 0.5;
+  }
+
   /**
-   * Consumes a platform-independent Normalized Control Event (M6 Part L).
+   * Consumes a platform-independent Normalized Control Event (M6 Part L, hardened M6.1 Part B).
    */
   handleMidiControlEvent(event) {
     if (!event) return { learnedBinding: null, matchedCount: 0 };
@@ -1383,79 +1432,98 @@ export class SpectralProcessor {
     } else if (event.type === 'noteOff') {
       this.triggerEngine.notifyMidiNoteOff();
     } else if (event.type === 'cc') {
-      this.triggerEngine.notifyMidiCC(event.value);
+      this.triggerEngine.notifyMidiCC(event.value, event.channel || 0, event.controller);
     }
 
-    return this.midiLearn.processEvent(event, (binding, mapped01, ev) => {
-      const dst = binding.destination;
-      if (dst.startsWith('macro')) {
-        this.macroEngine.setValue(dst, mapped01, false);
-        return;
-      }
-      if (dst.startsWith('midiCC')) {
-        const idx = parseInt(dst.slice(6), 10) - 1;
-        if (idx >= 0 && idx < this.midiCCValues.length) {
-          this.midiCCValues[idx] = mapped01;
-          this.midiCCActive[idx] = 1;
+    return this.midiLearn.processEvent(
+      event,
+      (binding, mapped01, ev) => {
+        const dst = binding.destination;
+        if (dst.startsWith('macro')) {
+          this.macroEngine.setValue(dst, mapped01, false);
+          return;
         }
-        return;
-      }
-      if (dst === 'tapTempo') {
-        if (ev.type === 'noteOn' || mapped01 >= 0.5) {
+        if (dst.startsWith('midiCC')) {
+          const idx = parseInt(dst.slice(6), 10) - 1;
+          if (idx >= 0 && idx < this.midiCCValues.length) {
+            this.midiCCValues[idx] = mapped01;
+            this.midiCCActive[idx] = 1;
+          }
+          return;
+        }
+        if (dst === 'tapTempo') {
           this.tapTempoBeat(ev.timestampMs || this.transport.getDspTimeSeconds() * 1000);
+          return;
         }
-        return;
-      }
-      if (dst === 'freeze') {
-        this.setModuleParam('selectiveFreeze', 'hold', mapped01 >= 0.5);
-        return;
-      }
-      if (dst === 'capture') {
-        if (ev.type === 'noteOn' || mapped01 >= 0.5) {
-          this.triggerSelectiveFreezeCapture();
+        if (dst === 'freeze') {
+          this.setModuleParam('selectiveFreeze', 'hold', mapped01 >= 0.5);
+          return;
         }
-        return;
-      }
-      if (dst === 'transportToggle') {
-        if (ev.type === 'noteOn' || mapped01 >= 0.5) {
-          if (this.transport.playing) this.transport.pause();
-          else this.transport.start();
+        if (dst === 'capture') {
+          if (binding.mode !== 'momentary' || mapped01 >= 0.5) {
+            this.triggerSelectiveFreezeCapture();
+          }
+          return;
         }
-        return;
-      }
-      if (dst === 'transportStart') {
-        this.transport.start();
-        return;
-      }
-      if (dst === 'transportStop') {
-        this.transport.stop();
-        return;
-      }
-      if (dst === 'transportRestart') {
-        this.transport.restart();
-        return;
-      }
-      if (dst === 'seqReset') {
-        this.stepSequencer.resetAll();
-        this.memorySequencer.reset();
-        return;
-      }
-      // Continuous module parameter destination (e.g., 'morph.morph', 'global.dryWet')
-      const dot = dst.indexOf('.');
-      if (dot > 0) {
-        const modId = dst.slice(0, dot);
-        const key = dst.slice(dot + 1);
-        if (modId === 'global' && key === 'dryWet') {
-          this.setDryWet(mapped01);
-        } else {
-          const spec = PARAM_SPECS[modId] && PARAM_SPECS[modId][key];
-          if (spec && (spec.type === 'number' || spec.type === 'int')) {
-            const phys = spec.min + mapped01 * (spec.max - spec.min);
-            this.setModuleParam(modId, key, phys);
+        if (dst === 'transportToggle') {
+          if (binding.mode === 'toggle') {
+            if (mapped01 >= 0.5) this.transport.start();
+            else this.transport.pause();
+          } else {
+            if (this.transport.playing) this.transport.pause();
+            else this.transport.start();
+          }
+          return;
+        }
+        if (dst === 'transportStart') {
+          this.transport.start();
+          return;
+        }
+        if (dst === 'transportStop') {
+          this.transport.stop();
+          return;
+        }
+        if (dst === 'transportRestart') {
+          this.transport.restart();
+          return;
+        }
+        if (dst === 'seqReset') {
+          this.stepSequencer.resetAll();
+          this.memorySequencer.reset();
+          return;
+        }
+        if (dst.startsWith('lfo')) {
+          const spec = resolveDestinationSpec(dst);
+          if (spec.valid && spec.isModOfMod) {
+            const phys = normalizedToValue(mapped01, spec.min, spec.max, spec.isExp, false);
+            this.lfoEngine.setParam(spec.lfoIndex, spec.key, phys);
+            return;
           }
         }
-      }
-    });
+        // Continuous module parameter destination (e.g., 'morph.morph', 'global.dryWet')
+        const dot = dst.indexOf('.');
+        if (dot > 0) {
+          const modId = dst.slice(0, dot);
+          const key = dst.slice(dot + 1);
+          if (modId === 'global' && key === 'dryWet') {
+            this.setDryWet(mapped01);
+          } else {
+            const modSpec = getParameterModulationSpec(modId, key);
+            if (modSpec && modSpec.supported) {
+              const phys = normalizedToValue(
+                mapped01,
+                modSpec.min,
+                modSpec.max,
+                modSpec.scale === 'exponential',
+                modSpec.type === 'int'
+              );
+              this.setModuleParam(modId, key, phys);
+            }
+          }
+        }
+      },
+      (dst) => this._getNormalizedDestinationValue(dst)
+    );
   }
 
   // --- Backwards-compatible direct single-channel helpers (zero duplicated DSP math) ---
@@ -1717,6 +1785,19 @@ export class SpectralProcessor {
     this._hopAccOutSqR = 0;
     this._hopAccSamples = 0;
 
+    // Handle transport stop / restart / resync transitions causally before stepping modulators
+    const justStopped = this.transport.consumeStopFlag();
+    const justRestarted = this.transport.consumeRestartFlag();
+    const justStarted = this.transport.consumeStartFlag();
+    if (justStopped || justRestarted) {
+      this.triggerEngine.clearPendingEvents();
+      this.stepSequencer.resetAll();
+      this.memorySequencer.reset();
+    }
+    if (justStarted) {
+      this.lfoEngine.onTransportStart();
+    }
+
     // Evaluate temporal & spectral modulators in deterministic order
     this.macroEngine.step(hopSec);
     this.envelopeEngine.step(hopSec, hm, frame);
@@ -1741,27 +1822,26 @@ export class SpectralProcessor {
       this.lfoEngine.resetEffectiveConfig();
     }
 
-    if (this.transport._justStarted) {
-      this.lfoEngine.onTransportStart();
-    }
     this.lfoEngine.step(hopSec, this.transport);
     this.stepSequencer.step(this.transport);
     this.memorySequencer.step(this.transport, this.memoryBank, hopSec);
     frame.memorySequencerDescriptor = this.memorySequencer.outputDescriptor;
 
-    // Evaluate discrete musical triggers
-    if (this.triggerEngine.routes.length > 0) {
-      this.triggerEngine.step(
-        this.transport,
-        this.lfoEngine,
-        this.envelopeEngine,
-        this.spectralSources,
-        this.stepSequencer,
-        this.memorySequencer,
-        this._boundDispatchTrigger
-      );
+    // Evaluate discrete musical triggers (always call step() so pending flags drain even with 0 routes)
+    const prevFiredCount = this.triggerEngine.firedCount;
+    this.triggerEngine.step(
+      this.transport,
+      this.lfoEngine,
+      this.envelopeEngine,
+      this.spectralSources,
+      this.stepSequencer,
+      this.memorySequencer,
+      this._boundDispatchTrigger
+    );
+    // If a trigger reset/triggered a modulator on this frame, ensure descriptor reflects it immediately
+    if (this.triggerEngine.firedCount !== prevFiredCount) {
+      frame.memorySequencerDescriptor = this.memorySequencer.outputDescriptor;
     }
-    this.transport.consumeStartFlag();
 
     // Resolve Modulation Matrix -> writes ONLY to `effectiveParams` (preserves Base Values in `params`)
     if (this.modulationMatrix.usesAnyRoute) {
@@ -1886,6 +1966,7 @@ export class SpectralProcessor {
 
     let writePos = this.writePos;
     let hopCounter = this.hopCounter;
+    let samplesSinceTransportAdvance = 0;
     let localPeakIn = 0;
     let localPeakOut = 0;
     let localPeakSc = 0;
@@ -1944,6 +2025,7 @@ export class SpectralProcessor {
       scRing[writePos] = sc;
 
       hopCounter++;
+      samplesSinceTransportAdvance++;
       this._hopAccSamples++;
 
       // 4. Shared hop boundary -> advance GlobalTransport sample clock & execute synchronized stereo STFT frame
@@ -1952,7 +2034,9 @@ export class SpectralProcessor {
         this.writePos = writePos;
         ch0.writePos = writePos;
         ch1.writePos = writePos;
-        this.transport.advanceSamples(hopSize);
+        this.transport.advanceSamples(samplesSinceTransportAdvance);
+        samplesSinceTransportAdvance = 0;
+        this.transport.markStftBoundary();
         const frameStart = (writePos + 1 - N) & mask;
         this.processStereoStftFrame(frameStart);
       }
@@ -2009,6 +2093,9 @@ export class SpectralProcessor {
       writePos = (writePos + 1) & mask;
     }
 
+    if (samplesSinceTransportAdvance > 0) {
+      this.transport.advanceSamples(samplesSinceTransportAdvance);
+    }
     this.writePos = writePos;
     this.hopCounter = hopCounter;
     ch0.writePos = writePos;

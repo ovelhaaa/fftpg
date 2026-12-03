@@ -514,7 +514,13 @@ function prepareMathChannelB(
 
 export function processMath(frame, state, parameters, context) {
   const sourceId = parameters.source || 'liveB';
-  const src = resolveSpectralSource(sourceId, frame, context && context.memoryBank, state.scratch.sourceDesc);
+  const src = resolveSpectralSource(
+    sourceId,
+    frame,
+    context && context.memoryBank,
+    state.scratch.sourceDesc,
+    context && context.memorySequencer
+  );
 
   // Absent / empty source policy (M3 Sec 35 / M4 Sec 23): safe passthrough of A + reset incompatible histories
   if (!src.valid || !src.magnitude) {
@@ -550,13 +556,22 @@ export function processMath(frame, state, parameters, context) {
 
   const rawBGain = useSmoothed ? state.persistent.smoothedBGain : parameters.bGain;
   const bGain = clamp(Number.isFinite(rawBGain) ? rawBGain : 1.0, 0, 4.0);
-  const op = parameters.operation || 'multiply';
-  const isComplexOp = COMPLEX_MATH_OPERATIONS.has(op);
+  const rawOp = parameters.operation || 'multiply';
+  const rawIsComplexOp = COMPLEX_MATH_OPERATIONS.has(rawOp);
   const hasPhase = isSourcePhaseCompatible(src);
 
-  // Compatibility matrix (M4 Sec 23): never fabricate phase for magnitude/envelope-only memory in complex ops
-  if (isComplexOp && !hasPhase) {
-    return;
+  // Compatibility matrix (M4 Sec 23 / M6.1 Sec 23):
+  // - Never fabricate phase for magnitude/envelope-only slots in complex ops.
+  // - During transient Memory Sequencer crossfades, degrade complex ops smoothly to magnitude equivalent with phaseA.
+  let op = rawOp;
+  let isComplexOp = rawIsComplexOp;
+  if (rawIsComplexOp && !hasPhase) {
+    if (src.transitioning) {
+      op = rawOp === 'complexAdd' ? 'add' : rawOp === 'complexSubtract' ? 'subtract' : 'multiply';
+      isComplexOp = false;
+    } else {
+      return;
+    }
   }
 
   const normMode = parameters.normalization || 'mask01';

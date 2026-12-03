@@ -413,7 +413,13 @@ function selectMorphedPhase(phaseMode, pA, pB, mA, mB, effMorph, floorAbs) {
 
 export function processMorph(frame, state, parameters, context) {
   const sourceId = parameters.source || 'liveB';
-  const src = resolveSpectralSource(sourceId, frame, context && context.memoryBank, state.scratch.sourceDesc);
+  const src = resolveSpectralSource(
+    sourceId,
+    frame,
+    context && context.memoryBank,
+    state.scratch.sourceDesc,
+    context && context.memorySequencer
+  );
 
   // Absent / empty source policy (M3 Sec 35 / M4 Sec 23): safe passthrough of A + reset incompatible histories
   if (!src.valid || !src.magnitude) {
@@ -449,12 +455,17 @@ export function processMorph(frame, state, parameters, context) {
 
   const rawBGain = useSmoothed ? state.persistent.smoothedBGain : parameters.bGain;
   const bGain = clamp(Number.isFinite(rawBGain) ? rawBGain : 1.0, 0, 4.0);
-  const mode = parameters.mode || 'envelope';
+  let mode = parameters.mode || 'envelope';
   const hasPhase = isSourcePhaseCompatible(src);
 
-  // Compatibility matrix (M4 Sec 23): never fabricate phase for magnitude/envelope-only memory in complex morph
+  // Compatibility matrix (M4 Sec 23 / M6.1 Sec 23):
+  // Never fabricate phase for magnitude/envelope-only memory; degrade gracefully during transient crossfades
   if (mode === 'complex' && !hasPhase) {
-    return;
+    if (src.transitioning) {
+      mode = 'linear';
+    } else {
+      return;
+    }
   }
 
   const normMode = parameters.normalization || 'energyMatch';

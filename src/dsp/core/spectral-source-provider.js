@@ -21,11 +21,16 @@ export const SPECTRAL_SOURCE_IDS = Object.freeze(['liveB', ...MEMORY_SLOT_IDS, '
 export function createSpectralSourceDescriptor() {
   return {
     sourceId: 'liveB',
+    sourceIdentity: 'liveB',
     isLiveSidechain: true,
     available: false,
     valid: false,
     silent: true,
     revision: 0,
+    contentRevision: 0,
+    transitionProgress: 1.0,
+    transitioning: false,
+    phaseCompatible: false,
     representation: 'complex',
     channels: 1,
     hasPhase: false,
@@ -53,6 +58,11 @@ export function resolveSpectralSource(sourceId, frame, memoryBank, outDesc, memo
       (memorySequencer && memorySequencer.outputDescriptor) ||
       (frame && frame.memorySequencerDescriptor) ||
       null;
+    outDesc.sourceIdentity = seqDesc && seqDesc.sourceIdentity ? seqDesc.sourceIdentity : 'memSeq:none';
+    outDesc.contentRevision = seqDesc ? (seqDesc.contentRevision ?? seqDesc.revision ?? 0) : 0;
+    outDesc.transitionProgress = seqDesc && seqDesc.transitionProgress !== undefined ? seqDesc.transitionProgress : 1.0;
+    outDesc.transitioning = Boolean(seqDesc && seqDesc.transitioning);
+    outDesc.phaseCompatible = Boolean(seqDesc && seqDesc.phaseCompatible);
     if (!seqDesc || !seqDesc.valid) {
       outDesc.available = false;
       outDesc.valid = false;
@@ -87,6 +97,10 @@ export function resolveSpectralSource(sourceId, frame, memoryBank, outDesc, memo
     return outDesc;
   }
 
+  outDesc.sourceIdentity = id;
+  outDesc.transitionProgress = 1.0;
+  outDesc.transitioning = false;
+
   if (id === 'liveB') {
     const sc = frame && frame.sidechain;
     outDesc.isLiveSidechain = true;
@@ -94,6 +108,8 @@ export function resolveSpectralSource(sourceId, frame, memoryBank, outDesc, memo
     outDesc.valid = Boolean(sc && sc.connected && sc.valid);
     outDesc.silent = Boolean(!sc || sc.silent);
     outDesc.revision = sc ? sc.frameIndex : -1;
+    outDesc.contentRevision = outDesc.revision;
+    outDesc.phaseCompatible = Boolean(sc && sc.valid);
     outDesc.representation = 'complex';
     outDesc.channels = 1;
     outDesc.hasPhase = Boolean(sc && sc.valid);

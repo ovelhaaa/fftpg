@@ -75,7 +75,11 @@ export function updateDelayCoefficients(state, parameters, shared, transport = n
     const baseFrames = clamp(Math.round((clampedSec * state.meta.sampleRate) / state.meta.hopSize), 0, maxUsable);
     state.coefficients.lastSyncBpm = bpm;
     state.coefficients.lastSyncDivision = parameters.syncDivision || '1/8';
+    state.coefficients.lastSyncTimeNum = tsNum;
+    state.coefficients.lastSyncTimeDen = tsDen;
+    state.coefficients.requestedSyncSec = divSec;
     state.coefficients.effectiveSyncSec = (baseFrames * state.meta.hopSize) / state.meta.sampleRate;
+    state.coefficients.isClampedByHistory = divSec > maxSec + 1e-6;
 
     for (let k = 0; k < numBins; k++) {
       const lo = loArr[k];
@@ -115,6 +119,13 @@ export function prepareDelay(config, shared, parameters) {
     scratch: {},
     coefficients: {
       binDelayFrames: new Int32Array(numBins),
+      lastSyncBpm: 0,
+      lastSyncDivision: '',
+      lastSyncTimeNum: 4,
+      lastSyncTimeDen: 4,
+      requestedSyncSec: 0,
+      effectiveSyncSec: 0,
+      isClampedByHistory: false,
     },
     meta: {
       numBins,
@@ -231,9 +242,12 @@ export function applyDelayChannel(mag, phase, numBins, chState, state, parameter
 export function processDelay(frame, state, parameters, context) {
   if (parameters.syncMode === 'sync' && context && context.transport) {
     const t = context.transport;
+    const coeff = state.coefficients;
     if (
-      state.coefficients.lastSyncBpm !== t.bpm ||
-      state.coefficients.lastSyncDivision !== (parameters.syncDivision || '1/8')
+      coeff.lastSyncBpm !== t.bpm ||
+      coeff.lastSyncDivision !== (parameters.syncDivision || '1/8') ||
+      coeff.lastSyncTimeNum !== t.timeSignatureNumerator ||
+      coeff.lastSyncTimeDen !== t.timeSignatureDenominator
     ) {
       updateDelayCoefficients(state, parameters, frame.shared, t);
     }

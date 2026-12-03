@@ -1,13 +1,19 @@
 /**
- * Spectral Memory Sequencer (M6 Part J)
+ * Spectral Memory Sequencer (M6 Part J, hardened in M6.1 Part C)
  *
  * Sequences references to Spectral Memory Bank slots (M1..M8) driven by GlobalTransport,
  * exposing a pre-allocated logical source `'memSeq'` through `SpectralSourceProvider`:
- * - Zero slot copying on step switches (uses stable slot references + pre-allocated crossfade scratch)
- * - Transition modes: 'step' (short anti-click fade), 'crossfade', 'magnitudeMorph', 'envelopeMorph', 'hold'
- * - Empty slot policies: 'hold' (default safe), 'passthrough', 'skip'
- * - Strict representation & phase compatibility: never fabricates coherent phase when crossfading
- *   incompatible complex + magnitude snapshots (degrades explicitly to magnitude-only with hasPhase=false)
+ * - Zero slot copying on steady steps; pre-allocated scratch for interrupted crossfades (A -> B -> C)
+ * - Distinct transition modes:
+ *   - 'step': discrete switch with short 12 ms anti-click microfade
+ *   - 'crossfade': linear magnitude interpolation
+ *   - 'magnitudeMorph': perceptual log-magnitude (geometric) interpolation
+ *   - 'envelopeMorph': smoothed log-frequency spectral envelope extraction & timbral interpolation
+ *   - 'hold': holds the currently latched memory slot/snapshot across ticks
+ * - Separate descriptor fields: `sourceIdentity`, monotonic `contentRevision`,
+ *   `transitionProgress`, `transitioning`, `phaseCompatible`
+ * - Strict representation & phase compatibility: never fabricates phase during magnitude-only
+ *   or crossfade transitions (`hasPhase = false`, `hasInstantFreq = false`)
  * - Never activates Sidechain B FFT unnecessarily
  * - Zero hot-path allocations, zero DOM/Web Audio dependencies.
  */
@@ -55,6 +61,28 @@ export function createDefaultMemorySequencerConfig() {
   };
 }
 
+/**
+ * Extracts a smooth log-frequency spectral envelope into `outEnv` (zero allocations).
+ */
+function extractSmoothedLogEnvelope(mag, numBins, outEnv) {
+  if (numBins <= 0) return;
+  outEnv[0] = mag[0];
+  let running = mag[0];
+  for (let k = 1; k < numBins; k++) {
+    // Wider smoothing window at higher frequencies to approximate log-band spectral envelope
+    const alpha = clamp(0.45 + 0.48 * (k / numBins), 0.45, 0.94);
+    running = running * alpha + mag[k] * (1.0 - alpha);
+    outEnv[k] = running;
+  }
+  // Backward pass for zero-phase symmetric envelope smoothing
+  running = outEnv[numBins - 1];
+  for (let k = numBins - 2; k >= 1; k--) {
+    const alpha = clamp(0.45 + 0.48 * (k / numBins), 0.45, 0.94);
+    running = running * alpha + outEnv[k] * (1.0 - alpha);
+    outEnv[k] = running;
+  }
+}
+
 export class SpectralMemorySequencer {
   constructor(config = {}) {
     this.config = createDefaultMemorySequencerConfig();
@@ -67,22 +95,38 @@ export class SpectralMemorySequencer {
     this.currentStepIndex = 0;
     this.activeSlotId = null;
     this.prevSlotId = null;
-    this.xfadeAlpha = 1.0; // 0 = prevSlot, 1 = activeSlot
+    this.xfadeAlpha = 1.0; // 0 = from state, 1 = activeSlot
     this.stepTriggeredThisFrame = false;
     this.outputRevision = 0;
+    this._contentRevision = 0;
+    this._lastCurSlotRevision = -1;
+    this._lastValidState = false;
+    this._lastRenderedValid = false;
+    this._lastRenderedStereo = false;
+    this._hasXfadeFromScratch = false;
+    this._xfadeFromSilent = true;
 
-    // Pre-allocated crossfade scratch buffers (zero hot-path allocations)
+    // Pre-allocated crossfade & envelope scratch buffers (zero hot-path allocations)
     this.magL = new Float32Array(1);
     this.magR = new Float32Array(1);
+    this.xfadeFromMagL = new Float32Array(1);
+    this.xfadeFromMagR = new Float32Array(1);
+    this.envScratchA = new Float32Array(1);
+    this.envScratchB = new Float32Array(1);
 
     // Pre-allocated output descriptor consumed by SpectralSourceProvider
     this.outputDescriptor = {
       sourceId: MEM_SEQ_SOURCE_ID,
+      sourceIdentity: 'memSeq:none',
       isLiveSidechain: false,
       available: false,
       valid: false,
       silent: true,
       revision: 0,
+      contentRevision: 0,
+      transitionProgress: 1.0,
+      transitioning: false,
+      phaseCompatible: false,
       representation: 'magnitude',
       channels: 1,
       hasPhase: false,
@@ -108,15 +152,25 @@ export class SpectralMemorySequencer {
       this.numBins = nextBins;
       this.magL = new Float32Array(nextBins);
       this.magR = new Float32Array(nextBins);
+      this.xfadeFromMagL = new Float32Array(nextBins);
+      this.xfadeFromMagR = new Float32Array(nextBins);
+      this.envScratchA = new Float32Array(nextBins);
+      this.envScratchB = new Float32Array(nextBins);
+      this._hasXfadeFromScratch = false;
     }
   }
 
   setParam(key, value) {
     const cfg = this.config;
     switch (key) {
-      case 'enabled':
-        cfg.enabled = Boolean(value);
+      case 'enabled': {
+        const next = Boolean(value);
+        if (next !== cfg.enabled) {
+          cfg.enabled = next;
+          this._contentRevision++;
+        }
         return true;
+      }
       case 'division':
         if (!isValidMusicalDivision(value)) return false;
         cfg.division = value;
@@ -176,6 +230,17 @@ export class SpectralMemorySequencer {
     this.prevSlotId = null;
     this.xfadeAlpha = 1.0;
     this.stepTriggeredThisFrame = false;
+    this._lastCurSlotRevision = -1;
+    this._lastValidState = false;
+    this._lastRenderedValid = false;
+    this._hasXfadeFromScratch = false;
+    this._contentRevision++;
+    this.outputDescriptor.sourceIdentity = 'memSeq:none';
+    this.outputDescriptor.contentRevision = this._contentRevision;
+    this.outputDescriptor.revision = this._contentRevision;
+    this.outputDescriptor.transitionProgress = 1.0;
+    this.outputDescriptor.transitioning = false;
+    this.outputDescriptor.phaseCompatible = false;
     this.outputDescriptor.available = false;
     this.outputDescriptor.valid = false;
     this.outputDescriptor.silent = true;
@@ -203,6 +268,60 @@ export class SpectralMemorySequencer {
     return slot;
   }
 
+  _captureCurrentOutputToScratch(memoryBank) {
+    const K = this.numBins;
+    if (this._hasXfadeFromScratch || (this.xfadeAlpha < 0.9999 && this._lastRenderedValid)) {
+      this.xfadeFromMagL.set(this.magL);
+      if (this._lastRenderedStereo) {
+        this.xfadeFromMagR.set(this.magR);
+      } else {
+        this.xfadeFromMagR.set(this.magL);
+      }
+      this._hasXfadeFromScratch = true;
+      this._xfadeFromSilent = false;
+      return;
+    }
+    const prevLiveSlot = this._isSlotUsable(memoryBank, this.activeSlotId);
+    if (prevLiveSlot) {
+      for (let k = 0; k < K; k++) {
+        this.xfadeFromMagL[k] = prevLiveSlot.mag[k];
+        this.xfadeFromMagR[k] = prevLiveSlot.channels === 2 ? prevLiveSlot.magR[k] : prevLiveSlot.mag[k];
+      }
+      this._hasXfadeFromScratch = true;
+      this._xfadeFromSilent = prevLiveSlot.silent;
+    } else {
+      this.xfadeFromMagL.fill(0);
+      this.xfadeFromMagR.fill(0);
+      this._hasXfadeFromScratch = false;
+      this._xfadeFromSilent = true;
+    }
+  }
+
+  _clearInvalidDescriptor(desc) {
+    if (this._lastValidState) {
+      this._contentRevision++;
+      this._lastValidState = false;
+    }
+    this._lastRenderedValid = false;
+    this._hasXfadeFromScratch = false;
+    desc.sourceIdentity = 'memSeq:none';
+    desc.available = false;
+    desc.valid = false;
+    desc.silent = true;
+    desc.contentRevision = this._contentRevision;
+    desc.revision = this._contentRevision;
+    desc.transitionProgress = 1.0;
+    desc.transitioning = false;
+    desc.phaseCompatible = false;
+    desc.magnitude = null;
+    desc.magnitudeR = null;
+    desc.phase = null;
+    desc.phaseR = null;
+    desc.instantaneousFrequency = null;
+    desc.instantaneousFrequencyR = null;
+    return desc;
+  }
+
   /**
    * Advances the Memory Sequencer on STFT frame boundary and updates `outputDescriptor` in-place.
    * Strictly zero heap allocations.
@@ -213,16 +332,7 @@ export class SpectralMemorySequencer {
     const cfg = this.config;
 
     if (!cfg.enabled || !memoryBank) {
-      desc.available = false;
-      desc.valid = false;
-      desc.silent = true;
-      desc.magnitude = null;
-      desc.magnitudeR = null;
-      desc.phase = null;
-      desc.phaseR = null;
-      desc.hasPhase = false;
-      desc.hasInstantFreq = false;
-      return desc;
+      return this._clearInvalidDescriptor(desc);
     }
 
     const playing = transport ? transport.playing : true;
@@ -233,78 +343,120 @@ export class SpectralMemorySequencer {
     const tickIndex = stepBeats > 0 ? Math.floor(Math.max(0, beatPos) / stepBeats) : 0;
 
     if ((playing && tickIndex !== this.lastTickIndex) || this.lastTickIndex < 0) {
-      this.lastTickIndex = tickIndex;
-      let idx = this._resolveStepIndex(tickIndex);
-      let candidateSlotId = null;
+      if (this.lastTickIndex >= 0 && tickIndex < this.lastTickIndex) {
+        this.lastTickIndex = tickIndex - 1;
+      }
+      const ticksToStep =
+        this.lastTickIndex < 0 ? 1 : clamp(tickIndex - this.lastTickIndex, 1, 16);
+      const startTick = this.lastTickIndex < 0 ? tickIndex : this.lastTickIndex + 1;
 
-      // Support 'skip' empty slot policy by probing up to `cfg.length` steps
-      const maxProbes = cfg.emptySlotPolicy === 'skip' ? cfg.length : 1;
-      for (let p = 0; p < maxProbes; p++) {
-        const probeIdx = (idx + p) % cfg.length;
-        const st = cfg.steps[probeIdx];
-        if (!st.enabled) continue;
-        if (st.probability < 0.9999) {
-          this.rngState = stepXorshift32(this.rngState);
-          if (((this.rngState >>> 0) / 4294967296) > st.probability) continue;
+      for (let t = 0; t < ticksToStep; t++) {
+        const curTick = startTick + t;
+        let idx = this._resolveStepIndex(curTick);
+
+        // Hold mode: keep holding the latched active slot once acquired
+        if (cfg.transitionMode === 'hold' && this._isSlotUsable(memoryBank, this.activeSlotId)) {
+          this.currentStepIndex = idx;
+          continue;
         }
-        const usable = this._isSlotUsable(memoryBank, st.slotId);
-        if (usable) {
+
+        let candidateSlotId = null;
+        let probabilitySkipped = false;
+        const maxProbes = cfg.emptySlotPolicy === 'skip' ? cfg.length : 1;
+        const probeDir = cfg.direction === 'reverse' ? -1 : 1;
+
+        for (let p = 0; p < maxProbes; p++) {
+          const probeIdx = ((idx + p * probeDir) % cfg.length + cfg.length) % cfg.length;
+          const st = cfg.steps[probeIdx];
+          if (!st.enabled) continue;
+          const usable = this._isSlotUsable(memoryBank, st.slotId);
+          if (!usable) continue;
+
+          if (st.probability < 0.9999) {
+            this.rngState = stepXorshift32(this.rngState);
+            if ((this.rngState >>> 0) / 4294967296 > st.probability) {
+              probabilitySkipped = true;
+              idx = probeIdx;
+              break;
+            }
+          }
           idx = probeIdx;
           candidateSlotId = st.slotId;
           break;
         }
-      }
 
-      this.currentStepIndex = idx;
+        this.currentStepIndex = idx;
 
-      if (candidateSlotId) {
-        if (candidateSlotId !== this.activeSlotId) {
-          this.prevSlotId = this.activeSlotId;
-          this.activeSlotId = candidateSlotId;
-          this.xfadeAlpha = cfg.transitionMode === 'hold' ? 1.0 : 0.0;
-          this.outputRevision++;
+        if (candidateSlotId) {
+          if (candidateSlotId !== this.activeSlotId) {
+            this._captureCurrentOutputToScratch(memoryBank);
+            this.prevSlotId = this.activeSlotId;
+            this.activeSlotId = candidateSlotId;
+            this.xfadeAlpha = cfg.transitionMode === 'hold' ? 1.0 : 0.0;
+            this.outputRevision++;
+            this._contentRevision++;
+          }
+          this.stepTriggeredThisFrame = true;
+        } else if (!probabilitySkipped && cfg.emptySlotPolicy === 'passthrough') {
+          if (this.activeSlotId !== null) {
+            this.prevSlotId = null;
+            this.activeSlotId = null;
+            this.xfadeAlpha = 1.0;
+            this._hasXfadeFromScratch = false;
+            this.outputRevision++;
+            this._contentRevision++;
+          }
         }
-        this.stepTriggeredThisFrame = true;
-      } else if (cfg.emptySlotPolicy === 'passthrough') {
-        this.prevSlotId = null;
-        this.activeSlotId = null;
-        this.xfadeAlpha = 1.0;
-        this.outputRevision++;
       }
-      // For 'hold' (default): keep previous valid activeSlotId safely!
+
+      this.lastTickIndex = tickIndex;
     }
 
     const curSlot = this._isSlotUsable(memoryBank, this.activeSlotId);
     if (!curSlot) {
-      desc.available = false;
-      desc.valid = false;
-      desc.silent = true;
-      desc.magnitude = null;
-      desc.magnitudeR = null;
-      desc.phase = null;
-      desc.phaseR = null;
-      desc.hasPhase = false;
-      desc.hasInstantFreq = false;
-      return desc;
+      return this._clearInvalidDescriptor(desc);
+    }
+
+    if (!this._lastValidState) {
+      this._lastValidState = true;
+      this._contentRevision++;
+    }
+    if (this._lastCurSlotRevision !== curSlot.revision) {
+      // Underlying Memory Bank slot content changed (capture/import/replace)
+      if (this._lastCurSlotRevision >= 0 && this.xfadeAlpha < 0.9999) {
+        this._captureCurrentOutputToScratch(memoryBank);
+      }
+      this._lastCurSlotRevision = curSlot.revision;
+      this._contentRevision++;
     }
 
     const prevSlot = this._isSlotUsable(memoryBank, this.prevSlotId);
+    const hasFromSource = Boolean(prevSlot || this._hasXfadeFromScratch);
     const mode = cfg.transitionMode;
 
     // Advance crossfade envelope
     if (this.xfadeAlpha < 1.0) {
-      const fadeSec = mode === 'step' ? 0.015 : Math.max(0.005, cfg.crossfadeMs * 0.001);
+      const fadeSec = mode === 'step' ? 0.012 : Math.max(0.005, cfg.crossfadeMs * 0.001);
       const stepAlpha = dtSeconds > 0 ? dtSeconds / fadeSec : 1.0;
       this.xfadeAlpha = clamp(this.xfadeAlpha + stepAlpha, 0, 1);
     }
 
-    // Fast zero-copy path when steady (xfade complete or no previous slot)
-    if (!prevSlot || prevSlot === curSlot || this.xfadeAlpha >= 0.9999 || mode === 'hold') {
+    const steady = !hasFromSource || prevSlot === curSlot || this.xfadeAlpha >= 0.9999 || mode === 'hold';
+    if (steady) {
+      this._hasXfadeFromScratch = false;
       const isStereo = curSlot.channels === 2;
+      this._lastRenderedValid = true;
+      this._lastRenderedStereo = isStereo;
+
+      desc.sourceIdentity = `memSeq:${this.activeSlotId}`;
       desc.available = true;
       desc.valid = true;
       desc.silent = curSlot.silent;
-      desc.revision = this.outputRevision + curSlot.revision;
+      desc.contentRevision = this._contentRevision;
+      desc.revision = this._contentRevision;
+      desc.transitionProgress = 1.0;
+      desc.transitioning = false;
+      desc.phaseCompatible = Boolean(curSlot.hasPhase);
       desc.representation = curSlot.representation;
       desc.channels = curSlot.channels;
       desc.hasPhase = curSlot.hasPhase;
@@ -320,37 +472,81 @@ export class SpectralMemorySequencer {
       return desc;
     }
 
-    // Active transition between prevSlot and curSlot:
-    // Safe magnitude/envelope crossfade in pre-allocated scratch (NEVER fabricates incompatible phase!)
+    // Active transition: use captured scratch if interrupted/cleared, else prevSlot directly
     const a = this.xfadeAlpha;
     const oneMinusA = 1.0 - a;
-    const isStereo = prevSlot.channels === 2 || curSlot.channels === 2;
-    const pMagL = prevSlot.mag;
-    const pMagR = prevSlot.channels === 2 ? prevSlot.magR : prevSlot.mag;
+    const useScratch = this._hasXfadeFromScratch;
+    const pMagL = useScratch ? this.xfadeFromMagL : prevSlot.mag;
+    const pMagR = useScratch
+      ? this.xfadeFromMagR
+      : prevSlot.channels === 2
+      ? prevSlot.magR
+      : prevSlot.mag;
+    const isStereo =
+      curSlot.channels === 2 || (useScratch ? this._lastRenderedStereo : prevSlot.channels === 2);
+
     const cMagL = curSlot.mag;
     const cMagR = curSlot.channels === 2 ? curSlot.magR : curSlot.mag;
     const outL = this.magL;
     const outR = this.magR;
     const K = this.numBins;
 
-    for (let k = 0; k < K; k++) {
-      outL[k] = pMagL[k] * oneMinusA + cMagL[k] * a;
+    if (mode === 'magnitudeMorph') {
+      // Log-magnitude (geometric / perceptual dB-linear) interpolation
+      const eps = 1e-6;
+      for (let k = 0; k < K; k++) {
+        const l0 = Math.log(pMagL[k] + eps);
+        const l1 = Math.log(cMagL[k] + eps);
+        outL[k] = Math.max(0, Math.exp(l0 * oneMinusA + l1 * a) - eps);
+        if (isStereo) {
+          const r0 = Math.log(pMagR[k] + eps);
+          const r1 = Math.log(cMagR[k] + eps);
+          outR[k] = Math.max(0, Math.exp(r0 * oneMinusA + r1 * a) - eps);
+        }
+      }
+    } else if (mode === 'envelopeMorph') {
+      // Spectral envelope extraction + timbral envelope interpolation (zero extra FFTs)
+      const envA = this.envScratchA;
+      const envB = this.envScratchB;
+      extractSmoothedLogEnvelope(pMagL, K, envA);
+      extractSmoothedLogEnvelope(cMagL, K, envB);
+      for (let k = 0; k < K; k++) {
+        outL[k] = envA[k] * oneMinusA + envB[k] * a;
+      }
       if (isStereo) {
-        outR[k] = pMagR[k] * oneMinusA + cMagR[k] * a;
+        extractSmoothedLogEnvelope(pMagR, K, envA);
+        extractSmoothedLogEnvelope(cMagR, K, envB);
+        for (let k = 0; k < K; k++) {
+          outR[k] = envA[k] * oneMinusA + envB[k] * a;
+        }
+      }
+    } else {
+      // 'step' (12 ms anti-click microfade) and 'crossfade' (linear magnitude lerp)
+      for (let k = 0; k < K; k++) {
+        outL[k] = pMagL[k] * oneMinusA + cMagL[k] * a;
+        if (isStereo) {
+          outR[k] = pMagR[k] * oneMinusA + cMagR[k] * a;
+        }
       }
     }
 
+    this._lastRenderedValid = true;
+    this._lastRenderedStereo = isStereo;
+
+    desc.sourceIdentity = this.prevSlotId
+      ? `memSeq:${this.prevSlotId}->${this.activeSlotId}`
+      : `memSeq:${this.activeSlotId}`;
     desc.available = true;
     desc.valid = true;
-    desc.silent = prevSlot.silent && curSlot.silent;
-    desc.revision = this.outputRevision + curSlot.revision;
-    desc.representation =
-      mode === 'envelopeMorph' ||
-      (prevSlot.representation === 'envelope' && curSlot.representation === 'envelope')
-        ? 'envelope'
-        : 'magnitude';
+    desc.silent = (useScratch ? this._xfadeFromSilent : prevSlot.silent) && curSlot.silent;
+    desc.contentRevision = this._contentRevision;
+    desc.revision = this._contentRevision;
+    desc.transitionProgress = a;
+    desc.transitioning = true;
+    desc.phaseCompatible = false;
+    desc.representation = mode === 'envelopeMorph' ? 'envelope' : 'magnitude';
     desc.channels = isStereo ? 2 : 1;
-    // Explicitly report hasPhase=false during crossfade between snapshots (M6 Sec 69-70)
+    // Strictly preserve magnitude-only phase flags during transitions (M6.1 Sec 23)
     desc.hasPhase = false;
     desc.hasInstantFreq = false;
     desc.magnitude = outL;
@@ -391,11 +587,12 @@ export class SpectralMemorySequencer {
   static estimateResources(config) {
     const fftSize = config && config.fftSize ? config.fftSize : 2048;
     const numBins = (fftSize >> 1) + 1;
-    const scratchBytes = 2 * numBins * F32; // magL + magR crossfade scratch
+    // magL + magR + xfadeFromMagL + xfadeFromMagR + envScratchA + envScratchB
+    const scratchBytes = 6 * numBins * F32;
     return {
       scratchBytes,
       totalBytes: scratchBytes,
-      complexityClass: 'O(1) steady / O(K) during crossfade',
+      complexityClass: 'O(1) steady / O(K) during crossfade or envelopeMorph',
     };
   }
 }

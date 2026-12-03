@@ -1,22 +1,28 @@
 /**
- * Platform-Independent Normalized MIDI Control & MIDI Learn Engine (M6 Part L)
+ * Platform-Independent Normalized MIDI Control & MIDI Learn Engine (M6 Part L, hardened M6.1 Part B)
  *
  * Cleanly separates:
  * 1. MIDI Adapter (`normalizeRawMidiBytes`): converts raw MIDI byte packets
  *    (from Web MIDI or hardware UART/USB-MIDI) into Normalized Control Events.
  * 2. MidiLearnManager: maps normalized CC / Note On / Note Off events to
- *    Macros, eligible continuous DSP parameters, Tap Tempo, Freeze, Capture,
- *    Transport, and Sequencer Reset.
+ *    Macros, eligible continuous DSP parameters, LFO depth/rate, Tap Tempo, Freeze,
+ *    Capture, Transport, and Sequencer Reset.
+ *    Supports explicit binding behavior modes:
+ *    - 'continuous': proportional control with optional pickup takeover
+ *    - 'momentary': active while held (Schmitt hysteresis for CC, NoteOn/NoteOff for notes)
+ *    - 'toggle': flips state on rising edge only
+ *    - 'trigger': fires single action on rising edge only
  *
  * Zero DOM / Web MIDI / AudioContext dependencies — ready for future MCU wrappers.
  */
 
 import { clamp, finiteOr } from '../core/math.js';
 import { MACRO_IDS } from './macros.js';
-import { resolveDestinationSpec } from './modulation-matrix.js';
+import { MIDI_CC_SOURCE_IDS, resolveDestinationSpec } from './modulation-matrix.js';
 
 export const MIDI_MESSAGE_TYPES = Object.freeze(['cc', 'noteOn', 'noteOff']);
 export const MIDI_TAKEOVER_MODES = Object.freeze(['absolute', 'pickup']);
+export const MIDI_BINDING_MODES = Object.freeze(['continuous', 'momentary', 'toggle', 'trigger']);
 
 export const MIDI_COMMAND_DESTINATIONS = Object.freeze([
   'tapTempo',
@@ -28,6 +34,22 @@ export const MIDI_COMMAND_DESTINATIONS = Object.freeze([
   'transportRestart',
   'seqReset',
 ]);
+
+const TRIGGER_ONLY_DESTS = new Set([
+  'tapTempo',
+  'capture',
+  'transportStart',
+  'transportStop',
+  'transportRestart',
+  'seqReset',
+]);
+
+export function getDefaultMidiBindingMode(destination) {
+  if (TRIGGER_ONLY_DESTS.has(destination)) return 'trigger';
+  if (destination === 'transportToggle') return 'toggle';
+  if (destination === 'freeze') return 'momentary';
+  return 'continuous';
+}
 
 /**
  * MIDI Adapter: converts raw 3-byte MIDI message [status, data1, data2] into
@@ -87,7 +109,7 @@ export function isValidMidiDestination(destination) {
   if (typeof destination !== 'string' || !destination.trim()) return false;
   if (MACRO_IDS.includes(destination)) return true;
   if (MIDI_COMMAND_DESTINATIONS.includes(destination)) return true;
-  if (destination.startsWith('midiCC')) return true;
+  if (MIDI_CC_SOURCE_IDS.includes(destination)) return true;
   const check = resolveDestinationSpec(destination);
   return check.valid;
 }
@@ -112,6 +134,9 @@ export class MidiLearnManager {
       min: clamp(finiteOr(options.min, 0), 0, 1),
       max: clamp(finiteOr(options.max, 1), 0, 1),
       invert: Boolean(options.invert),
+      mode: MIDI_BINDING_MODES.includes(options.mode)
+        ? options.mode
+        : getDefaultMidiBindingMode(destination),
       takeoverMode: MIDI_TAKEOVER_MODES.includes(options.takeoverMode)
         ? options.takeoverMode
         : 'absolute',
@@ -145,18 +170,25 @@ export class MidiLearnManager {
         ? spec.id.trim()
         : `midi_${this.nextSeq++}`;
 
+    const mode = MIDI_BINDING_MODES.includes(spec.mode)
+      ? spec.mode
+      : getDefaultMidiBindingMode(spec.destination);
+
     const binding = {
       id,
       channel,
       messageType: spec.messageType,
       controller,
       destination: spec.destination,
+      mode,
       min: clamp(finiteOr(spec.min, 0), 0, 1),
       max: clamp(finiteOr(spec.max, 1), 0, 1),
       invert: Boolean(spec.invert),
       takeoverMode: MIDI_TAKEOVER_MODES.includes(spec.takeoverMode)
         ? spec.takeoverMode
         : 'absolute',
+      _gateHigh: false,
+      _toggleState: false,
     };
 
     const existing = this.bindings.findIndex((b) => b.id === id);
@@ -180,8 +212,9 @@ export class MidiLearnManager {
 
   /**
    * Processes a Normalized Control Event:
-   * - If MIDI Learn is armed, creates the binding and disarms.
-   * - Otherwise evaluates matching bindings and invokes `dispatch(binding, mappedValue01, event)`.
+   * - If MIDI Learn is armed, creates the binding (ignoring noteOff) and disarms.
+   * - Otherwise evaluates matching bindings with explicit continuous/momentary/toggle/trigger
+   *   edge detection and Schmitt hysteresis.
    * Returns `{ learnedBinding, matchedCount }`.
    */
   processEvent(event, dispatch = null, getCurrentNormalizedValue = null) {
@@ -190,6 +223,10 @@ export class MidiLearnManager {
     }
 
     if (this.learning && this.learnTarget) {
+      // Ignore noteOff / zero-velocity release events while learning
+      if (event.type === 'noteOff') {
+        return { learnedBinding: null, matchedCount: 0 };
+      }
       const res = this.addBinding({
         channel: event.channel || 0,
         messageType: event.type,
@@ -204,28 +241,82 @@ export class MidiLearnManager {
     let matchedCount = 0;
     for (let i = 0; i < this.bindings.length; i++) {
       const b = this.bindings[i];
-      if (b.messageType !== event.type) continue;
       if (b.controller !== event.controller) continue;
       if (b.channel !== 0 && event.channel !== b.channel) continue;
+
+      const isNoteBinding = b.messageType === 'noteOn' || b.messageType === 'noteOff';
+      if (b.messageType === 'cc' && event.type !== 'cc') continue;
+      if (isNoteBinding && event.type !== 'noteOn' && event.type !== 'noteOff') continue;
+      if (b.messageType === 'noteOff' && b.mode === 'continuous' && event.type !== 'noteOff') continue;
 
       let u = clamp(finiteOr(event.value, 0), 0, 1);
       if (b.invert) u = 1.0 - u;
       const mapped = clamp(b.min + u * (b.max - b.min), 0, 1);
 
-      // Optional P1 soft-takeover / pickup
-      if (b.takeoverMode === 'pickup' && b.messageType === 'cc' && !this._pickedUpIds.has(b.id)) {
-        if (typeof getCurrentNormalizedValue === 'function') {
-          const cur = getCurrentNormalizedValue(b.destination);
-          if (typeof cur === 'number' && Math.abs(mapped - cur) > 0.05) {
-            continue;
+      if (b.mode === 'continuous') {
+        if (b.messageType !== event.type) continue;
+        // Soft-takeover / pickup for continuous CC
+        if (b.takeoverMode === 'pickup' && b.messageType === 'cc' && !this._pickedUpIds.has(b.id)) {
+          if (typeof getCurrentNormalizedValue === 'function') {
+            const cur = getCurrentNormalizedValue(b.destination);
+            if (typeof cur === 'number' && Number.isFinite(cur) && Math.abs(mapped - cur) > 0.05) {
+              continue;
+            }
           }
+          this._pickedUpIds.add(b.id);
         }
-        this._pickedUpIds.add(b.id);
+        matchedCount++;
+        if (typeof dispatch === 'function') {
+          dispatch(b, mapped, event);
+        }
+        continue;
       }
 
-      matchedCount++;
-      if (typeof dispatch === 'function') {
-        dispatch(b, mapped, event);
+      // Discrete edge & hysteresis evaluation for 'momentary', 'toggle', 'trigger'
+      let isHigh = false;
+      let isLow = false;
+      if (event.type === 'noteOn') {
+        isHigh = !b.invert;
+        isLow = b.invert;
+      } else if (event.type === 'noteOff') {
+        isHigh = b.invert;
+        isLow = !b.invert;
+      } else {
+        // CC Schmitt trigger hysteresis (high >= 0.55, low <= 0.45)
+        isHigh = u >= 0.55;
+        isLow = u <= 0.45;
+      }
+
+      const prevHigh = b._gateHigh;
+      let risingEdge = false;
+      let fallingEdge = false;
+      if (!prevHigh && isHigh) {
+        b._gateHigh = true;
+        risingEdge = true;
+      } else if (prevHigh && isLow) {
+        b._gateHigh = false;
+        fallingEdge = true;
+      }
+
+      if (b.mode === 'trigger') {
+        if (!risingEdge) continue;
+        matchedCount++;
+        if (typeof dispatch === 'function') {
+          dispatch(b, 1.0, event);
+        }
+      } else if (b.mode === 'toggle') {
+        if (!risingEdge) continue;
+        b._toggleState = !b._toggleState;
+        matchedCount++;
+        if (typeof dispatch === 'function') {
+          dispatch(b, b._toggleState ? 1.0 : 0.0, event);
+        }
+      } else if (b.mode === 'momentary') {
+        if (!risingEdge && !fallingEdge) continue;
+        matchedCount++;
+        if (typeof dispatch === 'function') {
+          dispatch(b, b._gateHigh ? 1.0 : 0.0, event);
+        }
       }
     }
 
@@ -233,7 +324,18 @@ export class MidiLearnManager {
   }
 
   exportConfig() {
-    return this.bindings.map((b) => ({ ...b }));
+    return this.bindings.map((b) => ({
+      id: b.id,
+      channel: b.channel,
+      messageType: b.messageType,
+      controller: b.controller,
+      destination: b.destination,
+      mode: b.mode,
+      min: b.min,
+      max: b.max,
+      invert: b.invert,
+      takeoverMode: b.takeoverMode,
+    }));
   }
 
   importConfig(bindings) {

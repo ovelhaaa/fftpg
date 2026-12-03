@@ -627,6 +627,7 @@ export function prepareResonator(config, _shared, parameters) {
       hasPrevMag: false,
       lastMemorySlotId: '',
       lastMemoryRevision: -1,
+      memRebuildCooldown: 0,
       channels: [
         {
           modeRe: new Float32Array(RESONATOR_MAX_MODES),
@@ -851,22 +852,36 @@ export function processResonator(frame, state, parameters, context) {
   const width = clamp(finiteOr(parameters.width, 1.0), 0.25, 3.0);
   const partials = clamp(Math.round(finiteOr(parameters.partials, 16)), 1, RESONATOR_MAX_MODES);
 
-  // Lazy Memory Resonator peak extraction (only when resolved slot or revision changes)
+  // Lazy Memory Resonator peak extraction (discrete slot/content changes only, rate-limited to avoid CPU spikes)
+  let memorySourceMissing = false;
+  if (state.persistent.memRebuildCooldown > 0) {
+    state.persistent.memRebuildCooldown--;
+  }
   if (mode === 'memory') {
     let slotId = parameters.memorySlot || 'M1';
-    if (slotId === 'memSeq') {
+    const isMemSeq = slotId === 'memSeq';
+    if (isMemSeq) {
       const memSeq = context && context.memorySequencer;
-      slotId = memSeq && memSeq.config.enabled ? memSeq.activeSlotId : null;
+      const seqValid = Boolean(memSeq && memSeq.config.enabled && memSeq.outputDescriptor && memSeq.outputDescriptor.valid);
+      slotId = seqValid ? memSeq.activeSlotId : null;
     }
     const slot = slotId && context && context.memoryBank ? context.memoryBank.getSlot(slotId) : null;
     if (!slot || !slot.occupied || !slot.valid) {
-      return;
-    }
-    if (state.persistent.lastMemorySlotId !== slotId || state.persistent.lastMemoryRevision !== slot.revision) {
-      const nFound = populateMemoryModeFrequencies(state, slot, partials);
-      state.persistent.lastMemorySlotId = slotId;
-      state.persistent.lastMemoryRevision = slot.revision;
-      rebuildModalCoefficientsFromFrequencies(state, parameters, nFound);
+      memorySourceMissing = true;
+      if (isMemSeq) {
+        state.persistent.lastMemorySlotId = '';
+        state.persistent.lastMemoryRevision = -1;
+      }
+      if (state.coefficients.activeModeCount <= 0) return;
+    } else if (state.persistent.lastMemorySlotId !== slotId || state.persistent.lastMemoryRevision !== slot.revision) {
+      // For Memory Sequencer, rate-limit modal bank rebuilds to prevent CPU spikes on ultra-fast divisions
+      if (!isMemSeq || state.persistent.memRebuildCooldown <= 0 || state.coefficients.activeModeCount <= 0) {
+        const nFound = populateMemoryModeFrequencies(state, slot, partials);
+        state.persistent.lastMemorySlotId = slotId;
+        state.persistent.lastMemoryRevision = slot.revision;
+        state.persistent.memRebuildCooldown = isMemSeq ? 4 : 0;
+        rebuildModalCoefficientsFromFrequencies(state, parameters, nFound);
+      }
     }
   }
 
@@ -951,7 +966,10 @@ export function processResonator(frame, state, parameters, context) {
   const hopSec = state.meta.hopSize / state.meta.sampleRate;
   // Excitation scaling normalized gently by hop rate so decay & level stay consistent across overlaps
   const hopExcScale = clamp(hopSec * 90.0, 0.25, 1.5);
-  const effExcGain = state.persistent.clearing ? 0 : exciteGain * (0.25 + 0.75 * resonance) * hopExcScale;
+  const effExcGain =
+    state.persistent.clearing || memorySourceMissing
+      ? 0
+      : exciteGain * (0.25 + 0.75 * resonance) * hopExcScale;
 
   const modeRotRe = coeff.modeRotRe;
   const modeRotIm = coeff.modeRotIm;
