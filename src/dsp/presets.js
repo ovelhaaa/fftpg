@@ -150,6 +150,22 @@ export const MODULE_META = {
     drawable: false,
     description: 'Expansão/compressão relativa entre picos e vales espectrais em torno do envelope local',
   },
+  selectiveFreeze: {
+    id: 'selectiveFreeze',
+    name: 'Selective Freeze',
+    shortName: 'Sel. Freeze',
+    accent: '#06b6d4',
+    drawable: false,
+    description: 'Congelamento espectral seletivo (banda, picos, textura ou inverso) com fase coerente ou difusa',
+  },
+  bloom: {
+    id: 'bloom',
+    name: 'Infinite Bloom',
+    shortName: 'Inf. Bloom',
+    accent: '#14b8a6',
+    drawable: false,
+    description: 'Acumulação espectral O(K) progressiva (Max, Energy, Soft, Harmonic) com difusão e damping T60',
+  },
 };
 
 export function createFlatFilterCurve(db = 0) {
@@ -1372,7 +1388,716 @@ export const FACTORY_PRESETS = [
       },
     }),
   },
+
+  // --- M4 Spectral Memory, Selective Freeze & Infinite Bloom Presets (12 core + 3 combined) ---
+
+  {
+    id: 'organ-imprint',
+    name: 'Organ Imprint',
+    milestone: 'm4',
+    factoryMemorySlots: { M1: 'organEnvelope' },
+    description: 'Envelope espectral de órgão armazenado em M1 imprimindo seu timbre sobre guitarra ou synth',
+    state: buildPresetState('Organ Imprint', {
+      global: { fftSize: 2048, overlap: 4, windowType: 'hann', dryWet: 1.0 },
+      chainOrder: ['morph', 'filter', 'quantizer', 'blur', 'delay', 'pitch', 'tracer', 'decimator', 'phase', 'pan', 'warp', 'vocoder', 'math', 'contrast', 'selectiveFreeze', 'bloom'],
+      modules: {
+        filter: { bypass: true, curveDb: createFlatFilterCurve(0) },
+        morph: {
+          bypass: false,
+          source: 'M1',
+          mode: 'envelope',
+          morph: 0.78,
+          bGain: 1.0,
+          normalization: 'energyMatch',
+          phaseMode: 'phaseA',
+          envResolution: 24,
+          envSmooth: 2,
+          response: 0.03,
+          maxGain: 4.0,
+          freqMin: 60,
+          freqMax: 16000,
+          outputComp: true,
+        },
+      },
+    }),
+  },
+  {
+    id: 'harmonic-ghost',
+    name: 'Harmonic Ghost',
+    milestone: 'm4',
+    factoryMemorySlots: { M2: 'harmonicChordMask' },
+    description: 'Memory Slot M2 como máscara de interseção harmônica (Geometric Mean) sem sidechain ao vivo',
+    state: buildPresetState('Harmonic Ghost', {
+      global: { fftSize: 2048, overlap: 4, windowType: 'hann', dryWet: 1.0 },
+      chainOrder: ['math', 'filter', 'quantizer', 'blur', 'delay', 'pitch', 'tracer', 'decimator', 'phase', 'pan', 'warp', 'vocoder', 'morph', 'contrast', 'selectiveFreeze', 'bloom'],
+      modules: {
+        filter: { bypass: true, curveDb: createFlatFilterCurve(0) },
+        math: {
+          bypass: false,
+          source: 'M2',
+          operation: 'geometricMean',
+          amount: 0.92,
+          bGain: 1.15,
+          normalization: 'energyMatch',
+          phaseMode: 'phaseA',
+          floor: 0.03,
+          maxGain: 4.0,
+          response: 0.025,
+          freqMin: 60,
+          freqMax: 16000,
+          outputComp: true,
+        },
+      },
+    }),
+  },
+  {
+    id: 'negative-memory',
+    name: 'Negative Memory',
+    milestone: 'm4',
+    factoryMemorySlots: { M2: 'harmonicChordMask' },
+    description: 'Captura espectral em M2 aplicada com Inverse Mask para esculpir espaços complementares permanentes',
+    state: buildPresetState('Negative Memory', {
+      global: { fftSize: 2048, overlap: 4, windowType: 'hann', dryWet: 1.0 },
+      chainOrder: ['math', 'filter', 'quantizer', 'blur', 'delay', 'pitch', 'tracer', 'decimator', 'phase', 'pan', 'warp', 'vocoder', 'morph', 'contrast', 'selectiveFreeze', 'bloom'],
+      modules: {
+        filter: { bypass: true, curveDb: createFlatFilterCurve(0) },
+        math: {
+          bypass: false,
+          source: 'M2',
+          operation: 'inverseMask',
+          amount: 0.95,
+          bGain: 1.25,
+          normalization: 'mask01',
+          phaseMode: 'phaseA',
+          floor: 0.03,
+          maxGain: 4.0,
+          response: 0.025,
+          freqMin: 80,
+          freqMax: 16000,
+          outputComp: false,
+        },
+      },
+    }),
+  },
+  {
+    id: 'memory-alchemy',
+    name: 'Memory Alchemy',
+    milestone: 'm4',
+    factoryMemorySlots: { M1: 'organEnvelope', M3: 'vocalFormants' },
+    description: 'Spectral Math consumindo M1 e Spectral Morph consumindo M3 simultaneamente (zero FFT de B)',
+    state: buildPresetState('Memory Alchemy', {
+      global: { fftSize: 2048, overlap: 4, windowType: 'hann', dryWet: 0.95 },
+      chainOrder: ['math', 'morph', 'filter', 'quantizer', 'blur', 'delay', 'pitch', 'tracer', 'decimator', 'phase', 'pan', 'warp', 'vocoder', 'contrast', 'selectiveFreeze', 'bloom'],
+      modules: {
+        filter: { bypass: true, curveDb: createFlatFilterCurve(0) },
+        math: {
+          bypass: false,
+          source: 'M1',
+          operation: 'multiply',
+          amount: 0.65,
+          bGain: 1.2,
+          normalization: 'mask01',
+          phaseMode: 'phaseA',
+          floor: 0.04,
+          maxGain: 4.0,
+          response: 0.02,
+          freqMin: 60,
+          freqMax: 16000,
+          outputComp: true,
+        },
+        morph: {
+          bypass: false,
+          source: 'M3',
+          mode: 'envelope',
+          morph: 0.6,
+          bGain: 1.0,
+          normalization: 'energyMatch',
+          phaseMode: 'phaseA',
+          envResolution: 24,
+          envSmooth: 2,
+          response: 0.03,
+          maxGain: 4.0,
+          freqMin: 80,
+          freqMax: 14000,
+          outputComp: true,
+        },
+      },
+    }),
+  },
+  {
+    id: 'frozen-fundamentals',
+    name: 'Frozen Fundamentals',
+    milestone: 'm4',
+    description: 'Congelamento coerente de graves e fundamentais (40–420 Hz) enquanto médios e agudos seguem ao vivo',
+    state: buildPresetState('Frozen Fundamentals', {
+      global: { fftSize: 2048, overlap: 4, windowType: 'hann', dryWet: 1.0 },
+      chainOrder: ['selectiveFreeze', 'filter', 'quantizer', 'blur', 'delay', 'pitch', 'tracer', 'decimator', 'phase', 'pan', 'warp', 'vocoder', 'math', 'morph', 'contrast', 'bloom'],
+      modules: {
+        filter: { bypass: true, curveDb: createFlatFilterCurve(0) },
+        selectiveFreeze: {
+          bypass: false,
+          hold: true,
+          amount: 0.9,
+          selectMode: 'band',
+          phaseMode: 'coherent',
+          freqMin: 40,
+          freqMax: 420,
+          threshold: 1.2,
+          attack: 0.08,
+          release: 0.3,
+          decay: 0.0,
+          diffusion: 0.15,
+          source: 'local',
+        },
+      },
+    }),
+  },
+  {
+    id: 'glass-sustain',
+    name: 'Glass Sustain',
+    milestone: 'm4',
+    description: 'Congelamento coerente de regiões harmônicas médias e altas (600 Hz–8 kHz) com sustentação cristalina',
+    state: buildPresetState('Glass Sustain', {
+      global: { fftSize: 2048, overlap: 4, windowType: 'hann', dryWet: 0.95 },
+      chainOrder: ['selectiveFreeze', 'filter', 'quantizer', 'blur', 'delay', 'pitch', 'tracer', 'decimator', 'phase', 'pan', 'warp', 'vocoder', 'math', 'morph', 'contrast', 'bloom'],
+      modules: {
+        filter: { bypass: true, curveDb: createFlatFilterCurve(0) },
+        selectiveFreeze: {
+          bypass: false,
+          hold: true,
+          amount: 0.85,
+          selectMode: 'band',
+          phaseMode: 'coherent',
+          freqMin: 600,
+          freqMax: 8000,
+          threshold: 1.2,
+          attack: 0.1,
+          release: 0.45,
+          decay: 0.05,
+          diffusion: 0.2,
+          source: 'local',
+        },
+      },
+    }),
+  },
+  {
+    id: 'suspended-strings',
+    name: 'Suspended Strings',
+    milestone: 'm4',
+    description: 'Selective Freeze difuso combinado com Blur criando camas atmosféricas suspensas',
+    state: buildPresetState('Suspended Strings', {
+      global: { fftSize: 2048, overlap: 4, windowType: 'hann', dryWet: 0.92 },
+      chainOrder: ['selectiveFreeze', 'blur', 'filter', 'quantizer', 'delay', 'pitch', 'tracer', 'decimator', 'phase', 'pan', 'warp', 'vocoder', 'math', 'morph', 'contrast', 'bloom'],
+      modules: {
+        filter: { bypass: true, curveDb: createFlatFilterCurve(0) },
+        selectiveFreeze: {
+          bypass: false,
+          hold: true,
+          amount: 0.82,
+          selectMode: 'full',
+          phaseMode: 'diffuse',
+          freqMin: 80,
+          freqMax: 14000,
+          threshold: 1.2,
+          attack: 0.25,
+          release: 0.75,
+          decay: 0.08,
+          diffusion: 0.48,
+          source: 'local',
+        },
+        blur: {
+          bypass: false,
+          attack: 0.2,
+          release: 0.85,
+          freeze: false,
+          phaseMode: 'propagate',
+        },
+      },
+    }),
+  },
+  {
+    id: 'harmonic-fossil',
+    name: 'Harmonic Fossil',
+    milestone: 'm4',
+    description: 'Peak Freeze capturando parciais dominantes seguido de Spectral Contrast e Pitch (+12 st)',
+    state: buildPresetState('Harmonic Fossil', {
+      global: { fftSize: 2048, overlap: 4, windowType: 'hann', dryWet: 0.9 },
+      chainOrder: ['selectiveFreeze', 'contrast', 'pitch', 'filter', 'quantizer', 'blur', 'delay', 'tracer', 'decimator', 'phase', 'pan', 'warp', 'vocoder', 'math', 'morph', 'bloom'],
+      modules: {
+        filter: { bypass: true, curveDb: createFlatFilterCurve(0) },
+        selectiveFreeze: {
+          bypass: false,
+          hold: true,
+          amount: 0.88,
+          selectMode: 'peak',
+          phaseMode: 'coherent',
+          freqMin: 120,
+          freqMax: 12000,
+          threshold: 1.35,
+          attack: 0.08,
+          release: 0.35,
+          decay: 0.04,
+          diffusion: 0.2,
+          source: 'local',
+        },
+        contrast: {
+          bypass: false,
+          mode: 'enhancePeaks',
+          amount: 0.65,
+          contrast: 1.85,
+          width: 0.45,
+          threshold: 1.0,
+          floor: 0.02,
+          maxGain: 3.5,
+          response: 0.02,
+          stereoMode: 'linked',
+          freqMin: 80,
+          freqMax: 16000,
+          outputComp: true,
+        },
+        pitch: {
+          bypass: false,
+          pitchSemitones: 12,
+          freqShiftHz: 0,
+          phaseLock: true,
+        },
+      },
+    }),
+  },
+  {
+    id: 'infinite-cathedral',
+    name: 'Infinite Cathedral',
+    milestone: 'm4',
+    description: 'Energy Bloom com acumulação progressiva, decaimento longo (14s), difusão e damping de agudos',
+    state: buildPresetState('Infinite Cathedral', {
+      global: { fftSize: 2048, overlap: 4, windowType: 'hann', dryWet: 0.88 },
+      chainOrder: ['bloom', 'filter', 'quantizer', 'blur', 'delay', 'pitch', 'tracer', 'decimator', 'phase', 'pan', 'warp', 'vocoder', 'math', 'morph', 'contrast', 'selectiveFreeze'],
+      modules: {
+        filter: { bypass: true, curveDb: createFlatFilterCurve(0) },
+        bloom: {
+          bypass: false,
+          mode: 'energy',
+          mix: 0.8,
+          captureGain: 0.9,
+          attack: 0.25,
+          decay: 14.0,
+          infinite: false,
+          diffusion: 0.42,
+          damping: 0.62,
+          threshold: 0.02,
+          maxEnergy: 1.25,
+          phaseMode: 'diffuse',
+          hold: false,
+          root: 0,
+          scale: 'minor9',
+        },
+      },
+    }),
+  },
+  {
+    id: 'harmonic-garden',
+    name: 'Harmonic Garden',
+    milestone: 'm4',
+    description: 'Harmonic Bloom acumulando seletivamente componentes alinhados à escala Dórica em nuvem tonal',
+    state: buildPresetState('Harmonic Garden', {
+      global: { fftSize: 2048, overlap: 4, windowType: 'hann', dryWet: 0.9 },
+      chainOrder: ['bloom', 'filter', 'quantizer', 'blur', 'delay', 'pitch', 'tracer', 'decimator', 'phase', 'pan', 'warp', 'vocoder', 'math', 'morph', 'contrast', 'selectiveFreeze'],
+      modules: {
+        filter: { bypass: true, curveDb: createFlatFilterCurve(0) },
+        bloom: {
+          bypass: false,
+          mode: 'harmonic',
+          mix: 0.78,
+          captureGain: 1.0,
+          attack: 0.22,
+          decay: 10.0,
+          infinite: false,
+          diffusion: 0.18,
+          damping: 0.35,
+          threshold: 0.015,
+          maxEnergy: 1.3,
+          phaseMode: 'propagated',
+          hold: false,
+          root: 0,
+          scale: 'dorian',
+        },
+      },
+    }),
+  },
+  {
+    id: 'accumulated-chords',
+    name: 'Accumulated Chords',
+    milestone: 'm4',
+    description: 'Max Bloom em modo Infinite construindo acordes sustentados a partir de notas sucessivas',
+    state: buildPresetState('Accumulated Chords', {
+      global: { fftSize: 2048, overlap: 4, windowType: 'hann', dryWet: 0.85 },
+      chainOrder: ['bloom', 'filter', 'quantizer', 'blur', 'delay', 'pitch', 'tracer', 'decimator', 'phase', 'pan', 'warp', 'vocoder', 'math', 'morph', 'contrast', 'selectiveFreeze'],
+      modules: {
+        filter: { bypass: true, curveDb: createFlatFilterCurve(0) },
+        bloom: {
+          bypass: false,
+          mode: 'max',
+          mix: 0.75,
+          captureGain: 0.9,
+          attack: 0.12,
+          decay: 18.0,
+          infinite: true,
+          diffusion: 0.12,
+          damping: 0.25,
+          threshold: 0.03,
+          maxEnergy: 1.2,
+          phaseMode: 'propagated',
+          hold: false,
+          root: 0,
+          scale: 'minor9',
+        },
+      },
+    }),
+  },
+  {
+    id: 'nebula-choir',
+    name: 'Nebula Choir',
+    milestone: 'm4',
+    factoryMemorySlots: { M3: 'vocalFormants' },
+    description: 'Energy Bloom + Envelope Morph (M3 vocal) + Spectral Pan Drift espacializando coro nebuloso',
+    state: buildPresetState('Nebula Choir', {
+      global: { fftSize: 2048, overlap: 4, windowType: 'hann', dryWet: 0.9 },
+      chainOrder: ['bloom', 'morph', 'pan', 'filter', 'quantizer', 'blur', 'delay', 'pitch', 'tracer', 'decimator', 'phase', 'warp', 'vocoder', 'math', 'contrast', 'selectiveFreeze'],
+      modules: {
+        filter: { bypass: true, curveDb: createFlatFilterCurve(0) },
+        bloom: {
+          bypass: false,
+          mode: 'energy',
+          mix: 0.75,
+          captureGain: 0.95,
+          attack: 0.3,
+          decay: 12.0,
+          infinite: false,
+          diffusion: 0.38,
+          damping: 0.5,
+          threshold: 0.02,
+          maxEnergy: 1.2,
+          phaseMode: 'diffuse',
+          hold: false,
+          root: 0,
+          scale: 'minor9',
+        },
+        morph: {
+          bypass: false,
+          source: 'M3',
+          mode: 'envelope',
+          morph: 0.65,
+          bGain: 1.0,
+          normalization: 'energyMatch',
+          phaseMode: 'phaseA',
+          envResolution: 24,
+          envSmooth: 2,
+          response: 0.035,
+          maxGain: 4.0,
+          freqMin: 100,
+          freqMax: 12000,
+          outputComp: true,
+        },
+        pan: {
+          bypass: false,
+          mode: 'drift',
+          width: 0.85,
+          rate: 0.22,
+          curvePan: createFlatPanCurve(0),
+        },
+      },
+    }),
+  },
+  {
+    id: 'spectral-organ',
+    name: 'Spectral Organ',
+    milestone: 'm4',
+    factoryMemorySlots: { M1: 'organEnvelope' },
+    description: 'Cadeia combinada Memory Math (M1) → Selective Freeze → Bloom → Quantizer',
+    state: buildPresetState('Spectral Organ', {
+      global: { fftSize: 2048, overlap: 4, windowType: 'hann', dryWet: 0.9 },
+      chainOrder: ['math', 'selectiveFreeze', 'bloom', 'quantizer', 'filter', 'blur', 'delay', 'pitch', 'tracer', 'decimator', 'phase', 'pan', 'warp', 'vocoder', 'morph', 'contrast'],
+      modules: {
+        filter: { bypass: true, curveDb: createFlatFilterCurve(0) },
+        math: {
+          bypass: false,
+          source: 'M1',
+          operation: 'multiply',
+          amount: 0.65,
+          bGain: 1.2,
+          normalization: 'mask01',
+          phaseMode: 'phaseA',
+          floor: 0.04,
+          maxGain: 4.0,
+          response: 0.02,
+          freqMin: 60,
+          freqMax: 16000,
+          outputComp: true,
+        },
+        selectiveFreeze: {
+          bypass: false,
+          hold: true,
+          amount: 0.45,
+          selectMode: 'band',
+          phaseMode: 'coherent',
+          freqMin: 80,
+          freqMax: 600,
+          threshold: 1.2,
+          attack: 0.1,
+          release: 0.35,
+          decay: 0.02,
+          diffusion: 0.15,
+          source: 'local',
+        },
+        bloom: {
+          bypass: false,
+          mode: 'soft',
+          mix: 0.6,
+          captureGain: 0.85,
+          attack: 0.25,
+          decay: 8.0,
+          infinite: false,
+          diffusion: 0.22,
+          damping: 0.4,
+          threshold: 0.02,
+          maxEnergy: 1.2,
+          phaseMode: 'propagated',
+          hold: false,
+          root: 0,
+          scale: 'minor9',
+        },
+        quantizer: {
+          bypass: false,
+          root: 0,
+          scale: 'minor9',
+          depth: 0.72,
+          sharpness: 0.65,
+        },
+      },
+    }),
+  },
+  {
+    id: 'frozen-architecture',
+    name: 'Frozen Architecture',
+    milestone: 'm4',
+    description: 'Cadeia combinada Selective Freeze → Contrast → Warp → Spectral Delay',
+    state: buildPresetState('Frozen Architecture', {
+      global: { fftSize: 2048, overlap: 4, windowType: 'hann', dryWet: 0.9 },
+      chainOrder: ['selectiveFreeze', 'contrast', 'warp', 'delay', 'filter', 'quantizer', 'blur', 'pitch', 'tracer', 'decimator', 'phase', 'pan', 'vocoder', 'math', 'morph', 'bloom'],
+      modules: {
+        filter: { bypass: true, curveDb: createFlatFilterCurve(0) },
+        selectiveFreeze: {
+          bypass: false,
+          hold: true,
+          amount: 0.75,
+          selectMode: 'peak',
+          phaseMode: 'coherent',
+          freqMin: 120,
+          freqMax: 10000,
+          threshold: 1.25,
+          attack: 0.08,
+          release: 0.3,
+          decay: 0.03,
+          diffusion: 0.2,
+          source: 'local',
+        },
+        contrast: {
+          bypass: false,
+          mode: 'excavate',
+          amount: 0.7,
+          contrast: 2.0,
+          width: 0.45,
+          threshold: 1.1,
+          floor: 0.02,
+          maxGain: 3.5,
+          response: 0.02,
+          stereoMode: 'linked',
+          freqMin: 80,
+          freqMax: 16000,
+          outputComp: true,
+        },
+        warp: {
+          bypass: false,
+          mode: 'stretch',
+          amount: 0.2,
+          pivotHz: 440,
+          lfoRate: 0.14,
+          mix: 0.65,
+          phaseMode: 'vocoder',
+        },
+        delay: {
+          bypass: false,
+          curve: makeDispersiveDelayCurve(),
+          feedback: 0.46,
+          spread: 0.28,
+          mix: 0.4,
+        },
+      },
+    }),
+  },
+  {
+    id: 'endless-apparition',
+    name: 'Endless Apparition',
+    milestone: 'm4',
+    factoryMemorySlots: { M4: 'crystallineBell' },
+    description: 'Cadeia combinada Bloom → Morph (M4 bell) → Pitch (+7 st) → Blur',
+    state: buildPresetState('Endless Apparition', {
+      global: { fftSize: 2048, overlap: 4, windowType: 'hann', dryWet: 0.88 },
+      chainOrder: ['bloom', 'morph', 'pitch', 'blur', 'filter', 'quantizer', 'delay', 'tracer', 'decimator', 'phase', 'pan', 'warp', 'vocoder', 'math', 'contrast', 'selectiveFreeze'],
+      modules: {
+        filter: { bypass: true, curveDb: createFlatFilterCurve(0) },
+        bloom: {
+          bypass: false,
+          mode: 'energy',
+          mix: 0.72,
+          captureGain: 0.9,
+          attack: 0.28,
+          decay: 15.0,
+          infinite: false,
+          diffusion: 0.35,
+          damping: 0.45,
+          threshold: 0.02,
+          maxEnergy: 1.2,
+          phaseMode: 'diffuse',
+          hold: false,
+          root: 0,
+          scale: 'minor9',
+        },
+        morph: {
+          bypass: false,
+          source: 'M4',
+          mode: 'log',
+          morph: 0.42,
+          bGain: 1.0,
+          normalization: 'energyMatch',
+          phaseMode: 'phaseA',
+          envResolution: 24,
+          envSmooth: 2,
+          response: 0.03,
+          maxGain: 4.0,
+          freqMin: 120,
+          freqMax: 16000,
+          outputComp: true,
+        },
+        pitch: {
+          bypass: false,
+          pitchSemitones: 7,
+          freqShiftHz: 0,
+          phaseLock: true,
+        },
+        blur: {
+          bypass: false,
+          attack: 0.2,
+          release: 0.9,
+          freeze: false,
+          phaseMode: 'propagate',
+        },
+      },
+    }),
+  },
 ];
+
+/**
+ * Deterministically generates factory Spectral Memory Assets (schema: fftpg.spectral-memory v1)
+ * for M4 presets that reference memory slots, keeping factory assets separate from user captures.
+ */
+export function buildFactoryMemoryAsset(assetKind, fftSize = 2048, sampleRate = 48000) {
+  const numBins = (fftSize >> 1) + 1;
+  const binHz = sampleRate / fftSize;
+  const refAmp = fftSize * 0.25;
+  const mag = new Array(numBins).fill(0);
+
+  let name = 'Factory Asset';
+  let representation = 'magnitude';
+
+  if (assetKind === 'organEnvelope') {
+    name = 'Organ Envelope';
+    representation = 'envelope';
+    const peaks = [
+      { f: 130.8, w: 60, a: 0.9 },
+      { f: 261.6, w: 90, a: 1.0 },
+      { f: 392.0, w: 120, a: 0.75 },
+      { f: 523.3, w: 150, a: 0.85 },
+      { f: 1046.5, w: 280, a: 0.55 },
+      { f: 2093.0, w: 500, a: 0.35 },
+    ];
+    for (let k = 1; k < numBins; k++) {
+      const f = k * binHz;
+      let v = 0.02;
+      for (let p = 0; p < peaks.length; p++) {
+        const d = (f - peaks[p].f) / peaks[p].w;
+        v += peaks[p].a * Math.exp(-0.5 * d * d);
+      }
+      mag[k] = Number((v * refAmp * 0.22).toFixed(6));
+    }
+  } else if (assetKind === 'harmonicChordMask') {
+    name = 'Cm9 Chord Mask';
+    representation = 'magnitude';
+    const notes = [130.81, 155.56, 196.0, 233.08, 293.66];
+    for (let k = 1; k < numBins; k++) {
+      const f = k * binHz;
+      let v = 0.005;
+      for (let n = 0; n < notes.length; n++) {
+        for (let h = 1; h <= 6; h++) {
+          const target = notes[n] * h;
+          const bw = Math.max(12, target * 0.025);
+          const d = (f - target) / bw;
+          v += (1.0 / (h * 0.85)) * Math.exp(-0.5 * d * d);
+        }
+      }
+      mag[k] = Number((v * refAmp * 0.25).toFixed(6));
+    }
+  } else if (assetKind === 'vocalFormants') {
+    name = 'Choir Formants (Aah)';
+    representation = 'envelope';
+    const formants = [
+      { f: 680, w: 140, a: 1.0 },
+      { f: 1180, w: 190, a: 0.82 },
+      { f: 2650, w: 320, a: 0.48 },
+      { f: 3400, w: 420, a: 0.25 },
+    ];
+    for (let k = 1; k < numBins; k++) {
+      const f = k * binHz;
+      let v = 0.015;
+      for (let p = 0; p < formants.length; p++) {
+        const d = (f - formants[p].f) / formants[p].w;
+        v += formants[p].a * Math.exp(-0.5 * d * d);
+      }
+      mag[k] = Number((v * refAmp * 0.22).toFixed(6));
+    }
+  } else {
+    // 'crystallineBell'
+    name = 'Crystalline Bell';
+    representation = 'magnitude';
+    const ratios = [1.0, 2.0, 2.756, 4.07, 5.404, 6.76, 8.93];
+    const baseF = 440;
+    for (let k = 1; k < numBins; k++) {
+      const f = k * binHz;
+      let v = 0.004;
+      for (let r = 0; r < ratios.length; r++) {
+        const target = baseF * ratios[r];
+        const d = (f - target) / Math.max(18, target * 0.02);
+        v += (1.0 / (1 + r * 0.45)) * Math.exp(-0.5 * d * d);
+      }
+      mag[k] = Number((v * refAmp * 0.24).toFixed(6));
+    }
+  }
+
+  return {
+    schema: 'fftpg.spectral-memory',
+    version: 1,
+    name,
+    representation,
+    fftSize,
+    sampleRate,
+    overlap: 4,
+    window: 'hann',
+    coherentGain: 0.5,
+    channels: 1,
+    normalization: 'stft-raw',
+    data: { mag },
+  };
+}
 
 export const LEGACY_M2_PRESET_IDS = Object.freeze(
   FACTORY_PRESETS.filter((p) => !p.milestone).map((p) => p.id)
@@ -1380,6 +2105,10 @@ export const LEGACY_M2_PRESET_IDS = Object.freeze(
 
 export const M3_PRESET_IDS = Object.freeze(
   FACTORY_PRESETS.filter((p) => p.milestone === 'm3').map((p) => p.id)
+);
+
+export const M4_PRESET_IDS = Object.freeze(
+  FACTORY_PRESETS.filter((p) => p.milestone === 'm4').map((p) => p.id)
 );
 
 export function cloneState(state) {
