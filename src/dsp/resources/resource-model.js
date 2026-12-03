@@ -29,6 +29,9 @@ import { MODULE_REGISTRY } from '../registry/module-registry.js';
 import { SpectralModulationSources } from '../modulation/spectral-sources.js';
 import { SpectralMemorySequencer } from '../modulation/memory-sequencer.js';
 import { ModulationMatrix } from '../modulation/modulation-matrix.js';
+import { SpectralTimeline, TIMELINE_CAPACITY_PROFILES } from '../core/spectral-timeline.js';
+import { GRANULATOR_PROFILES } from '../modules/granulator.js';
+import { LOOPER_PROFILES } from '../modules/looper.js';
 
 const F32 = Float32Array.BYTES_PER_ELEMENT; // 4
 const I32 = Int32Array.BYTES_PER_ELEMENT; // 4
@@ -103,13 +106,17 @@ export function analyzeStftResources(config) {
   const modulationRuntimeBytes =
     specSrcRes.totalBytes + memSeqRes.totalBytes + matrixRes.sourceValuesBytes + midiCCBytes;
 
+  // M7 Runtime temporal bus buffers (inputA snapshot L/R mag+phase + causal 1-frame loopOut delay L/R mag+phase)
+  const temporalBusBuffersBytes = 8 * numBins * F32;
+
   const totalSharedRuntimeBytes =
     stftCoreBytes +
     frameContextBytes +
     sharedTablesBytes +
     visBytes +
     memBankTotalBytes +
-    modulationRuntimeBytes;
+    modulationRuntimeBytes +
+    temporalBusBuffersBytes;
 
   const sharedBuffers = [
     { name: 'stft.stereoRings (in/out/dry L+R)', category: 'persistent', scope: 'main', bytes: stereoRingsBytes },
@@ -126,6 +133,7 @@ export function analyzeStftResources(config) {
     { name: 'memoryBank.captureScratch', category: 'scratch', scope: 'memory-bank', bytes: memBankCaptureScratchBytes },
     { name: 'memoryBank.envTable', category: 'coefficients', scope: 'memory-bank', bytes: memBankEnvTableBytes },
     { name: 'runtime.visualizer (visPre/Post/Sc/Mem/Accum)', category: 'runtime-only', scope: 'visualizer', bytes: visBytes },
+    { name: 'runtime.temporalBus (inputA/loopOut causal)', category: 'runtime-only', scope: 'temporal-bus', bytes: temporalBusBuffersBytes },
   ];
 
   return {
@@ -159,6 +167,7 @@ export function analyzeStftResources(config) {
       modulationMemSeqScratchBytes: memSeqRes.totalBytes,
       modulationMatrixBytes: matrixRes.sourceValuesBytes + midiCCBytes,
       modulationRuntimeBytes,
+      temporalBusBuffersBytes,
       totalSharedRuntimeBytes,
     },
     sharedBuffers,
@@ -294,6 +303,8 @@ export function analyzeChainResources(configOrSampleRate, stateOrIR, options = {
       stateful: modDef.descriptor.stateful,
       stochastic: modDef.descriptor.stochastic,
       usesSidechain: modDef.descriptor.usesSidechain,
+      usesTimeline: Boolean(modDef.descriptor.usesTimeline),
+      embeddedClassification: modDef.descriptor.embeddedClassification || 'embeddedFriendly',
       persistentBytes,
       scratchBytes,
       coefficientBytes,
@@ -383,6 +394,21 @@ export function analyzeChainResources(configOrSampleRate, stateOrIR, options = {
     activeModulesCoeffBytes +
     maxActiveModuleScratchBytes;
 
+  const matrix = estimateTimelineMemoryMatrix(config);
+  const granRep = perModule.granulator;
+  const loopRep = perModule.looper;
+  const granAllocatedTimelineBytes =
+    granRep && granRep.details && granRep.details.allocated ? granRep.details.timelineBytes || 0 : 0;
+  const loopAllocatedTimelineBytes =
+    loopRep && loopRep.details && loopRep.details.allocated ? loopRep.details.timelineBytes || 0 : 0;
+  const granProjectedTimelineBytes =
+    granRep && granRep.details ? granRep.details.projectedTimelineBytes || 0 : 0;
+  const loopProjectedTimelineBytes =
+    loopRep && loopRep.details ? loopRep.details.projectedTimelineBytes || 0 : 0;
+  const voicePoolsBytes =
+    granRep && granRep.details && granRep.details.allocated ? granRep.details.voicePoolBytes || 0 : 0;
+  const activeTimelinesCount = (granRep?.active ? 1 : 0) + (loopRep?.active ? 1 : 0);
+
   return {
     config,
     stft,
@@ -394,6 +420,17 @@ export function analyzeChainResources(configOrSampleRate, stateOrIR, options = {
       sharedRuntimeBytes: stft.breakdown.totalSharedRuntimeBytes + originAssetsBytes,
       sharedActiveBytes,
       paramCurvesRuntimeBytes,
+      timelines: {
+        allocatedBytes: granAllocatedTimelineBytes + loopAllocatedTimelineBytes,
+        projectedBytes: granProjectedTimelineBytes + loopProjectedTimelineBytes,
+        voicePoolsBytes,
+        activeConsumersCount: activeTimelinesCount,
+        independentHistoriesCount: activeTimelinesCount,
+        sharedHistoriesCount: 0,
+        granulator: granRep ? granRep.details : null,
+        looper: loopRep ? loopRep.details : null,
+        matrix,
+      },
       memoryBank: {
         slotCount: liveBankUsage ? liveBankUsage.slotCount : DEFAULT_MEMORY_SLOT_COUNT,
         usedSlotCount,
@@ -463,6 +500,58 @@ export function analyzeChainResources(configOrSampleRate, stateOrIR, options = {
       'opsPerFrameEstimate is intentionally null; no ARM cycle counts or CPU percentages are fabricated.',
     ],
   };
+}
+
+/**
+ * Computes analytical Spectral Timeline RAM cost across capacity profiles and FFT sizes.
+ */
+export function estimateTimelineMemoryMatrix(config = {}) {
+  const sampleRate = config.sampleRate || 48000;
+  const overlap = config.overlap || 4;
+  const fftSizes = [512, 1024, 2048, 4096];
+  const rows = [];
+
+  for (let i = 0; i < TIMELINE_CAPACITY_PROFILES.length; i++) {
+    const profile = TIMELINE_CAPACITY_PROFILES[i];
+    const granProf = GRANULATOR_PROFILES[profile];
+    const loopProf = LOOPER_PROFILES[profile];
+    const byFft = {};
+
+    for (let f = 0; f < fftSizes.length; f++) {
+      const fftSize = fftSizes[f];
+      const gEst = SpectralTimeline.estimateBytes({
+        fftSize,
+        overlap,
+        sampleRate,
+        durationSec: granProf.durationSec,
+        representation: granProf.representation,
+        channels: granProf.channels,
+      });
+      const lEst = SpectralTimeline.estimateBytes({
+        fftSize,
+        overlap,
+        sampleRate,
+        durationSec: loopProf.durationSec,
+        representation: loopProf.representation,
+        channels: loopProf.channels,
+      });
+      byFft[fftSize] = {
+        granulatorBytes: gEst.totalBytes,
+        granulatorFrames: gEst.maxFrames,
+        looperBytes: lEst.totalBytes,
+        looperFrames: lEst.maxFrames,
+      };
+    }
+
+    rows.push({
+      profile,
+      granulatorConfig: granProf,
+      looperConfig: loopProf,
+      byFft,
+    });
+  }
+
+  return rows;
 }
 
 export function formatResourceBytes(bytes) {

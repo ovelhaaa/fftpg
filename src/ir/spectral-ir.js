@@ -143,6 +143,12 @@ export function stateToSpectralIR(state, metadataOverrides = {}) {
     metadata.description = metadataOverrides.description.trim();
   }
 
+  const granSrc = (src.modules && src.modules.granulator) || base.modules.granulator || {};
+  const loopSrc = (src.modules && src.modules.looper) || base.modules.looper || {};
+  const granProf = granSrc.capacityProfile || 'standard';
+  const granMaxVoices = granProf === 'compact' ? 4 : granProf === 'extended' ? 8 : 6;
+  const loopProf = loopSrc.capacityProfile || 'standard';
+
   const ir = {
     kind: SPECTRAL_IR_KIND,
     schemaVersion: SPECTRAL_IR_SCHEMA_VERSION,
@@ -162,6 +168,17 @@ export function stateToSpectralIR(state, metadataOverrides = {}) {
       usesSidechain,
     },
     chain,
+    capacities: {
+      granulator: {
+        profile: granProf,
+        maxVoices: granMaxVoices,
+        source: granSrc.source || 'moduleInput',
+      },
+      looper: {
+        profile: loopProf,
+        lengthMode: loopSrc.lengthMode || 'bars',
+      },
+    },
   };
 
   if (src.modulation && typeof src.modulation === 'object') {

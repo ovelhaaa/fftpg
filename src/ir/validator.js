@@ -61,6 +61,19 @@ export const FORBIDDEN_TEMPORAL_STATE_KEYS = Object.freeze(
     'holdCounter',
     'heldMag',
     'heldPhase',
+    'timeline',
+    'frames',
+    'slotSeq',
+    'grains',
+    'voices',
+    'synthPhaseL',
+    'synthPhaseR',
+    'ringScalar',
+    'ringRe',
+    'ringIm',
+    'prevMap',
+    'currMap',
+    'looperOutputDescriptor',
     'persistent',
     'scratch',
     'frameContext',
@@ -100,6 +113,7 @@ const ALLOWED_TOP_LEVEL_KEYS = new Set([
   'routing',
   'chain',
   'modulation',
+  'capacities',
 ]);
 
 const ALLOWED_ROUTING_INPUTS = new Set(['mainStereo', 'sidechain']);
@@ -488,6 +502,37 @@ export function validateSpectralIR(ir) {
             if (!TRIGGER_DESTINATIONS.includes(t.destination)) {
               errors.push(`ir.modulation.triggers[${i}].destination: unknown destination "${String(t.destination)}"`);
             }
+          }
+        }
+      }
+    }
+  }
+
+  // Optional declarative M7 timeline/voice capacities
+  if (ir.capacities !== undefined) {
+    if (!isPlainObject(ir.capacities)) {
+      errors.push('ir.capacities: must be a plain object');
+    } else {
+      if (ir.capacities.granulator !== undefined) {
+        if (!isPlainObject(ir.capacities.granulator)) {
+          errors.push('ir.capacities.granulator: must be a plain object');
+        } else {
+          const g = ir.capacities.granulator;
+          if (g.maxVoices !== undefined && (!Number.isInteger(g.maxVoices) || g.maxVoices < 1 || g.maxVoices > 16)) {
+            errors.push('ir.capacities.granulator.maxVoices: expected integer in [1, 16]');
+          }
+          if (g.profile !== undefined && !['compact', 'standard', 'extended'].includes(g.profile)) {
+            errors.push('ir.capacities.granulator.profile: invalid capacity profile');
+          }
+        }
+      }
+      if (ir.capacities.looper !== undefined) {
+        if (!isPlainObject(ir.capacities.looper)) {
+          errors.push('ir.capacities.looper: must be a plain object');
+        } else {
+          const l = ir.capacities.looper;
+          if (l.profile !== undefined && !['compact', 'standard', 'extended'].includes(l.profile)) {
+            errors.push('ir.capacities.looper.profile: invalid capacity profile');
           }
         }
       }
