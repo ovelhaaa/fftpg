@@ -715,8 +715,8 @@ test('M6 Part L & M: MIDI Learn, Synced Delay/Pan, Modulated Warp, Spectral IR r
     `Expected ~0.25s synced delay at 120 BPM 1/8, got ${proc.moduleStates.delay.coefficients.effectiveSyncSec}`
   );
 
-  // 3. All 77 Factory Presets (12 M2 + 16 M3 + 15 M4 + 18 M5 + 8 M6 + 8 M6.1)
-  assert.equal(FACTORY_PRESETS.length, 77, 'Expected 69 + 8 M6.1 = 77 factory presets');
+  // 3. All 95 Factory Presets (77 M2-M6.1 + 18 M7 = 95)
+  assert.equal(FACTORY_PRESETS.length, 95, 'Expected 77 + 18 M7 = 95 factory presets');
   assert.equal(M6_PRESET_IDS.length, 8);
 
   const [testL, testR] = makeSineStereo(sr, 0.15, 330, 0.35);

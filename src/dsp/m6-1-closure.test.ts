@@ -235,8 +235,8 @@ test('M6.1 Part C: LFO sync limit & OneShot states, MIDI modes/Schmitt hysteresi
   }
 });
 
-test('M6.1 Part L & N: All 8 new M6.1 presets (77 total), IR round-trip, and M6.1 Resource Analyzer accounting', () => {
-  assert.equal(FACTORY_PRESETS.length, 77);
+test('M6.1 Part L & N: All new presets (95 total), IR round-trip, and M6.1 Resource Analyzer accounting', () => {
+  assert.equal(FACTORY_PRESETS.length, 95);
   assert.equal(M6_1_PRESET_IDS.length, 8);
 
   const [inL, inR] = makeSineStereo(48000, 0.15, 330, 0.35);

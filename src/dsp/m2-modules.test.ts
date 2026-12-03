@@ -32,7 +32,7 @@ function createTestContext(fftSize = 1024, overlap = 4, sampleRate = 48000) {
 
 test('M2/M3/M4: MODULE_REGISTRY contains all 11 legacy + 3 M3 + 2 M4 modules (16 total) and aligns with PARAM_SPECS and presets', () => {
   const mods = getAllRegisteredModules();
-  assert.equal(mods.length, 19);
+  assert.equal(mods.length, 24);
   assert.equal(LEGACY_M2_MODULE_IDS.length, 11);
   for (const legacyId of LEGACY_M2_MODULE_IDS) {
     assert.equal(MODULE_REGISTRY.has(legacyId), true, `Legacy M2 module missing: ${legacyId}`);

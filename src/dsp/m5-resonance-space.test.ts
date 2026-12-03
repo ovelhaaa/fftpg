@@ -448,7 +448,7 @@ test('M5 Prolonged 5-Minute Stability (300s @ 48 kHz, masterLimiterEnabled=false
 // ============================================================================
 
 test('M5 Integration: chained regenerative combos, all 18 M5 presets, IR round-trip, Resource Analyzer, and all 19 modules at 44.1/48/96 kHz', () => {
-  assert.equal(MODULE_REGISTRY.list().length, 19);
+  assert.equal(MODULE_REGISTRY.list().length, 24);
   assert.equal(M5_PRESET_IDS.length, 18);
 
   const sr = 48000;

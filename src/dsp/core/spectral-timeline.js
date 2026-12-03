@@ -196,7 +196,7 @@ export class SpectralTimeline {
 
   clear() {
     this.validFrames = 0;
-    this.writePos = 0;
+    this.writePos = this.frameSeq % this.maxFrames;
     this.slotSeq.fill(-1);
     this.hasPrevPhase = false;
     this.valid = true;
@@ -218,6 +218,7 @@ export class SpectralTimeline {
   invalidate() {
     this.valid = false;
     this.validFrames = 0;
+    this.writePos = this.frameSeq % this.maxFrames;
     this.slotSeq.fill(-1);
     this.hasPrevPhase = false;
     this.revision++;
@@ -245,6 +246,11 @@ export class SpectralTimeline {
   /**
    * Appends one STFT frame from polar (mag/phase) arrays.
    * Zero heap allocations. Returns the logical sequence number assigned to this frame.
+   * @param {Float32Array} magL
+   * @param {Float32Array} phaseL
+   * @param {Float32Array|null} [magR=null]
+   * @param {Float32Array|null} [phaseR=null]
+   * @param {Float32Array|null} [expectedOmega=null]
    */
   writeFramePolar(magL, phaseL, magR = null, phaseR = null, expectedOmega = null) {
     const K = this.numBins;
@@ -412,6 +418,13 @@ export class SpectralTimeline {
   /**
    * Reads a single integer logical sequence frame into caller polar/IF buffers.
    * Strictly zero allocations. Returns TIMELINE_READ_*.
+   * @param {number} seq
+   * @param {Float32Array} outMagL
+   * @param {Float32Array|null} [outPhaseL=null]
+   * @param {Float32Array|null} [outMagR=null]
+   * @param {Float32Array|null} [outPhaseR=null]
+   * @param {Float32Array|null} [outIfL=null]
+   * @param {Float32Array|null} [outIfR=null]
    */
   readFrameBySeq(seq, outMagL, outPhaseL = null, outMagR = null, outPhaseR = null, outIfL = null, outIfR = null) {
     if (!this.valid || !Number.isFinite(seq)) return TIMELINE_READ_INVALID;
@@ -497,6 +510,13 @@ export class SpectralTimeline {
    * - Phase: circular shortest-arc interpolation (`wrapPhase(p0 + wrapPhase(p1 - p0) * frac)`)
    * - Complex: circular polar interpolation (avoids anti-phase cancellation)
    * Strictly zero heap allocations.
+   * @param {number} seqFloat
+   * @param {Float32Array} outMagL
+   * @param {Float32Array|null} [outPhaseL=null]
+   * @param {Float32Array|null} [outMagR=null]
+   * @param {Float32Array|null} [outPhaseR=null]
+   * @param {Float32Array|null} [outIfL=null]
+   * @param {Float32Array|null} [outIfR=null]
    */
   readFractionalBySeq(
     seqFloat,
@@ -556,6 +576,7 @@ export class SpectralTimeline {
     const wL1 = this._tmpIfL1;
 
     const wantR = Boolean(outMagR);
+    const hasStereoR = this.channels === 2;
     const mR0 = this._tmpMagR0;
     const mR1 = this._tmpMagR1;
     const pR0 = this._tmpPhaseR0;
@@ -564,20 +585,31 @@ export class SpectralTimeline {
     const wR1 = this._tmpIfR1;
 
     for (let k = 0; k < K; k++) {
-      outMagL[k] = mL0[k] * oneMinusFrac + mL1[k] * frac;
+      const mL = mL0[k] * oneMinusFrac + mL1[k] * frac;
+      outMagL[k] = mL;
+      let phL = 0;
       if (outPhaseL) {
-        outPhaseL[k] = wrapPhase(pL0[k] + wrapPhase(pL1[k] - pL0[k]) * frac);
+        phL = wrapPhase(pL0[k] + wrapPhase(pL1[k] - pL0[k]) * frac);
+        outPhaseL[k] = phL;
       }
+      let ifL = 0;
       if (outIfL) {
-        outIfL[k] = wL0[k] * oneMinusFrac + wL1[k] * frac;
+        ifL = wL0[k] * oneMinusFrac + wL1[k] * frac;
+        outIfL[k] = ifL;
       }
       if (wantR) {
-        outMagR[k] = mR0[k] * oneMinusFrac + mR1[k] * frac;
-        if (outPhaseR) {
-          outPhaseR[k] = wrapPhase(pR0[k] + wrapPhase(pR1[k] - pR0[k]) * frac);
-        }
-        if (outIfR) {
-          outIfR[k] = wR0[k] * oneMinusFrac + wR1[k] * frac;
+        if (hasStereoR && mR0 && mR1) {
+          outMagR[k] = mR0[k] * oneMinusFrac + mR1[k] * frac;
+          if (outPhaseR && pR0 && pR1) {
+            outPhaseR[k] = wrapPhase(pR0[k] + wrapPhase(pR1[k] - pR0[k]) * frac);
+          }
+          if (outIfR && wR0 && wR1) {
+            outIfR[k] = wR0[k] * oneMinusFrac + wR1[k] * frac;
+          }
+        } else {
+          outMagR[k] = mL;
+          if (outPhaseR && outPhaseL) outPhaseR[k] = phL;
+          if (outIfR && outIfL) outIfR[k] = ifL;
         }
       }
     }

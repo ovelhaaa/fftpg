@@ -191,8 +191,8 @@ async function run() {
     // === FLOW A: App loads, Theme, Rack & Worklet Startup ===
     await waitForCondition(
       cdp,
-      'document.querySelectorAll(".module-card").length === 19 && Boolean(window.__spectralLabApp)',
-      '19 module cards mounted'
+      'document.querySelectorAll(".module-card").length === 24 && Boolean(window.__spectralLabApp)',
+      '24 module cards mounted'
     );
 
     const themeInfo = await cdp.evalJs<{ bg: string; macrosCount: number; cardsCount: number }>(`(() => {
@@ -204,7 +204,7 @@ async function run() {
     })()`);
     assert.equal(themeInfo.bg, 'rgb(243, 241, 236)', 'Canvas background must be off-white #f3f1ec');
     assert.equal(themeInfo.macrosCount, 4, '4 Performance Macro cards must be mounted');
-    assert.equal(themeInfo.cardsCount, 19, 'All 19 Rack cards must be rendered');
+    assert.equal(themeInfo.cardsCount, 24, 'All 24 Rack cards must be rendered');
 
     // Start AudioWorklet
     await cdp.evalJs(`document.getElementById('btn-audio-toggle').click()`);
@@ -420,6 +420,32 @@ async function run() {
     assert.equal(recallCheck.bloomBypass, false, 'M6.1 preset enables Bloom in worklet');
     assert.equal(recallCheck.effBpm, 120);
     assert.equal(recallCheck.revMatch, true);
+
+    // === FLOW F: M7 Preset Recall, 5 New Cards & Looper REC Telemetry ===
+    await cdp.evalJs(`(() => {
+      const sel = document.getElementById('preset-select');
+      sel.value = 'm7-spectral-tape-loop';
+      sel.dispatchEvent(new Event('change', { bubbles: true }));
+    })()`);
+    await waitForCondition(
+      cdp,
+      `window.__spectralLabApp?.engine?.effectiveState?.modules?.looper?.bypass === false && window.__spectralLabApp?.engine?.effectiveRevision === window.__spectralLabApp?.engine?.stateRevision`,
+      'M7 preset recall converges'
+    );
+    const m7Check = await cdp.evalJs<{ hasCards: boolean; looperEnabled: boolean }>(`(() => {
+      const ids = ['granulator', 'looper', 'smear', 'scrambler', 'harmonizer'];
+      return {
+        hasCards: ids.every((id) => Boolean(document.querySelector('.module-card[data-module-id="' + id + '"]'))),
+        looperEnabled: !window.__spectralLabApp.engine.effectiveState.modules.looper.bypass,
+      };
+    })()`);
+    assert.equal(m7Check.hasCards, true, 'All 5 M7 cards must exist in Rack');
+    assert.equal(m7Check.looperEnabled, true, 'M7 looper preset activates looper in worklet');
+    await cdp.evalJs(`(() => {
+      const card = document.querySelector('.module-card[data-module-id="looper"]');
+      const recBtn = Array.from(card.querySelectorAll('button')).find((b) => b.textContent === 'REC');
+      if (recBtn) recBtn.click();
+    })()`);
 
     // Stop AudioWorklet cleanly
     await cdp.evalJs(`document.getElementById('btn-audio-toggle').click()`);

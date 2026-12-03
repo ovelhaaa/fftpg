@@ -378,7 +378,7 @@ export function prepareHarmonizer(config, _shared, parameters, existingState = n
     bandScratchB: new Float32Array(MAX_ENV_BANDS),
   };
 
-  const state = { persistent, scratch };
+  const state = { persistent, scratch, coefficients: {} };
   if (parameters) updateHarmonizerParameters(state, parameters);
   return state;
 }

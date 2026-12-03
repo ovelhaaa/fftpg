@@ -927,7 +927,12 @@ export class SpectralProcessor {
     if (!options.skipReset && this.channels && this.frameIndex > 0) {
       const affected = findStatefulModulesAffectedByReorder(prevOrder, deduped, STATEFUL_MODULE_IDS);
       for (let i = 0; i < affected.length; i++) {
-        this.resetModuleState(affected[i], STATE_POLICIES.RESET);
+        const modId = affected[i];
+        const modDef = MODULE_REGISTRY.get(modId);
+        if (modDef && modDef.descriptor && modDef.descriptor.resetOnReorder === false) {
+          continue;
+        }
+        this.resetModuleState(modId, STATE_POLICIES.RESET);
       }
     }
 
