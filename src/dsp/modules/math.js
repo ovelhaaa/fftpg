@@ -20,6 +20,7 @@ import { STATE_POLICIES } from '../runtime/state-lifecycle.js';
 import {
   computeSpectralPeak,
   computeStereoSpectralEnergy,
+  computeMaskedStereoSpectralEnergy,
   computeSourceAlignmentGain,
   normalizeToMask01,
   computeOutputCompensationGain,
@@ -35,6 +36,7 @@ import {
   lerpMag,
   complexLerpPolar,
   blendPhaseCircular,
+  blendPhaseEnergyWeighted,
   buildFreqRangeMask,
 } from '../core/spectral-interpolation.js';
 
@@ -258,6 +260,9 @@ export function prepareMath(config, _shared, parameters) {
       smoothedOutComp: 1.0,
       smoothedEnvB: new Float32Array(numBins),
       hasEnvHistory: false,
+      hasScaleHistory: false,
+      hasCompHistory: false,
+      lastSourceValid: false,
     },
     scratch: {
       bScaled: new Float32Array(numBins),
@@ -297,6 +302,9 @@ export function resetMath(state, policy = STATE_POLICIES.RESET, parameters = nul
   state.persistent.smoothedOutComp = 1.0;
   state.persistent.smoothedEnvB.fill(0);
   state.persistent.hasEnvHistory = false;
+  state.persistent.hasScaleHistory = false;
+  state.persistent.hasCompHistory = false;
+  state.persistent.lastSourceValid = false;
   if (parameters) {
     state.persistent.smoothedAmount = parameters.amount;
     state.persistent.smoothedBGain = parameters.bGain;
@@ -317,8 +325,20 @@ export function stepMathSmoother(state, parameters, alpha, snap) {
 export function onMathParamChange(state, parameters, key) {
   if (key === 'response' || key === 'freqMin' || key === 'freqMax') {
     updateMathParameters(state, parameters);
+    if (key === 'freqMin' || key === 'freqMax') {
+      state.persistent.hasCompHistory = false;
+    }
+  } else if (key === 'normalization' || key === 'operation') {
+    state.persistent.hasEnvHistory = false;
+    state.persistent.hasScaleHistory = false;
+    state.persistent.hasCompHistory = false;
+  } else if (key === 'outputComp') {
+    state.persistent.hasCompHistory = false;
+    state.persistent.smoothedOutComp = 1.0;
   } else if (key === 'bypass' && parameters.bypass) {
     state.persistent.hasEnvHistory = false;
+    state.persistent.hasScaleHistory = false;
+    state.persistent.hasCompHistory = false;
     state.persistent.smoothedOutComp = 1.0;
   }
 }
@@ -357,18 +377,28 @@ function computeMagnitudeOp(op, a, bVal, bMask, floor, maxGain) {
       const overlapRatio = (2.0 * a * bVal) / sumSq; // 1 when a == bVal, 0 when orthogonal
       return Math.abs(a - bVal) * (1.0 - overlapRatio);
     }
-    case 'inverseMask':
-      return a * (1.0 - bMask);
+    case 'inverseMask': {
+      // Attenuation mask strictly bounded to [0, 1] regardless of normalization (M4 Part A Sec 5)
+      const atten = bMask > 1.0 ? 1.0 : bMask < 0.0 ? 0.0 : bMask;
+      return a * (1.0 - atten);
+    }
     default:
       return a;
   }
 }
 
 export function processMath(frame, state, parameters, context) {
-  // Absent sidechain B policy (M3 Sec 35): safe passthrough of A
+  // Absent sidechain B policy (M3 Sec 35): safe passthrough of A + reset incompatible histories
   if (!frame.sidechain || !frame.sidechain.connected || !frame.sidechain.valid) {
+    if (state.persistent.lastSourceValid) {
+      state.persistent.hasEnvHistory = false;
+      state.persistent.hasScaleHistory = false;
+      state.persistent.hasCompHistory = false;
+      state.persistent.lastSourceValid = false;
+    }
     return;
   }
+  state.persistent.lastSourceValid = true;
 
   const useSmoothed = Boolean(context && context.inStftLoop && context.paramSmoothingEnabled);
   const rawAmount = useSmoothed ? state.persistent.smoothedAmount : parameters.amount;
@@ -412,7 +442,11 @@ export function processMath(frame, state, parameters, context) {
   const bEnvRaw = state.scratch.bEnvRaw;
   const smoothedEnvB = state.persistent.smoothedEnvB;
 
-  const inEnergy = outputComp ? computeStereoSpectralEnergy(magL, magR, numBins) : 0;
+  const inEnergy = outputComp
+    ? isFullBand
+      ? computeStereoSpectralEnergy(magL, magR, numBins)
+      : computeMaskedStereoSpectralEnergy(magL, magR, freqMask, numBins)
+    : 0;
 
   // 1. Prepare normalized representations of read-only Sidechain B
   const needsEnvelope = normMode === 'envelopeNorm';
@@ -485,10 +519,11 @@ export function processMath(frame, state, parameters, context) {
         maxGain
       );
       const effScale =
-        respAlpha > 0 && state.persistent.hasEnvHistory
+        respAlpha > 0 && state.persistent.hasScaleHistory
           ? state.persistent.smoothedScaleB * respAlpha + rawScale * oneMinusResp
           : rawScale;
       state.persistent.smoothedScaleB = effScale;
+      state.persistent.hasScaleHistory = true;
       for (let k = 0; k < numBins; k++) {
         bScaled[k] = scMag[k] * effScale;
       }
@@ -577,33 +612,39 @@ export function processMath(frame, state, parameters, context) {
         if (k === 0 || k === lastBin) {
           // Real-signal DC / Nyquist phase preservation
           phase[k] = snapRealEndpointPhase(Math.cos(pA));
-        } else if (phaseMode === 'phaseB') {
-          phase[k] = scMag[k] > floorAbs ? scPhase[k] : pA;
-        } else if (phaseMode === 'phaseBlend') {
+        } else if (phaseMode === 'phaseB' || phaseMode === 'phaseBlend') {
+          // Continuous circular transition from pA at effAmt=0 toward pB at effAmt=1 (M4 Part A Sec 7)
           if (scMag[k] > floorAbs) {
             phase[k] = blendPhaseCircular(pA, scPhase[k], effAmt);
           }
+        } else if (phaseMode === 'complex') {
+          // Energy-weighted phase blend so 'complex' never silently falls back to phaseA
+          phase[k] = blendPhaseEnergyWeighted(pA, scPhase[k], mA, bScaled[k], effAmt, floorAbs);
         }
-        // 'phaseA' (and fallback): keep phase[k] untouched
+        // 'phaseA': keep phase[k] untouched
       }
     }
   }
 
-  // 3. Optional Output Energy Compensation (stereo-linked, bounded, never boosts silence)
+  // 3. Optional Output Energy Compensation (masked to processed freq range, stereo-linked, bounded)
   if (outputComp) {
-    const outEnergy = computeStereoSpectralEnergy(magL, magR, numBins);
+    const outEnergy = isFullBand
+      ? computeStereoSpectralEnergy(magL, magR, numBins)
+      : computeMaskedStereoSpectralEnergy(magL, magR, freqMask, numBins);
     const floorE = floorAbs * floorAbs;
     const rawComp = computeOutputCompensationGain(inEnergy, outEnergy, floorE, maxGain);
     const comp =
-      respAlpha > 0
+      respAlpha > 0 && state.persistent.hasCompHistory
         ? state.persistent.smoothedOutComp * respAlpha + rawComp * oneMinusResp
         : rawComp;
     state.persistent.smoothedOutComp = comp;
+    state.persistent.hasCompHistory = true;
 
-    // Blend compensation with amount so amount=0 is strictly identity
-    const effComp = 1.0 + (comp - 1.0) * amount;
-    if (Math.abs(effComp - 1.0) > 1e-4) {
+    const deltaComp = (comp - 1.0) * amount;
+    if (Math.abs(deltaComp) > 1e-4) {
       for (let k = 0; k < numBins; k++) {
+        const effComp = isFullBand ? 1.0 + deltaComp : 1.0 + deltaComp * freqMask[k];
+        if (Math.abs(effComp - 1.0) <= 1e-6) continue;
         magL[k] = clampSafeMagnitude(magL[k] * effComp, magKnee, magCeiling, diagnostics);
         magR[k] = clampSafeMagnitude(magR[k] * effComp, magKnee, magCeiling, diagnostics);
       }
@@ -613,6 +654,8 @@ export function processMath(frame, state, parameters, context) {
 
 export function processMathBypass(_frame, state) {
   state.persistent.hasEnvHistory = false;
+  state.persistent.hasScaleHistory = false;
+  state.persistent.hasCompHistory = false;
   state.persistent.smoothedOutComp = 1.0;
 }
 

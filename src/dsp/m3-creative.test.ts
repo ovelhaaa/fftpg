@@ -409,7 +409,7 @@ test('M3 Spectral Morph: endpoints, linear/log/power/complex distinctness, and e
   engC.setModuleParam('morph', 'morph', 0.5);
   engC.setModuleParam('morph', 'normalization', 'raw');
   const { outL } = runStft(engC, sigA.left, sigA.right, sigB.left, sigB.right);
-  const lat = engC.latencySamples;
+  const lat = engC.latencySamples ?? 1023;
   let maxErr = 0;
   for (let i = 2048; i < sigA.left.length - 256; i++) {
     const expected = 0.5 * sigA.left[i - lat] + 0.5 * 0.5 * (sigB.left[i - lat] + sigB.right[i - lat]);

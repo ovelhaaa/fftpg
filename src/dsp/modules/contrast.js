@@ -26,6 +26,7 @@ import { STATE_POLICIES } from '../runtime/state-lifecycle.js';
 import {
   computeSpectralPeak,
   computeStereoSpectralEnergy,
+  computeMaskedStereoSpectralEnergy,
   computeOutputCompensationGain,
   clampSafeMagnitude,
 } from '../core/spectral-normalization.js';
@@ -261,6 +262,7 @@ export function prepareContrast(config, _shared, parameters) {
       refL: new Float32Array(numBins),
       refR: new Float32Array(numBins),
       hasRefHistory: false,
+      hasCompHistory: false,
     },
     scratch: {
       linkedMag: new Float32Array(numBins),
@@ -299,6 +301,7 @@ export function resetContrast(state, policy = STATE_POLICIES.RESET, parameters =
   state.persistent.refL.fill(0);
   state.persistent.refR.fill(0);
   state.persistent.hasRefHistory = false;
+  state.persistent.hasCompHistory = false;
   if (parameters) {
     state.persistent.smoothedAmount = parameters.amount;
     state.persistent.smoothedContrast = parameters.contrast;
@@ -319,11 +322,18 @@ export function stepContrastSmoother(state, parameters, alpha, snap) {
 export function onContrastParamChange(state, parameters, key) {
   if (key === 'response' || key === 'width' || key === 'freqMin' || key === 'freqMax') {
     updateContrastParameters(state, parameters);
+    if (key === 'width') state.persistent.hasRefHistory = false;
+    if (key === 'freqMin' || key === 'freqMax') state.persistent.hasCompHistory = false;
   } else if (key === 'bypass' && parameters.bypass) {
     state.persistent.hasRefHistory = false;
+    state.persistent.hasCompHistory = false;
     state.persistent.smoothedOutComp = 1.0;
-  } else if (key === 'stereoMode') {
+  } else if (key === 'stereoMode' || key === 'mode') {
     state.persistent.hasRefHistory = false;
+    state.persistent.hasCompHistory = false;
+  } else if (key === 'outputComp') {
+    state.persistent.hasCompHistory = false;
+    state.persistent.smoothedOutComp = 1.0;
   }
 }
 
@@ -437,7 +447,11 @@ export function processContrast(frame, state, parameters, context) {
 
   const refRaw = state.scratch.refRaw;
   const fwdScratch = state.scratch.fwdScratch;
-  const inEnergy = outputComp ? computeStereoSpectralEnergy(magL, magR, numBins) : 0;
+  const inEnergy = outputComp
+    ? isFullBand
+      ? computeStereoSpectralEnergy(magL, magR, numBins)
+      : computeMaskedStereoSpectralEnergy(magL, magR, freqMask, numBins)
+    : 0;
 
   if (stereoMode === 'linked') {
     const linkedMag = state.scratch.linkedMag;
@@ -511,20 +525,25 @@ export function processContrast(frame, state, parameters, context) {
 
   state.persistent.hasRefHistory = true;
 
-  // Optional stereo-linked Output Energy Compensation
+  // Optional stereo-linked Output Energy Compensation (masked to processed freq range)
   if (outputComp) {
-    const outEnergy = computeStereoSpectralEnergy(magL, magR, numBins);
+    const outEnergy = isFullBand
+      ? computeStereoSpectralEnergy(magL, magR, numBins)
+      : computeMaskedStereoSpectralEnergy(magL, magR, freqMask, numBins);
     const floorE = floorAbs * floorAbs;
     const rawComp = computeOutputCompensationGain(inEnergy, outEnergy, floorE, maxGain);
     const comp =
-      respAlpha > 0
+      respAlpha > 0 && state.persistent.hasCompHistory
         ? state.persistent.smoothedOutComp * respAlpha + rawComp * oneMinusResp
         : rawComp;
     state.persistent.smoothedOutComp = comp;
+    state.persistent.hasCompHistory = true;
 
-    const effComp = 1.0 + (comp - 1.0) * amount;
-    if (Math.abs(effComp - 1.0) > 1e-4) {
+    const deltaComp = (comp - 1.0) * amount;
+    if (Math.abs(deltaComp) > 1e-4) {
       for (let k = 0; k < numBins; k++) {
+        const effComp = isFullBand ? 1.0 + deltaComp : 1.0 + deltaComp * freqMask[k];
+        if (Math.abs(effComp - 1.0) <= 1e-6) continue;
         magL[k] = clampSafeMagnitude(magL[k] * effComp, magKnee, magCeiling, diagnostics);
         magR[k] = clampSafeMagnitude(magR[k] * effComp, magKnee, magCeiling, diagnostics);
       }
@@ -534,6 +553,7 @@ export function processContrast(frame, state, parameters, context) {
 
 export function processContrastBypass(_frame, state) {
   state.persistent.hasRefHistory = false;
+  state.persistent.hasCompHistory = false;
   state.persistent.smoothedOutComp = 1.0;
 }
 

@@ -48,6 +48,33 @@ export function computeStereoSpectralEnergy(magL, magR, numBins) {
 }
 
 /**
+ * Stereo-linked unilateral spectral energy weighted by a frequency-range mask w[k] in [0, 1].
+ * Ensures Output Energy Compensation measures only the processed frequency region.
+ */
+export function computeMaskedStereoSpectralEnergy(magL, magR, mask, numBins) {
+  if (numBins <= 0) return 0;
+  const w0 = mask[0];
+  let sumL = w0 * magL[0] * magL[0];
+  let sumR = w0 * magR[0] * magR[0];
+  const last = numBins - 1;
+  for (let k = 1; k < last; k++) {
+    const w = mask[k];
+    if (w <= 0) continue;
+    const mL = magL[k];
+    const mR = magR[k];
+    sumL += 2.0 * w * mL * mL;
+    sumR += 2.0 * w * mR * mR;
+  }
+  if (last > 0) {
+    const wN = mask[last];
+    sumL += wN * magL[last] * magL[last];
+    sumR += wN * magR[last] * magR[last];
+  }
+  const mean = 0.5 * (sumL + sumR);
+  return Number.isFinite(mean) ? mean : 0;
+}
+
+/**
  * Unilateral spectral RMS derived from Parseval-consistent energy.
  */
 export function computeSpectralRms(mag, numBins) {
