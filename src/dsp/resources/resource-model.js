@@ -333,7 +333,38 @@ export function analyzeChainResources(configOrSampleRate, stateOrIR, options = {
     (deps.usesSidechain ? stft.breakdown.stftSidechainBytes + stft.breakdown.scFrameBytes : 0) +
     activeMemoryBankBytes;
 
-  const activeAlgorithmBytes = sharedActiveBytes + activeModulesTotalBytes;
+  // M6.1 active modulation accounting (separating active DSP buffers from UI-only metadata)
+  const modCfg = stateOrIR && stateOrIR.modulation ? stateOrIR.modulation : null;
+  const activeRoutes = modCfg && Array.isArray(modCfg.routes)
+    ? modCfg.routes.filter((r) => r && r.enabled !== false)
+    : [];
+  const activeTriggers = modCfg && Array.isArray(modCfg.triggers)
+    ? modCfg.triggers.filter((t) => t && t.enabled !== false)
+    : [];
+  const activeMacroAssignmentsCount = modCfg && Array.isArray(modCfg.macros)
+    ? modCfg.macros.reduce((acc, m) => acc + (Array.isArray(m?.assignments) ? m.assignments.length : 0), 0)
+    : 0;
+  const activeDests = new Set();
+  for (const r of activeRoutes) if (r.destinationId) activeDests.add(r.destinationId);
+  if (modCfg && Array.isArray(modCfg.macros)) {
+    for (const m of modCfg.macros) {
+      if (Array.isArray(m?.assignments)) {
+        for (const a of m.assignments) if (a?.destinationId) activeDests.add(a.destinationId);
+      }
+    }
+  }
+  const memorySequencerActive = Boolean(modCfg && modCfg.memorySequencer && modCfg.memorySequencer.enabled);
+  const usesSpectralMods = Boolean(
+    activeRoutes.some((r) =>
+      ['bandLow', 'bandMid', 'bandHigh', 'spectralCentroid', 'spectralFlux', 'spectralFlatness'].includes(r.sourceId)
+    ) || activeTriggers.some((t) => t.source === 'spectralFluxThreshold')
+  );
+  const modulationActiveBytes =
+    (usesSpectralMods ? stft.breakdown.modulationSpectralSourcesBytes : 0) +
+    (memorySequencerActive ? stft.breakdown.modulationMemSeqScratchBytes : 0) +
+    (activeRoutes.length > 0 || activeMacroAssignmentsCount > 0 ? stft.breakdown.modulationMatrixBytes + 4 * F32 : 0);
+
+  const activeAlgorithmBytes = sharedActiveBytes + modulationActiveBytes + activeModulesTotalBytes;
 
   // 3. Hypothetical specialized serial chain:
   //    Omits inactive modules, visualization buffers, unused sidechain buffers,
@@ -347,6 +378,7 @@ export function analyzeChainResources(configOrSampleRate, stateOrIR, options = {
 
   const estimatedSpecializedBytes =
     specializedSharedBytes +
+    modulationActiveBytes +
     activeModulesPersistentBytes +
     activeModulesCoeffBytes +
     maxActiveModuleScratchBytes;
@@ -381,29 +413,30 @@ export function analyzeChainResources(configOrSampleRate, stateOrIR, options = {
       },
       modulation: {
         allocatedBytes: stft.breakdown.modulationRuntimeBytes,
+        activeAllocatedBytes: modulationActiveBytes,
+        uiMetadataDspBytes: 0,
+        midiCcDspBytes: 4 * F32,
         spectralSourcesBytes: stft.breakdown.modulationSpectralSourcesBytes,
         memorySequencerScratchBytes: stft.breakdown.modulationMemSeqScratchBytes,
         matrixBytes: stft.breakdown.modulationMatrixBytes,
-        activeRoutesCount:
-          stateOrIR && stateOrIR.modulation && Array.isArray(stateOrIR.modulation.routes)
-            ? stateOrIR.modulation.routes.filter((r) => r && r.enabled !== false).length
-            : 0,
-        activeTriggersCount:
-          stateOrIR && stateOrIR.modulation && Array.isArray(stateOrIR.modulation.triggers)
-            ? stateOrIR.modulation.triggers.filter((t) => t && t.enabled !== false).length
-            : 0,
-        memorySequencerActive: Boolean(
-          stateOrIR &&
-            stateOrIR.modulation &&
-            stateOrIR.modulation.memorySequencer &&
-            stateOrIR.modulation.memorySequencer.enabled
-        ),
+        activeRoutesCount: activeRoutes.length,
+        activeMacroAssignmentsCount,
+        activeModulatedDestsCount: activeDests.size,
+        totalCompiledRoutesEstimate: Math.min(64, activeRoutes.length + activeMacroAssignmentsCount),
+        activeTriggersCount: activeTriggers.length,
+        memorySequencerActive,
+        usesSpectralMods,
+        modulationSidechainNeeded: Boolean(deps.modulationUsesSidechain),
+        capacities: {
+          maxExplicitRoutes: 32,
+          maxMacroAssignmentsPerMacro: 8,
+          maxTotalMacroAssignments: 32,
+          maxModOfModRoutes: 16,
+          maxCompiledRoutes: 64,
+          maxTriggerRoutes: 16,
+        },
         spectralSourceInput:
-          (stateOrIR &&
-            stateOrIR.modulation &&
-            stateOrIR.modulation.spectralSources &&
-            stateOrIR.modulation.spectralSources.source) ||
-          'inputA',
+          (modCfg && modCfg.spectralSources && modCfg.spectralSources.source) || 'inputA',
       },
       allModules: {
         persistentBytes: allModulesPersistentBytes,

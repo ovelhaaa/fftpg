@@ -11,8 +11,11 @@
  */
 
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { pathToFileURL } from 'node:url';
+import { execFileSync } from 'node:child_process';
 import { performance } from 'node:perf_hooks';
 import { createDspBundle } from '../src/dsp/dsp-core.js';
 import { createSpectralLabWorkletProcessorClass } from '../src/dsp/worklet-loader.js';
@@ -75,6 +78,7 @@ interface BenchScenario {
   overlap: number;
   useSidechain: boolean;
   setup: (engine: any) => void;
+  EngineCtor?: any;
 }
 
 function buildIsolated(moduleId: string, overrides: Record<string, any> = {}) {
@@ -95,7 +99,8 @@ function buildIsolated(moduleId: string, overrides: Record<string, any> = {}) {
 function runScenarioOnce(sc: BenchScenario, warmupBlocks = 48, measureBlocks = 360) {
   const blockSize = 128;
   const initT0 = performance.now();
-  const engine = new SpectralProcessor(sc.sampleRate, {
+  const Ctor = sc.EngineCtor || SpectralProcessor;
+  const engine = new Ctor(sc.sampleRate, {
     fftSize: sc.fftSize,
     overlap: sc.overlap,
     windowType: 'hann',
@@ -325,7 +330,178 @@ function hashDspSourceTree(rootDir: string): string {
   return h.digest('hex').slice(0, 16);
 }
 
-function main() {
+async function loadProcessorFromCommit(commitRef: string): Promise<{ SpectralProcessor: any; cleanup: () => void } | null> {
+  let tmpDir: string | null = null;
+  try {
+    const resolved = execFileSync('git', ['rev-parse', '--verify', commitRef], { encoding: 'utf8' }).trim();
+    const treeList = execFileSync('git', ['ls-tree', '-r', '--name-only', resolved, 'src/dsp'], { encoding: 'utf8' })
+      .split(/\r?\n/)
+      .map((s) => s.trim())
+      .filter((s) => s.endsWith('.js') && !path.basename(s).startsWith('_'));
+    if (!treeList.includes('src/dsp/runtime/spectral-processor.js')) return null;
+
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fftpg-bench-git-'));
+    for (const relPath of treeList) {
+      const content = execFileSync('git', ['show', `${resolved}:${relPath}`]);
+      const dest = path.join(tmpDir, relPath);
+      fs.mkdirSync(path.dirname(dest), { recursive: true });
+      fs.writeFileSync(dest, content);
+    }
+    const mod = await import(pathToFileURL(path.join(tmpDir, 'src/dsp/dsp-core.js')).href);
+    const bundle = mod.createDspBundle();
+    const dirToRm = tmpDir;
+    return {
+      SpectralProcessor: bundle.SpectralProcessor,
+      cleanup: () => fs.rmSync(dirToRm, { recursive: true, force: true }),
+    };
+  } catch {
+    if (tmpDir) {
+      try {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+      } catch {
+        // ignore
+      }
+    }
+    return null;
+  }
+}
+
+async function runFourWayCriticalComparison(runs: number) {
+  const compareConfigs = [1024, 2048];
+  const entries: any[] = [];
+
+  let m5Loader: { SpectralProcessor: any; cleanup: () => void } | null = null;
+  try {
+    m5Loader = await loadProcessorFromCommit('b24b77e');
+  } catch {
+    m5Loader = null;
+  }
+
+  let m6PartAArtifact: any = null;
+  const partAPath = path.resolve('regression/benchmark-m6-partA-after.json');
+  if (fs.existsSync(partAPath)) {
+    try {
+      m6PartAArtifact = JSON.parse(fs.readFileSync(partAPath, 'utf8'));
+    } catch {
+      m6PartAArtifact = null;
+    }
+  }
+
+  const setupCathedral = (engine: any, fftSize: number, withModulation: boolean) => {
+    const preset = FACTORY_PRESETS.find((p) => p.id === 'm5-harmonic-cathedral')!;
+    const st = cloneState(preset.state);
+    st.global.fftSize = fftSize;
+    st.global.overlap = 4;
+    if (withModulation) {
+      st.modulation = {
+        transport: { bpm: 120, playing: true, timeSignatureNumerator: 4, timeSignatureDenominator: 4 },
+        lfos: [
+          { id: 'lfo1', enabled: true, waveform: 'sine', rateMode: 'sync', division: '1/4', depth: 0.7, polarity: 'bipolar' },
+          { id: 'lfo2', enabled: true, waveform: 'triangle', rateMode: 'free', rateHz: 0.35, depth: 0.5, polarity: 'unipolar' },
+        ],
+        envelopes: [
+          { id: 'env1', enabled: true, source: 'inputA', detector: 'rms', attackMs: 12, releaseMs: 160, sensitivity: 1.5 },
+        ],
+        spectralSources: { source: 'inputA', smoothingMs: 20 },
+        macros: [
+          {
+            id: 'macro1',
+            name: 'Macro 1',
+            value: 0.6,
+            defaultValue: 0.5,
+            smoothingMs: 15,
+            assignments: [{ destinationId: 'diffusionReverb.mix', min: 0.3, max: 0.75, invert: false, curve: 'linear' }],
+          },
+        ],
+        routes: [
+          { id: 'r1', enabled: true, sourceId: 'lfo1', destinationId: 'resonator.resonance', depth: 0.25, polarity: 'bipolar', combineMode: 'additive' },
+          { id: 'r2', enabled: true, sourceId: 'lfo2', destinationId: 'bloom.mix', depth: 0.2, polarity: 'unipolar', combineMode: 'additive' },
+          { id: 'r3', enabled: true, sourceId: 'spectralCentroid', destinationId: 'diffusionReverb.diffusion', depth: 0.35, polarity: 'unipolar', combineMode: 'additive' },
+          { id: 'r4', enabled: true, sourceId: 'env1', destinationId: 'bloom.decay', depth: 0.2, polarity: 'unipolar', combineMode: 'additive' },
+        ],
+      };
+    }
+    engine.applyFullState(st);
+  };
+
+  try {
+    for (const fftSize of compareConfigs) {
+      const m5Bench = m5Loader
+        ? runScenarioRepeated(
+            {
+              id: `cmp-m5-n${fftSize}`,
+              name: `M5 (b24b77e) Res+Bloom+Rev N=${fftSize}`,
+              sampleRate: 48000,
+              fftSize,
+              overlap: 4,
+              useSidechain: false,
+              EngineCtor: m5Loader.SpectralProcessor,
+              setup: (e) => setupCathedral(e, fftSize, false),
+            },
+            runs
+          )
+        : null;
+
+      const m61Unmod = runScenarioRepeated(
+        {
+          id: `cmp-m61-unmod-n${fftSize}`,
+          name: `M6.1 Unmodulated Res+Bloom+Rev N=${fftSize}`,
+          sampleRate: 48000,
+          fftSize,
+          overlap: 4,
+          useSidechain: false,
+          setup: (e) => setupCathedral(e, fftSize, false),
+        },
+        runs
+      );
+
+      const m61Mod = runScenarioRepeated(
+        {
+          id: `cmp-m61-mod-n${fftSize}`,
+          name: `M6.1 Modulated Res+Bloom+Rev N=${fftSize}`,
+          sampleRate: 48000,
+          fftSize,
+          overlap: 4,
+          useSidechain: false,
+          setup: (e) => setupCathedral(e, fftSize, true),
+        },
+        runs
+      );
+
+      const preservedScenario =
+        fftSize === 2048 && m6PartAArtifact && Array.isArray(m6PartAArtifact.scenarios)
+          ? m6PartAArtifact.scenarios.find((s: any) => s.id === 'm5-combo-res-bloom-rev') || null
+          : null;
+
+      entries.push({
+        fftSize,
+        overlap: 4,
+        sampleRate: 48000,
+        m5CommitB24b77e: m5Bench,
+        m6PartAPreservedArtifact: preservedScenario
+          ? {
+              note: 'Historical preserved artifact from regression/benchmark-m6-partA-after.json (measured in prior session)',
+              meanMs: preservedScenario.meanMs,
+              p95Ms: preservedScenario.p95Ms,
+              p99Ms: preservedScenario.p99Ms,
+            }
+          : null,
+        m61Unmodulated: m61Unmod,
+        m61Modulated: m61Mod,
+      });
+    }
+  } finally {
+    if (m5Loader) m5Loader.cleanup();
+  }
+
+  return {
+    provenanceNote:
+      'M5 (b24b77e), M6.1 Unmodulated, and M6.1 Modulated ran in the same Node.js session. M6.0 Part A column is explicitly cited from preserved regression/benchmark-m6-partA-after.json (N=2048).',
+    configs: entries,
+  };
+}
+
+async function main() {
   const label = getArg('label', 'm1-1');
   const runs = Math.max(1, parseInt(getArg('runs', '5'), 10) || 5);
   const dspCoreSha256 = hashDspSourceTree(path.resolve('src/dsp'));
@@ -677,7 +853,7 @@ function main() {
     },
   ];
 
-  for (const presetId of ['shimmering-drone', 'harmonic-noise-choir', 'tubular-bell-stretch', 'daft-colono-classic', 'robot-giant-formants']) {
+  for (const presetId of ['shimmering-drone', 'harmonic-noise-choir', 'tubular-bell-stretch', 'daft-colono-classic', 'robot-giant-formants', 'm61-pulse-gate-shimmer', 'm61-memseq-morph-cadence', 'm61-harmonic-midi-performance-rig']) {
     const preset = FACTORY_PRESETS.find((p) => p.id === presetId);
     if (!preset) continue;
     const isVoc = presetId.includes('daft') || presetId.includes('robot');
@@ -688,13 +864,78 @@ function main() {
       fftSize: preset.state.global.fftSize,
       overlap: preset.state.global.overlap,
       useSidechain: isVoc,
-      setup: (engine) => engine.applyFullState(cloneState(preset.state)),
+      setup: (engine) => {
+        if (preset.factoryMemorySlots) {
+          for (const [slotId, kind] of Object.entries(preset.factoryMemorySlots)) {
+            engine.importMemoryAsset(slotId, buildFactoryMemoryAsset(kind, preset.state.global.fftSize, 48000), { isFactory: true });
+          }
+        }
+        engine.applyFullState(cloneState(preset.state));
+      },
     });
   }
+
+  // Dedicated M6.1 Modulation Stress Scenarios
+  scenarios.push(
+    {
+      id: 'm61-mod-matrix-4lfos-2envs-spectral',
+      name: 'M6.1 Modulation: 4 LFOs + 2 Envs + Spectral Sources + 8 Routes (N=2048)',
+      sampleRate: 48000,
+      fftSize: 2048,
+      overlap: 4,
+      useSidechain: false,
+      setup: (engine) => {
+        const st: any = createDefaultState();
+        st.modules.delay.bypass = false;
+        st.modules.pan.bypass = false;
+        st.modules.contrast.bypass = false;
+        st.modulation = {
+          transport: { bpm: 120, playing: true },
+          lfos: [
+            { id: 'lfo1', enabled: true, waveform: 'sine', rateMode: 'sync', division: '1/4', depth: 0.7 },
+            { id: 'lfo2', enabled: true, waveform: 'triangle', rateMode: 'free', rateHz: 0.8, depth: 0.6 },
+            { id: 'lfo3', enabled: true, waveform: 'pulse', rateMode: 'sync', division: '1/8', depth: 0.5 },
+            { id: 'lfo4', enabled: true, waveform: 'smoothRandom', rateMode: 'free', rateHz: 0.4, depth: 0.5 },
+          ],
+          envelopes: [
+            { id: 'env1', enabled: true, source: 'inputA', detector: 'rms' },
+            { id: 'env2', enabled: true, source: 'output', detector: 'peak' },
+          ],
+          spectralSources: { source: 'inputA' },
+          routes: [
+            { id: 'r1', enabled: true, sourceId: 'lfo1', destinationId: 'delay.mix', depth: 0.4 },
+            { id: 'r2', enabled: true, sourceId: 'lfo2', destinationId: 'delay.feedback', depth: 0.3 },
+            { id: 'r3', enabled: true, sourceId: 'lfo3', destinationId: 'pan.width', depth: 0.4 },
+            { id: 'r4', enabled: true, sourceId: 'lfo4', destinationId: 'contrast.amount', depth: 0.35 },
+            { id: 'r5', enabled: true, sourceId: 'env1', destinationId: 'delay.spread', depth: 0.3 },
+            { id: 'r6', enabled: true, sourceId: 'spectralCentroid', destinationId: 'pan.rate', depth: 0.3 },
+            { id: 'r7', enabled: true, sourceId: 'spectralFlux', destinationId: 'global.dryWet', depth: 0.2 },
+            { id: 'r8', enabled: true, sourceId: 'env2', destinationId: 'lfo1.depth', depth: 0.25 },
+          ],
+        };
+        engine.applyFullState(st);
+      },
+    },
+    {
+      id: 'm61-combo-res-bloom-rev-n1024-unmod',
+      name: 'M6.1 Critical Chain Unmodulated (48k, N=1024, ov=4)',
+      sampleRate: 48000,
+      fftSize: 1024,
+      overlap: 4,
+      useSidechain: false,
+      setup: (engine) => {
+        const preset = FACTORY_PRESETS.find((p) => p.id === 'm5-harmonic-cathedral')!;
+        const st = cloneState(preset.state);
+        st.global.fftSize = 1024;
+        engine.applyFullState(st);
+      },
+    }
+  );
 
   const results = scenarios.map((sc) => runScenarioRepeated(sc, runs));
   const reconfig = measureReconfigOverhead(runs);
   const workletTransition = measureWorkletTransitionOverhead();
+  const fourWayComparison = await runFourWayCriticalComparison(runs);
 
   const m2AttentionFlags = results
     .filter((r) => r.exceedsBudgetAtP95 || r.exceedsBudgetAtP99)
@@ -721,6 +962,7 @@ function main() {
     scenarios: results,
     reconfigOverhead: reconfig,
     workletTransitionOverhead: workletTransition,
+    fourWayComparison,
     m2AttentionFlags,
   };
 

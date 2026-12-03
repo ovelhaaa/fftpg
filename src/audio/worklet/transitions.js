@@ -20,6 +20,7 @@
 import { isTopologicalParameter } from '../../dsp/registry/parameter-schema.js';
 import { STATE_POLICIES } from '../../dsp/runtime/state-lifecycle.js';
 import {
+  WORKLET_MESSAGE_TYPES,
   WORKLET_TRANSITION_STATES,
   WORKLET_TIMING_MS,
   cloneControlValue,

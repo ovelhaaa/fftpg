@@ -24,8 +24,10 @@ import {
   listModulatableDestinations,
   getParameterModulationSpec,
   MODULE_PARAM_SPECS,
+  GLOBAL_PARAM_SPECS,
   MODULATION_CLASSES,
 } from '../dsp/registry/parameter-schema.js';
+import { MODULE_META } from '../dsp/presets.js';
 
 const TIME_SIGNATURES = [
   { label: '4/4', num: 4, den: 4 },
@@ -79,16 +81,18 @@ export function buildGroupedDestinationSelect(selectedId, includeModOfMod = true
 
   for (const [moduleId, list] of byModule.entries()) {
     const group = document.createElement('optgroup');
-    const modSpec = MODULE_PARAM_SPECS[moduleId];
-    group.label = modSpec ? modSpec.label : moduleId;
+    const modMeta = MODULE_META[moduleId];
+    group.label = moduleId === 'global' ? 'Global STFT' : modMeta ? modMeta.name : moduleId;
+    const rawSpecs = moduleId === 'global' ? GLOBAL_PARAM_SPECS : MODULE_PARAM_SPECS[moduleId];
     for (const d of list) {
       const opt = document.createElement('option');
-      opt.value = d.id;
+      opt.value = d.destinationId;
       const qualTag =
-        d.modulationClass === MODULATION_CLASSES.CONTINUOUS_QUALIFIED ? ' [Qualificado]' : '';
-      const unitTag = d.unit ? ` (${d.unit})` : '';
-      opt.textContent = `${d.label}${unitTag}${qualTag}`;
-      if (d.id === selectedId) opt.selected = true;
+        d.classification === MODULATION_CLASSES.CONTINUOUS_QUALIFIED ? ' [Qualificado]' : '';
+      const rawUnit = rawSpecs && rawSpecs[d.key] && rawSpecs[d.key].unit ? rawSpecs[d.key].unit : '';
+      const unitTag = rawUnit ? ` (${rawUnit})` : '';
+      opt.textContent = `${d.key}${unitTag}${qualTag}`;
+      if (d.destinationId === selectedId) opt.selected = true;
       group.appendChild(opt);
     }
     select.appendChild(group);
@@ -140,7 +144,18 @@ export function lookupDestinationSpec(destinationId) {
   }
   const dot = destinationId.indexOf('.');
   if (dot <= 0) return null;
-  return getParameterModulationSpec(destinationId.slice(0, dot), destinationId.slice(dot + 1));
+  const modId = destinationId.slice(0, dot);
+  const key = destinationId.slice(dot + 1);
+  const spec = getParameterModulationSpec(modId, key);
+  if (!spec) return null;
+  const rawSpecs = modId === 'global' ? GLOBAL_PARAM_SPECS : MODULE_PARAM_SPECS[modId];
+  const rawParam = rawSpecs ? rawSpecs[key] : null;
+  return {
+    ...spec,
+    unit: rawParam && rawParam.unit ? rawParam.unit : '',
+    isExponential: spec.scale === 'exponential',
+    isInteger: spec.type === 'int',
+  };
 }
 
 export class TransportMacrosUI {
@@ -547,7 +562,7 @@ export class TransportMacrosUI {
       this._getTotalAssignmentsCount() >= MAX_TOTAL_MACRO_ASSIGNMENTS;
     addBtn.addEventListener('click', () => {
       const dests = listModulatableDestinations({ includeExpensive: true });
-      const firstId = dests[0]?.id || 'filter.mix';
+      const firstId = dests[0]?.destinationId || 'delay.mix';
       macro.assignments.push({
         destinationId: firstId,
         min: 0,

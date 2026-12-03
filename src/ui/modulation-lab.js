@@ -508,8 +508,8 @@ export class ModulationLabUI {
       }, 'Modo de Taxa');
       card.appendChild(this._labeledRow('Rate Mode', rmSelect));
 
-      // Contextual Free Rate Hz vs Musical Division
-      if (lfo.rateMode === 'free') {
+      // Contextual Free/OneShot Rate Hz vs Sync Musical Division
+      if (lfo.rateMode === 'free' || lfo.rateMode === 'oneShot') {
         const rateInput = document.createElement('input');
         rateInput.type = 'number';
         rateInput.className = 'transport-select';
@@ -713,7 +713,7 @@ export class ModulationLabUI {
         id: `route_${Date.now()}_${routes.length + 1}`,
         enabled: true,
         sourceId: 'lfo1',
-        destinationId: dests[0]?.id || 'filter.mix',
+        destinationId: dests[0]?.destinationId || 'delay.mix',
         depth: 0.35,
         curve: 'linear',
         polarity: 'bipolar',

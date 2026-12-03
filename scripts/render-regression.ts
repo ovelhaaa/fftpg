@@ -1719,7 +1719,7 @@ function renderM6AuditionCases(bundle: { Radix2FFT: any; SpectralProcessor: any 
       note: 'Step Sequencer 1 em 1/8 alternando posições espectrais de Morph com Delay sincronizado em 1/8d.',
       configure: (e) => applyPresetWithFactoryAssets(e, 'm6-spectral-arpeggiator'),
       events: [
-        { timeSec: 9.0, action: (e) => e.setModulationState({ transport: { bpm: 132 } }, { mode: 'patch' }) },
+        { timeSec: 9.0, action: (e) => e.applyModulationState({ transport: { bpm: 132 } }, { mode: 'patch' }) },
       ],
     },
     {
@@ -1729,7 +1729,7 @@ function renderM6AuditionCases(bundle: { Radix2FFT: any; SpectralProcessor: any 
       note: 'Sequenciação contínua de 3 retratos no Memory Bank via fonte virtual memSeq sem FFT de sidechain extra.',
       configure: (e) => applyPresetWithFactoryAssets(e, 'm61-memseq-morph-cadence'),
       events: [
-        { timeSec: 8.0, action: (e) => e.setModulationState({ memorySequencer: { transitionMode: 'magnitudeMorph' } }, { mode: 'patch' }) },
+        { timeSec: 8.0, action: (e) => e.applyModulationState({ memorySequencer: { transitionMode: 'magnitudeMorph' } }, { mode: 'patch' }) },
       ],
     },
     {
@@ -1794,9 +1794,9 @@ function renderM6AuditionCases(bundle: { Radix2FFT: any; SpectralProcessor: any 
       note: 'Template de performance ao vivo combinando Resonator + Delay Sync + Reverb + eventos simulados MIDI CC71/CC74.',
       configure: (e) => applyPresetWithFactoryAssets(e, 'm61-harmonic-midi-performance-rig'),
       events: [
-        { timeSec: 4.0, action: (e) => e.handleMidiControlEvent({ channel: 1, messageType: 'cc', controller: 71, value: 112 }) },
-        { timeSec: 8.5, action: (e) => e.handleMidiControlEvent({ channel: 1, messageType: 'cc', controller: 74, value: 118 }) },
-        { timeSec: 13.0, action: (e) => e.handleMidiControlEvent({ channel: 1, messageType: 'cc', controller: 71, value: 40 }) },
+        { timeSec: 4.0, action: (e) => e.handleMidiControlEvent({ type: 'cc', channel: 1, controller: 71, value: 0.88 }) },
+        { timeSec: 8.5, action: (e) => e.handleMidiControlEvent({ type: 'cc', channel: 1, controller: 74, value: 0.92 }) },
+        { timeSec: 13.0, action: (e) => e.handleMidiControlEvent({ type: 'cc', channel: 1, controller: 71, value: 0.32 }) },
       ],
     },
   ];

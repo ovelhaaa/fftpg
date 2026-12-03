@@ -611,3 +611,63 @@ test('M2.0 Sec 8: configureStft rejects invalid fftSize, overlap, and windowType
   }
 });
 
+test('M6.1 Sec 75: Pre-start modulation buffering, causal ACKs, Replace vs Patch, MIDI Learn, and visual telemetry', async () => {
+  const harness = createMockWebAudioHarness();
+  const acks: any[] = [];
+  const learnMsgs: any[] = [];
+  const telemetries: any[] = [];
+  const engine = new SpectralAudioEngine({
+    AudioContextClass: harness.AudioContextClass,
+    AudioWorkletNodeClass: harness.AudioWorkletNodeClass,
+    createWorkletBlobUrl: harness.createWorkletBlobUrl,
+    onModulationAck: (m: any) => acks.push(m),
+    onMidiLearnStatus: (m: any) => learnMsgs.push(m),
+    onModulationTelemetry: (t: any) => telemetries.push(t),
+  });
+
+  try {
+    // 1. Pre-start buffering BEFORE start() must NOT drop edits
+    engine.setTransport({ bpm: 135, playing: true });
+    engine.setMacroValue('macro1', 0.75, true);
+    engine.setModulationState(
+      {
+        lfos: [{ id: 'lfo1', enabled: true, waveform: 'triangle', rateMode: 'sync', division: '1/8' }],
+        routes: [{ id: 'r_pre', enabled: true, sourceId: 'lfo1', destinationId: 'delay.mix', depth: 0.4 }],
+      },
+      { mode: 'patch' }
+    );
+    assert.equal((engine.requestedState as any).modulation.transport.bpm, 135);
+    assert.equal((engine.requestedState as any).modulation.macros[0].value, 0.75);
+
+    await engine.start();
+    const node = harness.createdNodes[0];
+    node.pumpBlocks(16);
+
+    assert.equal(node.processor.engine.transport.bpm, 135, 'Buffered BPM must apply on start()');
+    assert.equal(node.processor.engine.modulationMatrix.routes.length, 1, 'Buffered route must compile on start()');
+    assert.ok(telemetries.length >= 1, 'Telemetry must emit on spectrum frame cadence');
+
+    // 2. Patch preserves unrelated modulation fields & routes
+    engine.setModulationState({ transport: { bpm: 142 } }, { mode: 'patch' });
+    node.pumpBlocks(8);
+    assert.equal(node.processor.engine.transport.bpm, 142);
+    assert.equal(node.processor.engine.modulationMatrix.routes.length, 1);
+
+    // 3. Replace clears previous routes cleanly
+    engine.setModulationState({ transport: { bpm: 120 }, routes: [] }, { mode: 'replace' });
+    node.pumpBlocks(8);
+    assert.equal(node.processor.engine.modulationMatrix.routes.length, 0);
+    assert.ok(acks.length >= 2);
+
+    // 4. MIDI Learn lifecycle via worklet messages
+    engine.armMidiLearn('macro2', { mode: 'continuous' });
+    node.pumpBlocks(4);
+    assert.ok(learnMsgs.some((m) => m.learning && m.learnTarget === 'macro2'));
+    engine.cancelMidiLearn();
+    node.pumpBlocks(4);
+    assert.equal(learnMsgs[learnMsgs.length - 1].learning, false);
+  } finally {
+    await engine.stop();
+  }
+});
+
