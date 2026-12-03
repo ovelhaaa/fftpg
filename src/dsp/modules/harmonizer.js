@@ -332,7 +332,7 @@ function createChannelState(numBins) {
   };
 }
 
-export function prepareHarmonizer(config, existingState) {
+export function prepareHarmonizer(config, _shared, parameters, existingState = null) {
   const fftSize = config.fftSize;
   const hopSize = config.hopSize;
   const sampleRate = config.sampleRate;
@@ -347,6 +347,7 @@ export function prepareHarmonizer(config, existingState) {
     existingState.persistent.sampleRate !== sampleRate;
 
   if (!geometryChanged) {
+    if (parameters) updateHarmonizerParameters(existingState, parameters);
     return existingState;
   }
 
@@ -359,7 +360,10 @@ export function prepareHarmonizer(config, existingState) {
     sampleRate,
     numBins,
     frameToken: 1,
-    smoothedMix: HARMONIZER_PARAM_SPECS.mix.default,
+    smoothedMix:
+      parameters && Number.isFinite(parameters.mix)
+        ? clamp(parameters.mix, 0, 1)
+        : HARMONIZER_PARAM_SPECS.mix.default,
     smoothedVoiceGains: new Float32Array(DEFAULT_VOICE_GAINS),
     channels: [createChannelState(numBins), createChannelState(numBins)],
   };
@@ -374,7 +378,9 @@ export function prepareHarmonizer(config, existingState) {
     bandScratchB: new Float32Array(MAX_ENV_BANDS),
   };
 
-  return { persistent, scratch };
+  const state = { persistent, scratch };
+  if (parameters) updateHarmonizerParameters(state, parameters);
+  return state;
 }
 
 export function resetHarmonizer(state) {
@@ -410,7 +416,7 @@ export function resetHarmonizer(state) {
   }
 }
 
-export function updateHarmonizerParameters(parameters, state) {
+export function updateHarmonizerParameters(state, parameters) {
   if (!state || !state.persistent || !parameters) return;
   const p = state.persistent;
   if (Number.isFinite(parameters.mix)) {
@@ -424,19 +430,18 @@ export function updateHarmonizerParameters(parameters, state) {
   }
 }
 
-export function stepHarmonizerFrameSmoother(parameters, state, context) {
+export function stepHarmonizerFrameSmoother(state, parameters, alpha, snap) {
   if (!state || !state.persistent || !parameters) return;
   const p = state.persistent;
-  const frameMs = context && Number.isFinite(context.frameDurationMs) ? context.frameDurationMs : 10.67;
-  const alpha = 1 - Math.exp(-frameMs / 18);
+  const a = snap ? 1 : clamp(finiteOr(alpha, 0.2), 0, 1);
 
   const targetMix = clamp(finiteOr(parameters.mix, 0.65), 0, 1);
-  p.smoothedMix += (targetMix - p.smoothedMix) * alpha;
+  p.smoothedMix += (targetMix - p.smoothedMix) * a;
 
   for (let v = 0; v < HARMONIZER_NUM_VOICES; v++) {
     const key = `v${v + 1}Gain`;
     const targetG = clamp(finiteOr(parameters[key], DEFAULT_VOICE_GAINS[v]), 0, 1);
-    p.smoothedVoiceGains[v] += (targetG - p.smoothedVoiceGains[v]) * alpha;
+    p.smoothedVoiceGains[v] += (targetG - p.smoothedVoiceGains[v]) * a;
   }
 }
 
@@ -771,7 +776,10 @@ export function processHarmonizer(frame, state, parameters, context) {
   const effectiveMix = clamp(useSmoothed ? p.smoothedMix : finiteOr(parameters.mix, 0.65), 0, 1);
 
   const glideMs = clamp(finiteOr(parameters.glideMs, 20), 0, 1000);
-  const frameMs = context && Number.isFinite(context.frameDurationMs) ? context.frameDurationMs : 10.67;
+  const frameMs =
+    frame && frame.hopSize && frame.sampleRate
+      ? (frame.hopSize / frame.sampleRate) * 1000
+      : 10.67;
   const instantResetOnJump = glideMs <= 0.5;
   const glideAlpha = instantResetOnJump ? 1.0 : 1 - Math.exp(-frameMs / glideMs);
 
