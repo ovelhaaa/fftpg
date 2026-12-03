@@ -23,6 +23,8 @@ import { vocoderModule } from '../modules/vocoder.js';
 import { mathModule } from '../modules/math.js';
 import { morphModule } from '../modules/morph.js';
 import { contrastModule } from '../modules/contrast.js';
+import { selectiveFreezeModule } from '../modules/selective-freeze.js';
+import { bloomModule } from '../modules/bloom.js';
 import { VALID_MODULE_IDS } from './parameter-schema.js';
 
 const ORDERED_MODULES = Object.freeze([
@@ -40,6 +42,8 @@ const ORDERED_MODULES = Object.freeze([
   mathModule,
   morphModule,
   contrastModule,
+  selectiveFreezeModule,
+  bloomModule,
 ]);
 
 const MODULE_MAP = new Map();
@@ -107,6 +111,7 @@ export const MODULE_REGISTRY = Object.freeze({
     const order = Array.isArray(chainOrder) ? chainOrder : VALID_MODULE_IDS;
     const activeModules = [];
     const sidechainConsumers = [];
+    const memorySlotsUsed = [];
     let usesSidechain = false;
     let usesPhaseVocoder = false;
     let usesStochastic = false;
@@ -120,9 +125,17 @@ export const MODULE_REGISTRY = Object.freeze({
       const active = p ? !p.bypass : !mod.descriptor.parameters.bypass.default;
       if (!active) continue;
       activeModules.push(id);
-      if (mod.descriptor.usesSidechain) {
+
+      const needsSc =
+        typeof mod.requiresSidechain === 'function'
+          ? Boolean(mod.requiresSidechain(p))
+          : Boolean(mod.descriptor.usesSidechain);
+      if (needsSc) {
         usesSidechain = true;
         sidechainConsumers.push(id);
+      }
+      if (p && typeof p.source === 'string' && p.source.startsWith('M') && !memorySlotsUsed.includes(p.source)) {
+        memorySlotsUsed.push(p.source);
       }
       if (id === 'pitch' || id === 'warp') usesPhaseVocoder = true;
       if (mod.descriptor.stochastic) usesStochastic = true;
@@ -135,6 +148,8 @@ export const MODULE_REGISTRY = Object.freeze({
       usesSidechain,
       sidechainConsumers,
       sidechainFftCount: usesSidechain ? 1 : 0,
+      usesMemoryBank: memorySlotsUsed.length > 0,
+      memorySlotsUsed,
       usesPhaseVocoder,
       usesStochastic,
       statefulCount,

@@ -393,6 +393,10 @@ export class SpectralAudioEngine {
         this.handleWorkletStateAck(msg);
       } else if (msg.type === 'diagnostics' && this.callbacks.onDiagnostics) {
         this.callbacks.onDiagnostics(msg);
+      } else if (msg.type === 'memoryBank' && this.callbacks.onMemoryBank) {
+        this.callbacks.onMemoryBank(msg.summary, msg.importResult || null);
+      } else if (msg.type === 'memoryExport' && this.callbacks.onMemoryExport) {
+        this.callbacks.onMemoryExport(msg.slotId, msg.asset);
       }
     };
 
@@ -2552,5 +2556,61 @@ export class SpectralAudioEngine {
         if (changed) this.emitVocoderNotesChange();
       }
     }
+  }
+
+  // --- M4 Spectral Memory Bank, Selective Freeze & Infinite Bloom Commands ---
+
+  requestMemoryCapture(slotId, options = {}) {
+    if (!this.workletNode) return false;
+    this.workletNode.port.postMessage({ type: 'memoryCapture', slotId, options });
+    return true;
+  }
+
+  clearMemorySlot(slotId) {
+    if (!this.workletNode) return false;
+    this.workletNode.port.postMessage({ type: 'memoryClear', slotId });
+    return true;
+  }
+
+  renameMemorySlot(slotId, name) {
+    if (!this.workletNode) return false;
+    this.workletNode.port.postMessage({ type: 'memoryRename', slotId, name });
+    return true;
+  }
+
+  copyMemorySlot(fromId, toId) {
+    if (!this.workletNode) return false;
+    this.workletNode.port.postMessage({ type: 'memoryCopy', fromId, toId });
+    return true;
+  }
+
+  importMemoryAsset(slotId, asset) {
+    if (!this.workletNode) return false;
+    this.workletNode.port.postMessage({ type: 'memoryImport', slotId, asset });
+    return true;
+  }
+
+  exportMemoryAsset(slotId) {
+    if (!this.workletNode) return false;
+    this.workletNode.port.postMessage({ type: 'memoryExport', slotId });
+    return true;
+  }
+
+  setSelectedMemoryVisSlot(slotId) {
+    if (!this.workletNode) return false;
+    this.workletNode.port.postMessage({ type: 'memorySelectVis', slotId: slotId || null });
+    return true;
+  }
+
+  triggerSelectiveFreezeCapture() {
+    if (!this.workletNode) return false;
+    this.workletNode.port.postMessage({ type: 'selectiveFreezeCapture' });
+    return true;
+  }
+
+  clearBloomMemory() {
+    if (!this.workletNode) return false;
+    this.workletNode.port.postMessage({ type: 'bloomClear' });
+    return true;
   }
 }

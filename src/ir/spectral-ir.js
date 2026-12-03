@@ -93,9 +93,16 @@ export function stateToSpectralIR(state, metadataOverrides = {}) {
       typeof srcMod.bypass === 'boolean' ? srcMod.bypass : Boolean(modDefaults.bypass);
     const enabled = !bypass;
 
-    const desc = MODULE_REGISTRY.getDescriptor(modId);
-    if (enabled && desc && desc.usesSidechain) {
-      usesSidechain = true;
+    const modDef = MODULE_REGISTRY.get(modId);
+    const desc = modDef ? modDef.descriptor : null;
+    if (enabled && modDef) {
+      const needsSc =
+        typeof modDef.requiresSidechain === 'function'
+          ? Boolean(modDef.requiresSidechain({ ...modDefaults, ...srcMod }))
+          : Boolean(desc && desc.usesSidechain);
+      if (needsSc) {
+        usesSidechain = true;
+      }
     }
 
     /** @type {Record<string, any>} */
@@ -270,9 +277,14 @@ export function inspectSpectralIRDependencies(ir) {
     const node = ir.chain[i];
     if (!node.enabled) continue;
     activeModules.push(node.id);
-    const desc = MODULE_REGISTRY.getDescriptor(node.id);
+    const modDef = MODULE_REGISTRY.get(node.id);
+    const desc = modDef ? modDef.descriptor : null;
     if (!desc) continue;
-    if (desc.usesSidechain) usesSidechain = true;
+    const needsSc =
+      typeof modDef.requiresSidechain === 'function'
+        ? Boolean(modDef.requiresSidechain(node.parameters))
+        : Boolean(desc.usesSidechain);
+    if (needsSc) usesSidechain = true;
     if (node.id === 'pitch' || node.id === 'warp') usesPhaseVocoder = true;
     if (desc.stochastic) usesStochastic = true;
     if (desc.stateful) statefulModules.push(node.id);

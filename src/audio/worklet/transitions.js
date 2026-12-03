@@ -183,7 +183,8 @@ export class WorkletTransitionController {
       }
       case 'fullState': {
         const policy = msg.statePolicy || STATE_POLICIES.RESET;
-        this.engine.applyFullState(msg.state, { statePolicy: policy });
+        const memoryPolicy = msg.memoryPolicy || 'PRESERVE';
+        this.engine.applyFullState(msg.state, { statePolicy: policy, memoryPolicy });
         if (ackCollector) {
           const cfgPayload = buildConfigPayload(this.engine);
           ackCollector.fullSnapshot = {
@@ -664,6 +665,62 @@ export class WorkletTransitionController {
           transactionId: typeof msg.transactionId === 'number' ? msg.transactionId : 0,
           transition: this.getTransitionSnapshot(),
         });
+        break;
+
+      case 'memoryCapture':
+        this.engine.requestMemoryCapture(msg.slotId, msg.options || {});
+        this.port.postMessage({ type: 'memoryBank', summary: this.engine.getMemoryBankSummary() });
+        break;
+
+      case 'memoryClear':
+        this.engine.clearMemorySlot(msg.slotId);
+        this.port.postMessage({ type: 'memoryBank', summary: this.engine.getMemoryBankSummary() });
+        break;
+
+      case 'memoryRename':
+        this.engine.renameMemorySlot(msg.slotId, msg.name);
+        this.port.postMessage({ type: 'memoryBank', summary: this.engine.getMemoryBankSummary() });
+        break;
+
+      case 'memoryCopy':
+        this.engine.copyMemorySlot(msg.fromId, msg.toId);
+        this.port.postMessage({ type: 'memoryBank', summary: this.engine.getMemoryBankSummary() });
+        break;
+
+      case 'memoryImport': {
+        const res = this.engine.importMemoryAsset(msg.slotId, msg.asset);
+        this.port.postMessage({
+          type: 'memoryBank',
+          summary: this.engine.getMemoryBankSummary(),
+          importResult: res,
+        });
+        break;
+      }
+
+      case 'memoryExport': {
+        const asset = this.engine.exportMemoryAsset(msg.slotId);
+        this.port.postMessage({
+          type: 'memoryExport',
+          slotId: msg.slotId,
+          asset,
+        });
+        break;
+      }
+
+      case 'memorySelectVis':
+        this.engine.setSelectedMemoryVisSlot(msg.slotId || null);
+        break;
+
+      case 'getMemoryBank':
+        this.port.postMessage({ type: 'memoryBank', summary: this.engine.getMemoryBankSummary() });
+        break;
+
+      case 'selectiveFreezeCapture':
+        this.engine.triggerSelectiveFreezeCapture();
+        break;
+
+      case 'bloomClear':
+        this.engine.clearBloomMemory();
         break;
 
       default:

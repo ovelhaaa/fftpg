@@ -25,6 +25,7 @@ import {
   createSpectralFrameContext,
   resetSpectralFrameBuffers,
 } from '../core/spectral-frame.js';
+import { SpectralMemoryBank } from '../core/spectral-memory-bank.js';
 import {
   VALID_MODULE_IDS,
   STATEFUL_MODULE_IDS,
@@ -119,11 +120,16 @@ export class SpectralProcessor {
     this.moduleStates = {};
     this.executionPlan = [];
 
+    // Shared Spectral Memory Bank (M4) & optional visual slot selector
+    this.memoryBank = null;
+    this.selectedVisMemSlot = null;
+
     // Reusable zero-allocation process context passed to each module
     this._processContext = {
       inStftLoop: false,
       paramSmoothingEnabled: this.paramSmoothingEnabled,
       diagnostics: this.diagnostics,
+      memoryBank: null,
     };
 
     // Telemetry / visualizer throttle
@@ -480,7 +486,15 @@ export class SpectralProcessor {
     this.scFrameIndex = -1;
     this.rngState = DEFAULT_RNG_SEEDS.shared;
 
-    // 4. Prepare all 11 modular spectral DSP instances via MODULE_REGISTRY
+    // 3b. Initialize or safely reconfigure shared Spectral Memory Bank (M4)
+    if (!this.memoryBank) {
+      this.memoryBank = new SpectralMemoryBank(frameConfig);
+    } else {
+      this.memoryBank.reconfigure(frameConfig);
+    }
+    this._processContext.memoryBank = this.memoryBank;
+
+    // 4. Prepare all modular spectral DSP instances via MODULE_REGISTRY
     this.moduleStates = {};
     const allModules = MODULE_REGISTRY.list();
     for (let i = 0; i < allModules.length; i++) {
@@ -492,10 +506,11 @@ export class SpectralProcessor {
     this._rebuildExecutionPlan();
     this._buildChannelProxies();
 
-    // 5. Visualization buffers (latest frame Pre-FX, Post-FX, and Sidechain B in linear magnitude)
+    // 5. Visualization buffers (latest frame Pre-FX, Post-FX, Sidechain B, and selected Memory Slot)
     this.visPre = new Float32Array(this.numBins);
     this.visPost = new Float32Array(this.numBins);
     this.visSc = new Float32Array(this.numBins);
+    this.visMem = new Float32Array(this.numBins);
     this.visPreAccum = new Float32Array(this.numBins);
     this.visPostAccum = new Float32Array(this.numBins);
     this.visScAccum = new Float32Array(this.numBins);
@@ -621,6 +636,54 @@ export class SpectralProcessor {
 
     this.resetAllModuleStates(STATE_POLICIES.RESET);
     this.snapSmoothers();
+  }
+
+  // --- Spectral Memory Bank & Module Command APIs (M4) ---
+
+  requestMemoryCapture(slotId, options = {}) {
+    return this.memoryBank ? this.memoryBank.requestCapture(slotId, options) : false;
+  }
+
+  clearMemorySlot(slotId) {
+    return this.memoryBank ? this.memoryBank.clearSlot(slotId) : false;
+  }
+
+  renameMemorySlot(slotId, name) {
+    return this.memoryBank ? this.memoryBank.renameSlot(slotId, name) : false;
+  }
+
+  copyMemorySlot(fromId, toId) {
+    return this.memoryBank ? this.memoryBank.copySlot(fromId, toId) : false;
+  }
+
+  importMemoryAsset(slotId, assetOrJson) {
+    return this.memoryBank
+      ? this.memoryBank.importAssetToSlot(slotId, assetOrJson)
+      : { ok: false, error: 'Memory bank not initialized' };
+  }
+
+  exportMemoryAsset(slotId) {
+    return this.memoryBank ? this.memoryBank.exportSlotToAsset(slotId) : null;
+  }
+
+  getMemoryBankSummary() {
+    return this.memoryBank ? this.memoryBank.getBankSummary() : null;
+  }
+
+  setSelectedMemoryVisSlot(slotId) {
+    this.selectedVisMemSlot = typeof slotId === 'string' && slotId.startsWith('M') ? slotId : null;
+  }
+
+  triggerSelectiveFreezeCapture() {
+    const mod = MODULE_REGISTRY.get('selectiveFreeze');
+    if (!mod || !this.moduleStates.selectiveFreeze) return false;
+    return mod.triggerCapture(this.moduleStates.selectiveFreeze);
+  }
+
+  clearBloomMemory() {
+    const mod = MODULE_REGISTRY.get('bloom');
+    if (!mod || !this.moduleStates.bloom) return false;
+    return mod.clearMemory(this.moduleStates.bloom);
   }
 
   // --- Derived Coefficient Updaters (delegated to modules) ---
@@ -950,6 +1013,25 @@ export class SpectralProcessor {
     if (!reconfigured && statePolicy !== STATE_POLICIES.PRESERVE) {
       this.resetAllModuleStates(statePolicy);
     }
+
+    // Explicit Memory Bank recall policy (M4 Sec 43): PRESERVE by default, REPLACE only when requested
+    if (
+      options &&
+      options.memoryPolicy === 'REPLACE' &&
+      state.memoryAssets &&
+      typeof state.memoryAssets === 'object' &&
+      this.memoryBank
+    ) {
+      const slotIds = Object.keys(state.memoryAssets);
+      for (let i = 0; i < slotIds.length; i++) {
+        const slotId = slotIds[i];
+        const asset = state.memoryAssets[slotId];
+        if (asset) {
+          this.memoryBank.importAssetToSlot(slotId, asset);
+        }
+      }
+    }
+
     this.snapSmoothers();
     return true;
   }
@@ -1124,8 +1206,13 @@ export class SpectralProcessor {
     analyzeRingToPolar(stft, stft.rings[0].inputRing, frameStart, magL, phaseL);
     analyzeRingToPolar(stft, stft.rings[1].inputRing, frameStart, magR, phaseR);
 
-    // 1b. On-demand generalized mono Sidechain B forward FFT synchronized to exact same frameIndex (M1.3 / M3)
-    const needSc = this.sidechainRequired;
+    // 1a. Optional Input A capture point for Spectral Memory Bank (zero extra FFT)
+    if (this.memoryBank) {
+      this.memoryBank.processCapturePoint('inputA', frame);
+    }
+
+    // 1b. On-demand generalized mono Sidechain B forward FFT (only when Live B consumer or B capture requires it)
+    const needSc = this.sidechainRequired || Boolean(this.memoryBank && this.memoryBank.needsSidechainCapture());
     frame.sidechain.required = needSc;
     frame.sidechain.connected = this.scConnected;
     if (needSc) {
@@ -1145,6 +1232,10 @@ export class SpectralProcessor {
       }
       this.visScAccumCount++;
       frame.sidechain.silent = scPeak <= 1e-9;
+
+      if (this.memoryBank) {
+        this.memoryBank.processCapturePoint('inputB', frame);
+      }
     } else {
       frame.sidechain.valid = false;
       frame.sidechain.silent = true;
@@ -1178,7 +1269,10 @@ export class SpectralProcessor {
     this._inStftLoop = false;
     ctx.inStftLoop = false;
 
-    // 5. Capture Post-FX spectrum for visualizer
+    // 5. Capture Post-FX spectrum for visualizer & Output capture point (available on next frame)
+    if (this.memoryBank) {
+      this.memoryBank.processCapturePoint('output', frame);
+    }
     const postAccum = this.visPostAccum;
     for (let k = 0; k < numBins; k++) {
       postAccum[k] += 0.5 * (magL[k] + magR[k]);
@@ -1425,10 +1519,25 @@ export class SpectralProcessor {
     this.peakIn = 0;
     this.peakOut = 0;
     this.peakSc = 0;
+
+    let memOut = null;
+    if (this.selectedVisMemSlot && this.memoryBank) {
+      const slot = this.memoryBank.getSlot(this.selectedVisMemSlot);
+      if (slot && slot.occupied && slot.valid) {
+        const baseScale = 1 / (this.fftSize * this.coherentGain * 0.5);
+        for (let k = 0; k < this.numBins; k++) {
+          this.visMem[k] = slot.mag[k] * baseScale;
+        }
+        memOut = this.visMem;
+      }
+    }
+
     return {
       pre: this.visPre,
       post: this.visPost,
       sc: this.visScValid ? this.visSc : null,
+      mem: memOut,
+      memSlotId: memOut ? this.selectedVisMemSlot : null,
       scValid: this.visScValid,
       scConnected: this.scConnected,
       scRequired: this.sidechainRequired,

@@ -18,6 +18,8 @@
  */
 
 import { NUM_BANDS } from '../core/math.js';
+import { DEFAULT_MEMORY_SLOT_COUNT } from '../core/spectral-memory-bank.js';
+import { MAX_ENV_BANDS } from '../core/spectral-envelope.js';
 import {
   VALID_MODULE_IDS,
   createDefaultState,
@@ -74,7 +76,14 @@ export function analyzeStftResources(config) {
 
   const omegaTableBytes = numBins * F32; // shared.omega
   const bandMapBytes = numBins * (I32 + I32 + F32); // binBandLow, binBandHigh, binBandFrac
-  const visBytes = 6 * numBins * F32; // visPre, visPost, visSc, visPreAccum, visPostAccum, visScAccum
+  const visBytes = 7 * numBins * F32; // visPre, visPost, visSc, visMem, visPreAccum, visPostAccum, visScAccum
+
+  // Shared Spectral Memory Bank analytical inventory (8 default slots + capture scratch + env table)
+  const memBankPerSlotBytes = 4 * numBins * F32 + MAX_ENV_BANDS * F32;
+  const memBankSlotsBytes = DEFAULT_MEMORY_SLOT_COUNT * memBankPerSlotBytes;
+  const memBankCaptureScratchBytes = 6 * numBins * F32 + 2 * MAX_ENV_BANDS * F32;
+  const memBankEnvTableBytes = numBins * (F32 + I32) + MAX_ENV_BANDS * I32;
+  const memBankTotalBytes = memBankSlotsBytes + memBankCaptureScratchBytes + memBankEnvTableBytes;
 
   const stftMainBytes = stereoRingsBytes + windowsBytes + fftTablesBytes + mainFftScratchBytes;
   const stftSidechainBytes = scRingBytes + scFftScratchBytes;
@@ -84,7 +93,7 @@ export function analyzeStftResources(config) {
   const sharedTablesBytes = omegaTableBytes + bandMapBytes;
 
   const totalSharedRuntimeBytes =
-    stftCoreBytes + frameContextBytes + sharedTablesBytes + visBytes;
+    stftCoreBytes + frameContextBytes + sharedTablesBytes + visBytes + memBankTotalBytes;
 
   const sharedBuffers = [
     { name: 'stft.stereoRings (in/out/dry L+R)', category: 'persistent', scope: 'main', bytes: stereoRingsBytes },
@@ -97,7 +106,10 @@ export function analyzeStftResources(config) {
     { name: 'stft.scInputRing (sidechain B)', category: 'persistent', scope: 'sidechain', bytes: scRingBytes },
     { name: 'stft.scFftScratch (scFftRe/Im)', category: 'scratch', scope: 'sidechain', bytes: scFftScratchBytes },
     { name: 'frame.sidechainPolar (scMag/scPhase)', category: 'scratch', scope: 'sidechain', bytes: scFrameBytes },
-    { name: 'runtime.visualizer (visPre/Post/Sc/Accum)', category: 'runtime-only', scope: 'visualizer', bytes: visBytes },
+    { name: 'memoryBank.slots (8x mag/magR/phase/omega/env)', category: 'persistent', scope: 'memory-bank', bytes: memBankSlotsBytes },
+    { name: 'memoryBank.captureScratch', category: 'scratch', scope: 'memory-bank', bytes: memBankCaptureScratchBytes },
+    { name: 'memoryBank.envTable', category: 'coefficients', scope: 'memory-bank', bytes: memBankEnvTableBytes },
+    { name: 'runtime.visualizer (visPre/Post/Sc/Mem/Accum)', category: 'runtime-only', scope: 'visualizer', bytes: visBytes },
   ];
 
   return {
@@ -122,6 +134,11 @@ export function analyzeStftResources(config) {
       frameContextBytes,
       sharedTablesBytes,
       visBytes,
+      memBankPerSlotBytes,
+      memBankSlotsBytes,
+      memBankCaptureScratchBytes,
+      memBankEnvTableBytes,
+      memBankTotalBytes,
       totalSharedRuntimeBytes,
     },
     sharedBuffers,
@@ -270,20 +287,34 @@ export function analyzeChainResources(configOrSampleRate, stateOrIR) {
   const runtimeAllocatedBytes =
     stft.breakdown.totalSharedRuntimeBytes + allModulesTotalBytes + paramCurvesRuntimeBytes;
 
-  // 2. Active algorithm footprint (shared STFT/frame/tables + sidechain only if used + active modules only)
+  // 2. Active algorithm footprint (shared STFT/frame/tables + sidechain only if used + used memory slots + active modules)
+  const usedSlotCount = deps.memorySlotsUsed ? deps.memorySlotsUsed.length : 0;
+  const activeMemoryBankBytes =
+    usedSlotCount > 0 ? usedSlotCount * stft.breakdown.memBankPerSlotBytes : 0;
+  // Specialized hypothetical export: only magnitude F32 per used slot (or Flash const asset)
+  const specializedMemoryBankBytes = usedSlotCount * stft.numBins * F32;
+
   const sharedActiveBytes =
     stft.breakdown.stftMainBytes +
     stft.breakdown.mainFrameBytes +
     stft.breakdown.sharedTablesBytes +
-    (deps.usesSidechain ? stft.breakdown.stftSidechainBytes + stft.breakdown.scFrameBytes : 0);
+    (deps.usesSidechain ? stft.breakdown.stftSidechainBytes + stft.breakdown.scFrameBytes : 0) +
+    activeMemoryBankBytes;
 
   const activeAlgorithmBytes = sharedActiveBytes + activeModulesTotalBytes;
 
   // 3. Hypothetical specialized serial chain:
   //    Omits inactive modules, visualization buffers, unused sidechain buffers,
-  //    and reuses a single scratch pool sized to the largest active module scratch.
+  //    unused memory slots, live capture scratch, and reuses a single scratch pool.
+  const specializedSharedBytes =
+    stft.breakdown.stftMainBytes +
+    stft.breakdown.mainFrameBytes +
+    stft.breakdown.sharedTablesBytes +
+    (deps.usesSidechain ? stft.breakdown.stftSidechainBytes + stft.breakdown.scFrameBytes : 0) +
+    specializedMemoryBankBytes;
+
   const estimatedSpecializedBytes =
-    sharedActiveBytes +
+    specializedSharedBytes +
     activeModulesPersistentBytes +
     activeModulesCoeffBytes +
     maxActiveModuleScratchBytes;
@@ -299,6 +330,15 @@ export function analyzeChainResources(configOrSampleRate, stateOrIR) {
       sharedRuntimeBytes: stft.breakdown.totalSharedRuntimeBytes,
       sharedActiveBytes,
       paramCurvesRuntimeBytes,
+      memoryBank: {
+        slotCount: DEFAULT_MEMORY_SLOT_COUNT,
+        usedSlotCount,
+        allocatedBytes: stft.breakdown.memBankTotalBytes,
+        perSlotAllocatedBytes: stft.breakdown.memBankPerSlotBytes,
+        activeAllocatedBytes: activeMemoryBankBytes,
+        specializedMagnitudeBytes: specializedMemoryBankBytes,
+        captureScratchBytes: stft.breakdown.memBankCaptureScratchBytes,
+      },
       allModules: {
         persistentBytes: allModulesPersistentBytes,
         scratchBytes: allModulesScratchBytes,

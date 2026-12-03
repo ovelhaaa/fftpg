@@ -89,6 +89,8 @@ export function createSpectralLabWorkletProcessorClass(BaseAudioWorkletProcessor
         pre: frame.pre,
         post: frame.post,
         sc: frame.sc,
+        mem: frame.mem,
+        memSlotId: frame.memSlotId,
         scValid: frame.scValid,
         scConnected: frame.scConnected,
         scRequired: frame.scRequired,
@@ -97,6 +99,7 @@ export function createSpectralLabWorkletProcessorClass(BaseAudioWorkletProcessor
         peakIn: frame.peakIn,
         peakOut: frame.peakOut,
         peakSc: frame.peakSc,
+        memoryBank: this.engine.getMemoryBankSummary(),
       });
     }
   };

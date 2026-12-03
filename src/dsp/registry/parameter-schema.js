@@ -15,6 +15,8 @@ import { NUM_BANDS, clamp } from '../core/math.js';
 import { MATH_PARAM_SPECS } from '../modules/math.js';
 import { MORPH_PARAM_SPECS } from '../modules/morph.js';
 import { CONTRAST_PARAM_SPECS } from '../modules/contrast.js';
+import { SELECTIVE_FREEZE_PARAM_SPECS } from '../modules/selective-freeze.js';
+import { BLOOM_PARAM_SPECS } from '../modules/bloom.js';
 
 export const LEGACY_M2_MODULE_IDS = Object.freeze([
   'filter',
@@ -30,11 +32,17 @@ export const LEGACY_M2_MODULE_IDS = Object.freeze([
   'vocoder',
 ]);
 
-export const VALID_MODULE_IDS = Object.freeze([
+export const LEGACY_M3_MODULE_IDS = Object.freeze([
   ...LEGACY_M2_MODULE_IDS,
   'math',
   'morph',
   'contrast',
+]);
+
+export const VALID_MODULE_IDS = Object.freeze([
+  ...LEGACY_M3_MODULE_IDS,
+  'selectiveFreeze',
+  'bloom',
 ]);
 
 export const STATEFUL_MODULE_IDS = Object.freeze([
@@ -48,6 +56,8 @@ export const STATEFUL_MODULE_IDS = Object.freeze([
   'math',
   'morph',
   'contrast',
+  'selectiveFreeze',
+  'bloom',
 ]);
 
 export const QUANTIZER_SCALES = Object.freeze({
@@ -754,6 +764,8 @@ export const MODULE_PARAM_SPECS = Object.freeze({
   math: MATH_PARAM_SPECS,
   morph: MORPH_PARAM_SPECS,
   contrast: CONTRAST_PARAM_SPECS,
+  selectiveFreeze: SELECTIVE_FREEZE_PARAM_SPECS,
+  bloom: BLOOM_PARAM_SPECS,
 });
 
 export const PARAM_SPECS = Object.freeze({
