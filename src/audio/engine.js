@@ -16,6 +16,11 @@
 
 import { getWorkletModuleUrl } from '../dsp/worklet-loader.js';
 import { cloneState, createDefaultState } from '../dsp/presets.js';
+import {
+  createDefaultModulationState,
+  cloneModulationState,
+  mergeModulationPatch,
+} from '../dsp/modulation/default-state.js';
 import { normalizeRawMidiBytes } from '../dsp/modulation/midi-learn.js';
 import {
   GLOBAL_PARAM_SPECS,
@@ -138,12 +143,19 @@ export class SpectralAudioEngine {
     this.micSourceNode = null;
     this.micGainNode = null;
 
-    // Canonical main-thread state & semantic transaction tracking (M1.1 Sec 4)
+    // Canonical main-thread state & semantic transaction tracking (M1.1 Sec 4 / M6.1 Part D)
     this.masterNominalGain = 0.85;
     this.requestedState = createDefaultState();
+    this.requestedState.modulation = createDefaultModulationState();
     this.effectiveState = createDefaultState();
+    this.effectiveState.modulation = createDefaultModulationState();
     this.stateRevision = 0;
     this.effectiveRevision = 0;
+    this.modulationRevision = 0;
+    this.effectiveModulationRevision = 0;
+    this.latestModulationTelemetry = null;
+    this.midiLearnState = { learning: false, learnTarget: null, bindings: [] };
+    this._pendingMidiLearnArm = null;
     this.requestedConfig = { fftSize: 2048, overlap: 4, windowType: 'hann' };
     this.effectiveConfig = { fftSize: 2048, overlap: 4, windowType: 'hann' };
     this.currentStftSig = { fftSize: 2048, overlap: 4, windowType: 'hann' };
@@ -225,7 +237,10 @@ export class SpectralAudioEngine {
 
   _normalizeStateSnapshot(state) {
     const base = createDefaultState();
-    if (!state || typeof state !== 'object') return base;
+    if (!state || typeof state !== 'object') {
+      base.modulation = createDefaultModulationState();
+      return base;
+    }
     const cloned = cloneState(state);
     if (cloned.presetName) base.presetName = cloned.presetName;
     if (cloned.global && typeof cloned.global === 'object') {
@@ -240,6 +255,12 @@ export class SpectralAudioEngine {
           Object.assign(base.modules[id], cloned.modules[id]);
         }
       }
+    }
+    if (cloned.memoryAssets && typeof cloned.memoryAssets === 'object') {
+      base.memoryAssets = cloned.memoryAssets;
+    }
+    if (cloned.modulation && typeof cloned.modulation === 'object') {
+      base.modulation = cloneModulationState(cloned.modulation);
     }
     return base;
   }
@@ -382,8 +403,16 @@ export class SpectralAudioEngine {
       if (this.workletNode !== node) return;
       const msg = event && event.data;
       if (!msg || typeof msg !== 'object') return;
-      if (msg.type === 'spectrum' && this.callbacks.onSpectrum) {
-        this.callbacks.onSpectrum(msg);
+      if (msg.type === 'spectrum') {
+        if (msg.modulationTelemetry) {
+          this.latestModulationTelemetry = msg.modulationTelemetry;
+          if (this.callbacks.onModulationTelemetry) {
+            this.callbacks.onModulationTelemetry(msg.modulationTelemetry);
+          }
+        }
+        if (this.callbacks.onSpectrum) {
+          this.callbacks.onSpectrum(msg);
+        }
       } else if (msg.type === 'configured') {
         this.handleWorkletConfigured(msg);
       } else if (msg.type === 'audioReady') {
@@ -392,6 +421,10 @@ export class SpectralAudioEngine {
         this.handleWorkletTransitionComplete(msg);
       } else if (msg.type === 'stateAck') {
         this.handleWorkletStateAck(msg);
+      } else if (msg.type === 'modulationAck') {
+        this.handleWorkletModulationAck(msg);
+      } else if (msg.type === 'midiLearnStatus') {
+        this.handleWorkletMidiLearnStatus(msg);
       } else if (msg.type === 'diagnostics' && this.callbacks.onDiagnostics) {
         this.callbacks.onDiagnostics(msg);
       } else if (msg.type === 'memoryBank' && this.callbacks.onMemoryBank) {
@@ -837,6 +870,9 @@ export class SpectralAudioEngine {
           }
         }
       }
+      if (snap.modulation && typeof snap.modulation === 'object') {
+        this.effectiveState.modulation = cloneModulationState(snap.modulation);
+      }
     }
     if (applied.config && typeof applied.config === 'object') {
       this.effectiveState.global.fftSize = applied.config.fftSize;
@@ -884,6 +920,43 @@ export class SpectralAudioEngine {
         effectiveState: this.effectiveState,
         applied: msg.applied || null,
       });
+    }
+  }
+
+  handleWorkletModulationAck(msg) {
+    const rev = typeof msg.revision === 'number' ? msg.revision : 0;
+    if (msg.status === 'applied' && msg.modulation && typeof msg.modulation === 'object') {
+      if (rev === 0 || rev >= this.effectiveModulationRevision) {
+        this.effectiveState.modulation = cloneModulationState(msg.modulation);
+        if (rev > this.effectiveModulationRevision) {
+          this.effectiveModulationRevision = rev;
+        }
+      }
+    }
+    if (this.callbacks.onModulationAck) {
+      this.callbacks.onModulationAck(msg);
+    }
+  }
+
+  handleWorkletMidiLearnStatus(msg) {
+    const bindings = Array.isArray(msg.bindings) ? msg.bindings.map((b) => ({ ...b })) : [];
+    this.midiLearnState = {
+      learning: Boolean(msg.learning),
+      learnTarget: msg.learnTarget || null,
+      bindings,
+    };
+    if (msg.learnedBinding) {
+      if (!this.requestedState.modulation) {
+        this.requestedState.modulation = createDefaultModulationState();
+      }
+      this.requestedState.modulation.midiBindings = bindings.map((b) => ({ ...b }));
+      if (!this.effectiveState.modulation) {
+        this.effectiveState.modulation = createDefaultModulationState();
+      }
+      this.effectiveState.modulation.midiBindings = bindings.map((b) => ({ ...b }));
+    }
+    if (this.callbacks.onMidiLearnStatus) {
+      this.callbacks.onMidiLearnStatus(msg);
     }
   }
 
@@ -1030,7 +1103,7 @@ export class SpectralAudioEngine {
     this.workletNode.port.postMessage(msg);
   }
 
-  _postTransactionalFullState(immutableSnapshot, statePolicy = 'RESET', forceWarmup = false) {
+  _postTransactionalFullState(immutableSnapshot, statePolicy = 'RESET', forceWarmup = false, recallOptions = {}) {
     if (!this.workletNode) return 0;
     const txId = ++this.reconfigTxCounter;
     this.activeTxId = txId;
@@ -1048,9 +1121,21 @@ export class SpectralAudioEngine {
       revision,
       state: immutableSnapshot,
       statePolicy,
+      memoryPolicy: recallOptions.memoryPolicy || 'PRESERVE',
+      transportPolicy: recallOptions.transportPolicy || 'preset',
+      midiBindingsPolicy: recallOptions.midiBindingsPolicy || 'preserve',
       forceWarmup: Boolean(forceWarmup),
     });
     this._armTransactionWatchdog(txId);
+    if (this._pendingMidiLearnArm) {
+      const pending = this._pendingMidiLearnArm;
+      this._pendingMidiLearnArm = null;
+      this.workletNode.port.postMessage({
+        type: 'midiLearnArm',
+        destination: pending.destination,
+        options: pending.options || {},
+      });
+    }
     return txId;
   }
 
@@ -1191,12 +1276,38 @@ export class SpectralAudioEngine {
     return true;
   }
 
-  applyFullState(state, statePolicy = 'RESET') {
+  applyFullState(state, statePolicyOrOptions = 'RESET') {
+    const opts =
+      typeof statePolicyOrOptions === 'string'
+        ? { statePolicy: statePolicyOrOptions }
+        : statePolicyOrOptions || {};
+    const statePolicy = opts.statePolicy || 'RESET';
+    const prevMod = this.requestedState && this.requestedState.modulation
+      ? cloneModulationState(this.requestedState.modulation)
+      : createDefaultModulationState();
+
     // 1. Canonicalize & snapshot immediately (immutable snapshot decouples from later UI mutations!)
     const normalized = this._normalizeStateSnapshot(state);
+    // Keep canonical requestedState.modulation synced (resetting to defaults when loading static preset,
+    // while honoring midiBindingsPolicy/transportPolicy and passing clean preset snapshot to worklet)
+    const dispatchSnapshot = cloneState(normalized);
+    if (!normalized.modulation) {
+      const resetMod = createDefaultModulationState();
+      if (opts.transportPolicy === 'preserve') {
+        resetMod.transport = { ...prevMod.transport };
+      }
+      if (opts.midiBindingsPolicy !== 'replace') {
+        resetMod.midiBindings = prevMod.midiBindings.map((b) => ({ ...b }));
+      }
+      normalized.modulation = resetMod;
+    } else if (opts.midiBindingsPolicy !== 'replace' && (!normalized.modulation.midiBindings || normalized.modulation.midiBindings.length === 0)) {
+      normalized.modulation.midiBindings = prevMod.midiBindings.map((b) => ({ ...b }));
+    }
+
     this.requestedState = normalized;
     this.lastState = this.requestedState;
     this.stateRevision++;
+    this.modulationRevision++;
 
     const nextFft = normalized.global.fftSize;
     const nextOverlap = normalized.global.overlap;
@@ -1216,7 +1327,7 @@ export class SpectralAudioEngine {
 
     // 3. Dispatch immutable snapshot immediately to worklet sample-clock state machine.
     //    Any subsequent setModuleParam / configureStft / setChainOrder arrives AFTER this message.
-    this._postTransactionalFullState(cloneState(normalized), statePolicy, false);
+    this._postTransactionalFullState(dispatchSnapshot, statePolicy, false, opts);
   }
 
   setInputGain(gain) {
@@ -2644,27 +2755,95 @@ export class SpectralAudioEngine {
 
   // --- M6 Global Transport, Modulation, Macros, Triggers & MIDI Learn ---
 
+  _ensureRequestedModulation() {
+    if (!this.requestedState.modulation || typeof this.requestedState.modulation !== 'object') {
+      this.requestedState.modulation = createDefaultModulationState();
+    }
+    return this.requestedState.modulation;
+  }
+
   setTransport(payload = {}) {
-    if (!this.workletNode) return false;
-    this.workletNode.port.postMessage({ type: 'transportControl', ...payload });
+    const mod = this._ensureRequestedModulation();
+    if (!mod.transport) mod.transport = createDefaultModulationState().transport;
+    if (payload.action === 'start' || payload.action === 'restart') mod.transport.playing = true;
+    else if (payload.action === 'pause' || payload.action === 'stop') mod.transport.playing = false;
+    if (typeof payload.bpm === 'number' && Number.isFinite(payload.bpm)) {
+      mod.transport.bpm = Math.max(20, Math.min(300, payload.bpm));
+    }
+    if (typeof payload.timeSignatureNumerator === 'number' && Number.isFinite(payload.timeSignatureNumerator)) {
+      mod.transport.timeSignatureNumerator = payload.timeSignatureNumerator;
+    }
+    if (typeof payload.timeSignatureDenominator === 'number' && Number.isFinite(payload.timeSignatureDenominator)) {
+      mod.transport.timeSignatureDenominator = payload.timeSignatureDenominator;
+    }
+    this.stateRevision++;
+    this.modulationRevision++;
+    if (!this.workletNode) return true;
+    this.flushPendingParams();
+    this.workletNode.port.postMessage({
+      type: 'transportControl',
+      revision: this.modulationRevision,
+      ...payload,
+    });
     return true;
   }
 
   tapTempo(timestampMs = Date.now(), options = {}) {
     if (!this.workletNode) return false;
-    this.workletNode.port.postMessage({ type: 'tapTempo', timestampMs, options });
+    this.modulationRevision++;
+    this.workletNode.port.postMessage({
+      type: 'tapTempo',
+      revision: this.modulationRevision,
+      timestampMs,
+      options,
+    });
     return true;
   }
 
   setModulationState(modulation, options = {}) {
-    if (!this.workletNode) return false;
-    this.workletNode.port.postMessage({ type: 'setModulationState', modulation, options });
+    if (!modulation || typeof modulation !== 'object') return false;
+    const mode = options && options.mode === 'patch' ? 'patch' : 'replace';
+    const current = this._ensureRequestedModulation();
+    if (mode === 'patch') {
+      this.requestedState.modulation = mergeModulationPatch(current, modulation);
+    } else {
+      const next = mergeModulationPatch(createDefaultModulationState(), modulation);
+      if (options.midiBindingsPolicy !== 'replace' && modulation.midiBindings === undefined) {
+        next.midiBindings = current.midiBindings ? current.midiBindings.map((b) => ({ ...b })) : [];
+      }
+      this.requestedState.modulation = next;
+    }
+    this.stateRevision++;
+    this.modulationRevision++;
+    if (!this.workletNode) return true;
+    this.flushPendingParams();
+    this.workletNode.port.postMessage({
+      type: 'setModulationState',
+      revision: this.modulationRevision,
+      modulation: cloneModulationState(this.requestedState.modulation),
+      options: { ...options, mode },
+    });
     return true;
   }
 
   setMacroValue(macroId, value, snap = false) {
-    if (!this.workletNode) return false;
-    this.workletNode.port.postMessage({ type: 'setMacroValue', macroId, value, snap });
+    if (typeof value !== 'number' || !Number.isFinite(value)) return false;
+    const clamped = Math.max(0, Math.min(1, value));
+    const mod = this._ensureRequestedModulation();
+    if (Array.isArray(mod.macros)) {
+      const m = mod.macros.find((x, idx) => x.id === macroId || idx === macroId);
+      if (m) m.value = clamped;
+    }
+    this.stateRevision++;
+    this.modulationRevision++;
+    if (!this.workletNode) return true;
+    this.workletNode.port.postMessage({
+      type: 'setMacroValue',
+      revision: this.modulationRevision,
+      macroId,
+      value: clamped,
+      snap,
+    });
     return true;
   }
 
@@ -2675,13 +2854,17 @@ export class SpectralAudioEngine {
   }
 
   armMidiLearn(destination, options = {}) {
-    if (!this.workletNode) return false;
+    if (!this.workletNode) {
+      this._pendingMidiLearnArm = { destination, options };
+      return true;
+    }
     this.workletNode.port.postMessage({ type: 'midiLearnArm', destination, options });
     return true;
   }
 
   cancelMidiLearn() {
-    if (!this.workletNode) return false;
+    this._pendingMidiLearnArm = null;
+    if (!this.workletNode) return true;
     this.workletNode.port.postMessage({ type: 'midiLearnCancel' });
     return true;
   }

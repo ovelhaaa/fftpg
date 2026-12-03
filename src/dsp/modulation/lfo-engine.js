@@ -468,18 +468,32 @@ export class LfoEngine {
     return lfo ? lfo.cycledThisStep : false;
   }
 
+  resetConfigToDefaults() {
+    for (let i = 0; i < LFO_COUNT; i++) {
+      const lfo = this.lfos[i];
+      Object.assign(lfo.config, createDefaultLfoConfig(i));
+      lfo.effectiveRateHz = lfo.config.rateHz;
+      lfo.effectiveDepth = lfo.config.depth;
+      lfo.effectiveFreqHz = 0;
+      lfo.syncRateLimited = false;
+      this.resetLfo(i, true);
+    }
+  }
+
   exportConfig() {
     return this.lfos.map((l) => ({ ...l.config }));
   }
 
   importConfig(configs) {
     if (!Array.isArray(configs)) return;
-    for (let i = 0; i < Math.min(LFO_COUNT, configs.length); i++) {
+    for (let i = 0; i < configs.length; i++) {
       const src = configs[i];
       if (!src || typeof src !== 'object') continue;
+      const target = typeof src.id === 'string' ? this.getLfo(src.id) : this.lfos[i];
+      if (!target) continue;
       const keys = Object.keys(src);
       for (let k = 0; k < keys.length; k++) {
-        this.setParam(i, keys[k], src[keys[k]]);
+        this.setParam(target.index, keys[k], src[keys[k]]);
       }
     }
   }

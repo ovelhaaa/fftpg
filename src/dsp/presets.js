@@ -320,6 +320,7 @@ function buildPresetState(presetNameOrObj, overridesArg) {
   if (overrides.modulation && typeof overrides.modulation === 'object') {
     base.modulation = JSON.parse(JSON.stringify(overrides.modulation));
   }
+
   return base;
 }
 
@@ -3179,6 +3180,23 @@ export function buildFactoryMemoryAsset(assetKind, fftSize = 2048, sampleRate = 
       }
       mag[k] = Number((v * refAmp * 0.22).toFixed(6));
     }
+  } else if (assetKind === 'minor9Chord') {
+    name = 'Cm9 Harmonic Arpeggio';
+    representation = 'magnitude';
+    const notes = [130.81, 155.56, 196.0, 233.08, 293.66];
+    for (let k = 1; k < numBins; k++) {
+      const f = k * binHz;
+      let v = 0.004;
+      for (let n = 0; n < notes.length; n++) {
+        for (let h = 1; h <= 5; h++) {
+          const target = notes[n] * h;
+          const bw = Math.max(10, target * 0.018);
+          const d = (f - target) / bw;
+          v += (1.0 / (h * 0.9)) * Math.exp(-0.5 * d * d);
+        }
+      }
+      mag[k] = Number((v * refAmp * 0.23).toFixed(6));
+    }
   } else if (assetKind === 'harmonicChordMask') {
     name = 'Cm9 Chord Mask';
     representation = 'magnitude';
@@ -3359,6 +3377,10 @@ export function migrateLegacyPresetState(parsed) {
         }
       }
     }
+  }
+
+  if (parsed.modulation && typeof parsed.modulation === 'object' && !Array.isArray(parsed.modulation)) {
+    base.modulation = JSON.parse(JSON.stringify(parsed.modulation));
   }
 
   return base;

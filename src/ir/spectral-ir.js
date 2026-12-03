@@ -166,6 +166,33 @@ export function stateToSpectralIR(state, metadataOverrides = {}) {
 
   if (src.modulation && typeof src.modulation === 'object') {
     ir.modulation = JSON.parse(JSON.stringify(src.modulation));
+    // Reflect modulation Sidechain B usage in routing metadata
+    const mod = ir.modulation;
+    if (Array.isArray(mod.envelopes)) {
+      for (let i = 0; i < mod.envelopes.length; i++) {
+        if (mod.envelopes[i] && mod.envelopes[i].enabled && mod.envelopes[i].source === 'inputB') {
+          usesSidechain = true;
+        }
+      }
+    }
+    if (mod.spectralSources && mod.spectralSources.source === 'inputB') {
+      const hasSpecRoute =
+        Array.isArray(mod.routes) &&
+        mod.routes.some(
+          (r) =>
+            r &&
+            r.enabled !== false &&
+            (String(r.sourceId).startsWith('spectral') || String(r.sourceId).startsWith('band'))
+        );
+      const hasSpecTrig =
+        Array.isArray(mod.triggers) &&
+        mod.triggers.some((t) => t && t.enabled !== false && t.source === 'spectralFluxThreshold');
+      if (hasSpecRoute || hasSpecTrig) usesSidechain = true;
+    }
+    if (usesSidechain && !ir.routing.usesSidechain) {
+      ir.routing.usesSidechain = true;
+      ir.routing.inputs = ['mainStereo', 'sidechain'];
+    }
   }
 
   const validation = validateSpectralIR(ir);

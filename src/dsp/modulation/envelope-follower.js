@@ -354,18 +354,27 @@ export class EnvelopeFollowerEngine {
     return env ? env.currentValue : 0;
   }
 
+  resetConfigToDefaults() {
+    for (let i = 0; i < ENV_COUNT; i++) {
+      Object.assign(this.envelopes[i].config, createDefaultEnvelopeConfig(i));
+    }
+    this.resetAll();
+  }
+
   exportConfig() {
     return this.envelopes.map((e) => ({ ...e.config }));
   }
 
   importConfig(configs) {
     if (!Array.isArray(configs)) return;
-    for (let i = 0; i < Math.min(ENV_COUNT, configs.length); i++) {
+    for (let i = 0; i < configs.length; i++) {
       const src = configs[i];
       if (!src || typeof src !== 'object') continue;
+      const target = typeof src.id === 'string' ? this.getEnvelope(src.id) : this.envelopes[i];
+      if (!target) continue;
       const keys = Object.keys(src);
       for (let k = 0; k < keys.length; k++) {
-        this.setParam(i, keys[k], src[keys[k]]);
+        this.setParam(target.index, keys[k], src[keys[k]]);
       }
     }
   }

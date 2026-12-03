@@ -13,8 +13,24 @@ import {
 } from '../dsp/registry/parameter-schema.js';
 import { MODULE_REGISTRY } from '../dsp/registry/module-registry.js';
 import { TRANSPORT_MIN_BPM, TRANSPORT_MAX_BPM } from '../dsp/modulation/transport.js';
-import { MOD_SOURCE_IDS, resolveDestinationSpec } from '../dsp/modulation/modulation-matrix.js';
-import { TRIGGER_SOURCES, TRIGGER_DESTINATIONS } from '../dsp/modulation/trigger-engine.js';
+import {
+  DEFAULT_MAX_MOD_ROUTES,
+  MOD_CURVES,
+  MOD_POLARITIES,
+  MOD_COMBINE_MODES,
+  MOD_SOURCE_IDS,
+  resolveDestinationSpec,
+} from '../dsp/modulation/modulation-matrix.js';
+import {
+  MAX_MACRO_ASSIGNMENTS_PER_MACRO,
+  MAX_TOTAL_MACRO_ASSIGNMENTS,
+  isValidMacroDestination,
+} from '../dsp/modulation/macros.js';
+import {
+  TRIGGER_SOURCES,
+  TRIGGER_DESTINATIONS,
+  DEFAULT_MAX_TRIGGER_ROUTES,
+} from '../dsp/modulation/trigger-engine.js';
 
 export const SPECTRAL_IR_SCHEMA_VERSION = 1;
 export const SPECTRAL_IR_KIND = 'fftpg.spectral-ir';
@@ -393,6 +409,9 @@ export function validateSpectralIR(ir) {
         if (!Array.isArray(m.routes)) {
           errors.push('ir.modulation.routes: must be an array');
         } else {
+          if (m.routes.length > DEFAULT_MAX_MOD_ROUTES) {
+            errors.push(`ir.modulation.routes: exceeds maximum capacity (${DEFAULT_MAX_MOD_ROUTES})`);
+          }
           for (let i = 0; i < m.routes.length; i++) {
             const r = m.routes[i];
             if (!isPlainObject(r)) {
@@ -406,6 +425,47 @@ export function validateSpectralIR(ir) {
             if (!destCheck.valid) {
               errors.push(`ir.modulation.routes[${i}].destinationId: ${destCheck.reason}`);
             }
+            if (r.depth !== undefined && (typeof r.depth !== 'number' || !Number.isFinite(r.depth) || r.depth < -1 || r.depth > 1)) {
+              errors.push(`ir.modulation.routes[${i}].depth: out of range [-1, 1]`);
+            }
+            if (r.curve !== undefined && !MOD_CURVES.includes(r.curve)) {
+              errors.push(`ir.modulation.routes[${i}].curve: invalid curve "${String(r.curve)}"`);
+            }
+            if (r.polarity !== undefined && !MOD_POLARITIES.includes(r.polarity)) {
+              errors.push(`ir.modulation.routes[${i}].polarity: invalid polarity "${String(r.polarity)}"`);
+            }
+            if (r.combineMode !== undefined && !MOD_COMBINE_MODES.includes(r.combineMode)) {
+              errors.push(`ir.modulation.routes[${i}].combineMode: invalid combineMode "${String(r.combineMode)}"`);
+            }
+          }
+        }
+      }
+      if (m.macros !== undefined) {
+        if (!Array.isArray(m.macros)) {
+          errors.push('ir.modulation.macros: must be an array');
+        } else {
+          let totalAssigns = 0;
+          for (let i = 0; i < m.macros.length; i++) {
+            const macro = m.macros[i];
+            if (!isPlainObject(macro)) {
+              errors.push(`ir.modulation.macros[${i}]: must be a plain object`);
+              continue;
+            }
+            if (Array.isArray(macro.assignments)) {
+              if (macro.assignments.length > MAX_MACRO_ASSIGNMENTS_PER_MACRO) {
+                errors.push(`ir.modulation.macros[${i}].assignments: exceeds per-macro cap (${MAX_MACRO_ASSIGNMENTS_PER_MACRO})`);
+              }
+              totalAssigns += macro.assignments.length;
+              for (let a = 0; a < macro.assignments.length; a++) {
+                const asg = macro.assignments[a];
+                if (!asg || !isValidMacroDestination(asg.destinationId)) {
+                  errors.push(`ir.modulation.macros[${i}].assignments[${a}].destinationId: invalid destination`);
+                }
+              }
+            }
+          }
+          if (totalAssigns > MAX_TOTAL_MACRO_ASSIGNMENTS) {
+            errors.push(`ir.modulation.macros: total assignments exceed cap (${MAX_TOTAL_MACRO_ASSIGNMENTS})`);
           }
         }
       }
@@ -413,6 +473,9 @@ export function validateSpectralIR(ir) {
         if (!Array.isArray(m.triggers)) {
           errors.push('ir.modulation.triggers: must be an array');
         } else {
+          if (m.triggers.length > DEFAULT_MAX_TRIGGER_ROUTES) {
+            errors.push(`ir.modulation.triggers: exceeds maximum capacity (${DEFAULT_MAX_TRIGGER_ROUTES})`);
+          }
           for (let i = 0; i < m.triggers.length; i++) {
             const t = m.triggers[i];
             if (!isPlainObject(t)) {

@@ -558,6 +558,11 @@ export class SpectralMemorySequencer {
     return desc;
   }
 
+  resetConfigToDefaults() {
+    this.config = createDefaultMemorySequencerConfig();
+    this.reset();
+  }
+
   exportConfig() {
     return {
       enabled: this.config.enabled,

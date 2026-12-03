@@ -184,7 +184,12 @@ export class WorkletTransitionController {
       case 'fullState': {
         const policy = msg.statePolicy || STATE_POLICIES.RESET;
         const memoryPolicy = msg.memoryPolicy || 'PRESERVE';
-        this.engine.applyFullState(msg.state, { statePolicy: policy, memoryPolicy });
+        this.engine.applyFullState(msg.state, {
+          statePolicy: policy,
+          memoryPolicy,
+          transportPolicy: msg.transportPolicy || 'preset',
+          midiBindingsPolicy: msg.midiBindingsPolicy || 'preserve',
+        });
         if (ackCollector) {
           const cfgPayload = buildConfigPayload(this.engine);
           ackCollector.fullSnapshot = {
@@ -192,6 +197,7 @@ export class WorkletTransitionController {
             dryWet: this.engine.dryWet,
             chainOrder: this.engine.chainOrder.slice(),
             modules: snapshotParamsOnly(this.engine),
+            modulation: this.engine.exportModulationState(),
           };
           ackCollector.updates.length = 0;
           ackCollector.dryWet = this.engine.dryWet;
@@ -213,6 +219,96 @@ export class WorkletTransitionController {
         }
         break;
       }
+      case 'transportControl': {
+        const action = msg.action;
+        let ok = true;
+        if (action === 'start') this.engine.transport.start();
+        else if (action === 'pause') this.engine.transport.pause();
+        else if (action === 'stop') this.engine.transport.stop();
+        else if (action === 'restart') this.engine.transport.restart();
+        else if (action === 'reset') this.engine.transport.reset();
+        else if (action === 'resync') this.engine.transport.resyncPhase(msg.targetBeat || 0);
+        if (msg.bpm !== undefined) ok = this.engine.transport.setBpm(msg.bpm) && ok;
+        if (msg.timeSignatureNumerator !== undefined || msg.timeSignatureDenominator !== undefined) {
+          ok =
+            this.engine.transport.setTimeSignature(
+              msg.timeSignatureNumerator,
+              msg.timeSignatureDenominator
+            ) && ok;
+        }
+        this.port.postMessage({
+          type: WORKLET_MESSAGE_TYPES.MODULATION_ACK,
+          revision: typeof msg.revision === 'number' ? msg.revision : 0,
+          status: ok ? 'applied' : 'rejected',
+          kind: 'transportControl',
+          modulation: this.engine.exportModulationState(),
+          transport: this.engine.transport.getSnapshot(),
+        });
+        break;
+      }
+      case 'tapTempo': {
+        const tapRes = this.engine.tapTempoBeat(msg.timestampMs, msg.options || {});
+        this.port.postMessage({
+          type: WORKLET_MESSAGE_TYPES.MODULATION_ACK,
+          revision: typeof msg.revision === 'number' ? msg.revision : 0,
+          status: tapRes.accepted ? 'applied' : 'rejected',
+          kind: 'tapTempo',
+          tapResult: tapRes,
+          modulation: this.engine.exportModulationState(),
+          transport: this.engine.transport.getSnapshot(),
+        });
+        break;
+      }
+      case 'setModulationState': {
+        const ok = this.engine.applyModulationState(msg.modulation, msg.options || {});
+        this.port.postMessage({
+          type: WORKLET_MESSAGE_TYPES.MODULATION_ACK,
+          revision: typeof msg.revision === 'number' ? msg.revision : 0,
+          status: ok ? 'applied' : 'rejected',
+          kind: 'setModulationState',
+          reason: ok ? null : 'Invalid modulation state payload',
+          modulation: this.engine.exportModulationState(),
+          transport: this.engine.transport.getSnapshot(),
+        });
+        break;
+      }
+      case 'setMacroValue': {
+        const ok = this.engine.macroEngine.setValue(msg.macroId, msg.value, Boolean(msg.snap));
+        this.port.postMessage({
+          type: WORKLET_MESSAGE_TYPES.MODULATION_ACK,
+          revision: typeof msg.revision === 'number' ? msg.revision : 0,
+          status: ok ? 'applied' : 'rejected',
+          kind: 'setMacroValue',
+          modulation: this.engine.exportModulationState(),
+        });
+        break;
+      }
+      case 'triggerManual':
+        this.engine.triggerEngine.fireManual(msg.routeId || null);
+        break;
+      case 'midiLearnArm': {
+        const res = this.engine.midiLearn.armLearn(msg.destination, msg.options || {});
+        this.port.postMessage({
+          type: WORKLET_MESSAGE_TYPES.MIDI_LEARN_STATUS,
+          learning: this.engine.midiLearn.learning,
+          learnTarget: this.engine.midiLearn.learnTarget,
+          ok: res.ok,
+          error: res.error,
+          bindings: this.engine.midiLearn.exportConfig(),
+        });
+        break;
+      }
+      case 'midiLearnCancel':
+        this.engine.midiLearn.cancelLearn();
+        this.port.postMessage({
+          type: WORKLET_MESSAGE_TYPES.MIDI_LEARN_STATUS,
+          learning: false,
+          learnTarget: null,
+          ok: true,
+          error: null,
+          bindings: this.engine.midiLearn.exportConfig(),
+        });
+        break;
       default:
         break;
     }
@@ -735,52 +831,32 @@ export class WorkletTransitionController {
         this.engine.clearFeedbackMatrixMemory();
         break;
 
-      // M6 Modulation, Transport, Sequencing, Trigger & MIDI Learn commands
-      case 'transportControl': {
-        const action = msg.action;
-        if (action === 'start') this.engine.transport.start();
-        else if (action === 'pause') this.engine.transport.pause();
-        else if (action === 'stop') this.engine.transport.stop();
-        else if (action === 'restart') this.engine.transport.restart();
-        else if (action === 'reset') this.engine.transport.reset();
-        else if (action === 'resync') this.engine.transport.resyncPhase(msg.targetBeat || 0);
-        if (msg.bpm !== undefined) this.engine.transport.setBpm(msg.bpm);
-        if (msg.timeSignatureNumerator !== undefined || msg.timeSignatureDenominator !== undefined) {
-          this.engine.transport.setTimeSignature(
-            msg.timeSignatureNumerator,
-            msg.timeSignatureDenominator
-          );
+      // M6 Modulation, Transport, Sequencing, Trigger & MIDI Learn commands (causally ordered!)
+      case 'transportControl':
+      case 'tapTempo':
+      case 'setModulationState':
+      case 'setMacroValue':
+      case 'triggerManual':
+      case 'midiLearnArm':
+      case 'midiLearnCancel':
+        this._enqueueNonTransitionOrApplyImmediate(msg);
+        break;
+
+      case 'midiControlEvent': {
+        const res = this.engine.handleMidiControlEvent(msg.event);
+        if (res && res.learnedBinding) {
+          this.port.postMessage({
+            type: WORKLET_MESSAGE_TYPES.MIDI_LEARN_STATUS,
+            learning: this.engine.midiLearn.learning,
+            learnTarget: this.engine.midiLearn.learnTarget,
+            learnedBinding: res.learnedBinding,
+            ok: true,
+            error: null,
+            bindings: this.engine.midiLearn.exportConfig(),
+          });
         }
         break;
       }
-
-      case 'tapTempo':
-        this.engine.tapTempoBeat(msg.timestampMs, msg.options || {});
-        break;
-
-      case 'setModulationState':
-        this.engine.applyModulationState(msg.modulation, msg.options || {});
-        break;
-
-      case 'setMacroValue':
-        this.engine.macroEngine.setValue(msg.macroId, msg.value, Boolean(msg.snap));
-        break;
-
-      case 'triggerManual':
-        this.engine.triggerEngine.fireManual(msg.routeId || null);
-        break;
-
-      case 'midiControlEvent':
-        this.engine.handleMidiControlEvent(msg.event);
-        break;
-
-      case 'midiLearnArm':
-        this.engine.midiLearn.armLearn(msg.destination, msg.options || {});
-        break;
-
-      case 'midiLearnCancel':
-        this.engine.midiLearn.cancelLearn();
-        break;
 
       default:
         break;

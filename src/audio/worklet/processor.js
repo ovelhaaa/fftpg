@@ -100,6 +100,7 @@ export function createSpectralLabWorkletProcessorClass(BaseAudioWorkletProcessor
         peakOut: frame.peakOut,
         peakSc: frame.peakSc,
         memoryBank: this.engine.getMemoryBankSummary(),
+        modulationTelemetry: this.engine.getModulationTelemetrySnapshot(),
       });
     }
   };

@@ -207,6 +207,15 @@ export class MacroEngine {
   /**
    * Exports clean persistent definitions ONLY (omits transient `smoothedValue`).
    */
+  resetConfigToDefaults(snap = true) {
+    for (let i = 0; i < MACRO_COUNT; i++) {
+      const m = this.macros[i];
+      Object.assign(m.config, createDefaultMacroConfig(i));
+      if (snap) m.smoothedValue = m.config.value;
+    }
+    this._notifyMutation();
+  }
+
   exportConfig() {
     return this.macros.map((m) => ({
       id: m.config.id,
@@ -220,14 +229,16 @@ export class MacroEngine {
 
   importConfig(configs, snap = true) {
     if (!Array.isArray(configs)) return;
-    for (let i = 0; i < Math.min(MACRO_COUNT, configs.length); i++) {
+    for (let i = 0; i < configs.length; i++) {
       const src = configs[i];
       if (!src || typeof src !== 'object') continue;
-      if (src.name !== undefined) this.setName(i, src.name);
-      if (src.defaultValue !== undefined) this.setDefaultValue(i, src.defaultValue);
-      if (src.value !== undefined) this.setValue(i, src.value, snap);
-      if (src.smoothingMs !== undefined) this.setSmoothingMs(i, src.smoothingMs);
-      if (Array.isArray(src.assignments)) this.setAssignments(i, src.assignments);
+      const target = typeof src.id === 'string' ? this.getMacro(src.id) : this.macros[i];
+      if (!target) continue;
+      if (src.name !== undefined) this.setName(target.index, src.name);
+      if (src.defaultValue !== undefined) this.setDefaultValue(target.index, src.defaultValue);
+      if (src.value !== undefined) this.setValue(target.index, src.value, snap);
+      if (src.smoothingMs !== undefined) this.setSmoothingMs(target.index, src.smoothingMs);
+      if (Array.isArray(src.assignments)) this.setAssignments(target.index, src.assignments);
     }
   }
 }

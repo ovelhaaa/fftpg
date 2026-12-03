@@ -727,6 +727,15 @@ export class SpectralProcessor {
     this.peakSc = 0;
 
     this.resetAllModuleStates(STATE_POLICIES.RESET);
+    // Reset temporal modulation states cleanly while preserving persistent configuration
+    this.triggerEngine.clearPendingEvents();
+    this.triggerEngine.resetRuntimeState();
+    this.envelopeEngine.resetAll();
+    this.spectralSources.reset();
+    this.stepSequencer.resetAll();
+    this.memorySequencer.reset();
+    this.lfoEngine.resetAll();
+    this.transport.stop();
     this.snapSmoothers();
   }
 
@@ -1165,11 +1174,19 @@ export class SpectralProcessor {
       }
     }
 
-    // M6 Modulation & Transport recall (clears old routes when loading a static preset cleanly)
+    // M6 Modulation & Transport recall (Replace semantics by default; clears old routes when loading static preset)
     if (state.modulation && typeof state.modulation === 'object') {
-      this.applyModulationState(state.modulation, { snap: true });
-    } else if (options && options.resetModulation !== false) {
-      this.resetModulationConfig();
+      this.applyModulationState(state.modulation, {
+        snap: true,
+        mode: 'replace',
+        transportPolicy: (options && options.transportPolicy) || 'preset',
+        midiBindingsPolicy: (options && options.midiBindingsPolicy) || 'preserve',
+      });
+    } else if (!options || options.resetModulation !== false) {
+      this.resetModulationConfig({
+        resetTransport: false,
+        resetMidiBindings: Boolean(options && options.midiBindingsPolicy === 'replace'),
+      });
     }
 
     this.snapSmoothers();
@@ -1178,29 +1195,35 @@ export class SpectralProcessor {
 
   // --- M6 Modulation, Transport, Sequencing, Trigger & MIDI Control APIs ---
 
-  resetModulationConfig() {
+  resetModulationConfig(options = {}) {
     this.modulationMatrix.clearRoutes();
     this.triggerEngine.clearRoutes();
-    this.lfoEngine.resetAll();
-    for (let i = 0; i < this.lfoEngine.lfos.length; i++) {
-      this.lfoEngine.setParam(i, 'enabled', false);
+    this.triggerEngine.clearPendingEvents();
+    this.lfoEngine.resetConfigToDefaults();
+    this.envelopeEngine.resetConfigToDefaults();
+    this.spectralSources.resetConfigToDefaults();
+    this.macroEngine.resetConfigToDefaults(true);
+    this.stepSequencer.resetConfigToDefaults();
+    this.memorySequencer.resetConfigToDefaults();
+    if (options && options.resetTransport) {
+      this.transport.applyConfig({
+        bpm: 120,
+        playing: true,
+        timeSignatureNumerator: 4,
+        timeSignatureDenominator: 4,
+      });
     }
-    this.envelopeEngine.resetAll();
-    for (let i = 0; i < this.envelopeEngine.envelopes.length; i++) {
-      this.envelopeEngine.setParam(i, 'enabled', false);
+    if (options && options.resetMidiBindings) {
+      this.midiLearn.clearBindings();
     }
-    this.macroEngine.resetToDefaults(true);
-    for (let i = 0; i < this.macroEngine.macros.length; i++) {
-      this.macroEngine.setAssignments(i, []);
-    }
-    this.stepSequencer.resetAll();
-    for (let i = 0; i < this.stepSequencer.sequencers.length; i++) {
-      this.stepSequencer.setParam(i, 'enabled', false);
-    }
-    this.memorySequencer.reset();
-    this.memorySequencer.setParam('enabled', false);
     this._syncAllEffectiveParamsToBase();
     this.modulationMatrix.compile(this.macroEngine);
+    this.modulationMatrix.restoreDroppedDestinations(
+      this.params,
+      this.effectiveParams,
+      this._dryWetTarget,
+      this._boundOnModModuleDirty
+    );
   }
 
   _syncAllEffectiveParamsToBase() {
@@ -1250,7 +1273,20 @@ export class SpectralProcessor {
   applyModulationState(modState, options = {}) {
     if (!modState || typeof modState !== 'object') return false;
     const snap = options.snap !== false;
-    if (modState.transport) this.transport.applyConfig(modState.transport);
+    const mode = options.mode === 'patch' ? 'patch' : 'replace';
+    const transportPolicy = options.transportPolicy || 'preset';
+    const midiBindingsPolicy = options.midiBindingsPolicy || 'preserve';
+
+    if (mode === 'replace') {
+      this.resetModulationConfig({
+        resetTransport: false,
+        resetMidiBindings: midiBindingsPolicy === 'replace',
+      });
+    }
+
+    if (modState.transport && transportPolicy !== 'preserve') {
+      this.transport.applyConfig(modState.transport);
+    }
     if (modState.lfos) this.lfoEngine.importConfig(modState.lfos);
     if (modState.envelopes) this.envelopeEngine.importConfig(modState.envelopes);
     if (modState.spectralSources) this.spectralSources.importConfig(modState.spectralSources);
@@ -1259,10 +1295,121 @@ export class SpectralProcessor {
     if (modState.stepSequencers) this.stepSequencer.importConfig(modState.stepSequencers);
     if (modState.memorySequencer) this.memorySequencer.importConfig(modState.memorySequencer);
     if (modState.triggers) this.triggerEngine.importConfig(modState.triggers);
-    if (modState.midiBindings) this.midiLearn.importConfig(modState.midiBindings);
+
+    if (Array.isArray(modState.midiBindings)) {
+      if (midiBindingsPolicy === 'replace' || (midiBindingsPolicy !== 'preserve' && modState.midiBindings.length > 0)) {
+        this.midiLearn.importConfig(modState.midiBindings);
+      } else if (midiBindingsPolicy === 'merge') {
+        for (let i = 0; i < modState.midiBindings.length; i++) {
+          this.midiLearn.addBinding(modState.midiBindings[i]);
+        }
+      }
+    }
+
     this._syncAllEffectiveParamsToBase();
     this.modulationMatrix.compile(this.macroEngine);
+    this.modulationMatrix.restoreDroppedDestinations(
+      this.params,
+      this.effectiveParams,
+      this._dryWetTarget,
+      this._boundOnModModuleDirty
+    );
     return true;
+  }
+
+  getModulationTelemetrySnapshot() {
+    const bpb = this.transport.getBeatsPerBar();
+    const beatInBar = bpb > 0 ? this.transport.beatPosition % bpb : 0;
+    const bar = bpb > 0 ? Math.floor(this.transport.beatPosition / bpb) : 0;
+    const memDesc = this.memorySequencer.outputDescriptor;
+    const delayCoeff = this.moduleStates.delay && this.moduleStates.delay.coefficients;
+    return {
+      transport: {
+        playing: this.transport.playing,
+        bpm: this.transport.bpm,
+        beatPosition: this.transport.beatPosition,
+        bar,
+        beatInBar,
+        phaseInBeat: this.transport.beatPosition - Math.floor(this.transport.beatPosition),
+        timeSignatureNumerator: this.transport.timeSignatureNumerator,
+        timeSignatureDenominator: this.transport.timeSignatureDenominator,
+        tapTempoBpm: this.tapTempo.estimatedBpm,
+      },
+      lfos: this.lfoEngine.lfos.map((l) => ({
+        id: l.id,
+        enabled: l.config.enabled,
+        value: l.currentValue,
+        phase: l.phase - Math.floor(l.phase),
+        oneShotState: l.oneShotState,
+        syncRateLimited: Boolean(l.syncRateLimited),
+        effectiveFreqHz: l.effectiveFreqHz || 0,
+      })),
+      envelopes: this.envelopeEngine.envelopes.map((e) => ({
+        id: e.id,
+        enabled: e.config.enabled,
+        value: e.currentValue,
+        gateOpen: Boolean(e.gateOpen),
+      })),
+      spectralSources: {
+        bandLow: this.spectralSources.values.bandLow,
+        bandMid: this.spectralSources.values.bandMid,
+        bandHigh: this.spectralSources.values.bandHigh,
+        spectralCentroid: this.spectralSources.values.spectralCentroid,
+        spectralFlux: this.spectralSources.values.spectralFlux,
+        spectralFlatness: this.spectralSources.values.spectralFlatness,
+      },
+      macros: this.macroEngine.macros.map((m) => ({
+        id: m.id,
+        value: m.config.value,
+        smoothedValue: m.smoothedValue,
+      })),
+      stepSequencers: this.stepSequencer.sequencers.map((s) => ({
+        id: s.id,
+        enabled: s.config.enabled,
+        currentStepIndex: s.currentStepIndex,
+        currentValue: s.currentValue,
+      })),
+      memorySequencer: {
+        enabled: this.memorySequencer.config.enabled,
+        currentStepIndex: this.memorySequencer.currentStepIndex,
+        activeSlotId: this.memorySequencer.activeSlotId,
+        prevSlotId: this.memorySequencer.prevSlotId,
+        transitionProgress: memDesc ? memDesc.transitionProgress : 1.0,
+        transitioning: Boolean(memDesc && memDesc.transitioning),
+        sourceIdentity: memDesc ? memDesc.sourceIdentity : 'memSeq:none',
+      },
+      triggers: {
+        firedCount: this.triggerEngine.firedCount,
+        coalescedCount: this.triggerEngine.coalescedCount,
+        blockedOverwriteCount: this.triggerEngine.blockedOverwriteCount,
+        lastFiredRouteId: this.triggerEngine.lastFiredRouteId,
+        lastFiredBeat: this.triggerEngine.lastFiredBeat,
+      },
+      midi: {
+        learning: this.midiLearn.learning,
+        learnTarget: this.midiLearn.learnTarget,
+        bindingsCount: this.midiLearn.bindings.length,
+        ccValues: [
+          this.midiCCValues[0],
+          this.midiCCValues[1],
+          this.midiCCValues[2],
+          this.midiCCValues[3],
+        ],
+      },
+      delaySync: delayCoeff
+        ? {
+            isClampedByHistory: Boolean(delayCoeff.isClampedByHistory),
+            requestedSyncSec: delayCoeff.requestedSyncSec || 0,
+            effectiveSyncSec: delayCoeff.effectiveSyncSec || 0,
+          }
+        : null,
+      effectiveDestinations: this.modulationMatrix.getActiveDestinationSnapshot(
+        this.params,
+        this.effectiveParams,
+        this._dryWetTarget,
+        this._effectiveDryWetTarget
+      ),
+    };
   }
 
   tapTempoBeat(timestampMs, options = {}) {

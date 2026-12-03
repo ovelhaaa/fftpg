@@ -338,6 +338,12 @@ export class SpectralModulationSources {
     return activeMask !== 0 && this.config.source === 'inputB';
   }
 
+  resetConfigToDefaults() {
+    this.config = createDefaultSpectralSourcesConfig();
+    this._updateBandBounds();
+    this.reset();
+  }
+
   exportConfig() {
     return {
       source: this.config.source,

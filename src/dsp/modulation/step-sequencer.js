@@ -316,6 +316,13 @@ export class StepSequencerEngine {
     return seq ? seq.stepTriggeredThisFrame : false;
   }
 
+  resetConfigToDefaults() {
+    for (let i = 0; i < STEP_SEQ_COUNT; i++) {
+      this.sequencers[i].config = createDefaultStepSequencerConfig(i);
+    }
+    this.resetAll();
+  }
+
   exportConfig() {
     return this.sequencers.map((s) => ({
       id: s.config.id,
@@ -333,15 +340,17 @@ export class StepSequencerEngine {
 
   importConfig(configs) {
     if (!Array.isArray(configs)) return;
-    for (let i = 0; i < Math.min(STEP_SEQ_COUNT, configs.length); i++) {
+    for (let i = 0; i < configs.length; i++) {
       const src = configs[i];
       if (!src || typeof src !== 'object') continue;
+      const target = typeof src.id === 'string' ? this.getSequencer(src.id) : this.sequencers[i];
+      if (!target) continue;
       for (const k of ['enabled', 'division', 'length', 'direction', 'skipPolicy', 'swing', 'globalGlide', 'seed']) {
-        if (src[k] !== undefined) this.setParam(i, k, src[k]);
+        if (src[k] !== undefined) this.setParam(target.index, k, src[k]);
       }
       if (Array.isArray(src.steps)) {
         for (let st = 0; st < Math.min(STEP_SEQ_MAX_STEPS, src.steps.length); st++) {
-          this.setStep(i, st, src.steps[st]);
+          this.setStep(target.index, st, src.steps[st]);
         }
       }
     }
