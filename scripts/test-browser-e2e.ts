@@ -234,17 +234,124 @@ async function run() {
     })()`);
     assert.ok(macroPhysText.includes('Mín:') && macroPhysText.includes('Máx:'), 'Macro editor must render physical unit readouts');
 
-    // Use +Mod hook on Delay Mix -> enables LFO route & keeps base slider untouched
+    // Record base delay.mix BEFORE modulation
+    const baseDelayMixBefore = await cdp.evalJs<number>(
+      `Number(document.getElementById('ctrl-delay-mix')?.value)`
+    );
+    assert.ok(Number.isFinite(baseDelayMixBefore), 'Base delay.mix slider must be finite');
+
+    // Use +Mod hook on Delay Mix -> enables LFO 1 in 'free' mode @ 4 Hz & keeps base slider untouched
     await cdp.evalJs(`(() => {
       const delayMixRow = document.querySelector('.control-row[data-mod-dest="delay.mix"]');
       delayMixRow.querySelector('[data-role="mod-hook-btn"]').click();
-      // Also enable LFO 1 in app modulation so modulation is active
       document.getElementById('mod-tab-sources').click();
-      const lfo1Chk = document.querySelector('.mod-subcard[data-lfo-id="lfo1"] input[type="checkbox"]');
+      let lfo1Card = document.querySelector('.mod-subcard[data-lfo-id="lfo1"]');
+      const rmSel = lfo1Card.querySelector('select[aria-label="Modo de Taxa"]');
+      if (rmSel && rmSel.value !== 'free') {
+        rmSel.value = 'free';
+        rmSel.dispatchEvent(new Event('change'));
+      }
+      lfo1Card = document.querySelector('.mod-subcard[data-lfo-id="lfo1"]');
+      const lfo1Chk = lfo1Card.querySelector('input[type="checkbox"]');
       if (lfo1Chk && !lfo1Chk.checked) {
         lfo1Chk.click();
       }
+      lfo1Card = document.querySelector('.mod-subcard[data-lfo-id="lfo1"]');
+      const rateInp = lfo1Card.querySelector('input[type="number"]');
+      if (rateInp) {
+        rateInp.value = '4.0';
+        rateInp.dispatchEvent(new Event('change'));
+      }
     })()`);
+
+    // Sample live AudioWorklet modulation telemetry across ~450 ms and verify real effective variation + untouched base
+    const effSamples: number[] = [];
+    for (let s = 0; s < 6; s++) {
+      await new Promise((r) => setTimeout(r, 85));
+      const snap = await cdp.evalJs<{ base: number; effective: number; markerVisible: boolean; sliderBase: number }>(`(() => {
+        const app = window.__spectralLabApp;
+        const d = app?.engine?.latestModulationTelemetry?.effectiveDestinations?.['delay.mix'];
+        const marker = document.querySelector('.control-row[data-mod-dest="delay.mix"] [data-role="mod-marker"]');
+        return {
+          base: d ? d.base : NaN,
+          effective: d ? d.effective : NaN,
+          markerVisible: Boolean(marker && marker.classList.contains('is-visible')),
+          sliderBase: Number(document.getElementById('ctrl-delay-mix')?.value),
+        };
+      })()`);
+      if (Number.isFinite(snap.effective)) effSamples.push(snap.effective);
+      assert.ok(Math.abs(snap.sliderBase - baseDelayMixBefore) < 1e-6, 'Base slider must stay untouched during active modulation');
+    }
+    assert.ok(effSamples.length >= 2, 'Live worklet telemetry must report delay.mix effectiveDestinations');
+    const effSpread = Math.max(...effSamples) - Math.min(...effSamples);
+    assert.ok(effSpread > 0.05, `Effective delay.mix must actually vary under LFO modulation (spread=${effSpread.toFixed(4)})`);
+
+    // Remove the modulation route via UI and verify base value restoration
+    await cdp.evalJs(`(() => {
+      document.getElementById('mod-tab-matrix').click();
+      const rmBtn = Array.from(document.querySelectorAll('.mod-route-row button')).find((b) => b.textContent === 'Remover');
+      if (rmBtn) rmBtn.click();
+    })()`);
+    await waitForCondition(
+      cdp,
+      `!window.__spectralLabApp?.engine?.latestModulationTelemetry?.effectiveDestinations?.['delay.mix']`,
+      'Removed route clears delay.mix from effectiveDestinations'
+    );
+    const restoredInfo = await cdp.evalJs<{ markerVisible: boolean; badgeText: string; sliderBase: number }>(`(() => {
+      const row = document.querySelector('.control-row[data-mod-dest="delay.mix"]');
+      return {
+        markerVisible: Boolean(row?.querySelector('[data-role="mod-marker"]')?.classList.contains('is-visible')),
+        badgeText: row?.querySelector('[data-role="mod-eff-badge"]')?.textContent || '',
+        sliderBase: Number(document.getElementById('ctrl-delay-mix')?.value),
+      };
+    })()`);
+    assert.equal(restoredInfo.markerVisible, false, 'Effective marker must hide after route removal');
+    assert.equal(restoredInfo.badgeText, '', 'Effective badge must clear after route removal');
+    assert.ok(Math.abs(restoredInfo.sliderBase - baseDelayMixBefore) < 1e-6, 'Base value preserved after route removal');
+
+    // Memory Bank Capture (M1 then M2 sequentially) -> Memory Sequencer -> morph.source = 'memSeq'
+    await cdp.evalJs(`(() => {
+      const capBtns = Array.from(document.querySelectorAll('#mem-slots-list .mem-slot-row button')).filter((b) => b.textContent === 'Cap');
+      if (capBtns[0]) capBtns[0].click();
+    })()`);
+    await waitForCondition(
+      cdp,
+      `(window.__spectralLabApp?.memoryBankSummary?.memory?.occupiedSlots || 0) >= 1`,
+      'Memory Bank M1 captured'
+    );
+    await cdp.evalJs(`(() => {
+      const capBtns = Array.from(document.querySelectorAll('#mem-slots-list .mem-slot-row button')).filter((b) => b.textContent === 'Cap');
+      if (capBtns[1]) capBtns[1].click();
+    })()`);
+    await waitForCondition(
+      cdp,
+      `(window.__spectralLabApp?.memoryBankSummary?.memory?.occupiedSlots || 0) >= 2`,
+      'Memory Bank M1 & M2 captured'
+    );
+    await cdp.evalJs(`(() => {
+      const morphSrc = document.getElementById('ctrl-morph-source');
+      if (morphSrc) {
+        morphSrc.value = 'memSeq';
+        morphSrc.dispatchEvent(new Event('change'));
+      }
+      document.getElementById('mod-tab-sequencers').click();
+      const msTitle = Array.from(document.querySelectorAll('#modulation-lab h3')).find((h) => h.textContent.includes('Memory Sequencer'));
+      const msCard = msTitle?.nextElementSibling;
+      const msChk = msCard?.querySelector('input[type="checkbox"]');
+      if (msChk && !msChk.checked) msChk.click();
+      // Set fast division 1/16 and length 2 so sequence advances visibly
+      const sels = msCard ? Array.from(msCard.querySelectorAll('select')) : [];
+      if (sels[0]) { sels[0].value = '1/16'; sels[0].dispatchEvent(new Event('change')); }
+      const nums = msCard ? Array.from(msCard.querySelectorAll('input[type="number"]')) : [];
+      if (nums[0]) { nums[0].value = '2'; nums[0].dispatchEvent(new Event('change')); }
+    })()`);
+    await waitForCondition(
+      cdp,
+      `String(window.__spectralLabApp?.engine?.latestModulationTelemetry?.memorySequencer?.sourceIdentity || '').startsWith('memSeq:M')`,
+      'Memory Sequencer activates memSeq:M* source'
+    );
+    const morphSrcVal = await cdp.evalJs<string>(`document.getElementById('ctrl-morph-source')?.value || ''`);
+    assert.equal(morphSrcVal, 'memSeq', 'Morph source must switch to memSeq');
 
     // Switch through all 5 Modulation Lab tabs & verify MIDI graceful status (denied OR 0 physical devices)
     for (const tabId of ['sources', 'matrix', 'sequencers', 'triggers', 'midi']) {
@@ -263,13 +370,6 @@ async function run() {
       midiBannerText.length > 10,
       'Headless browser without hardware MIDI must render graceful fallback banner cleanly'
     );
-
-    // Ensure Base slider value was NOT moved by active LFO modulation
-    await new Promise((r) => setTimeout(r, 250));
-    const delayMixBase = await cdp.evalJs<string>(
-      `document.getElementById('ctrl-delay-mix')?.value || ''`
-    );
-    assert.ok(Number.isFinite(Number(delayMixBase)), 'Base slider remains untouched user control');
 
     // === FLOW C: Contextual Manual Drawer, Search, Card ? Help, Canonical Preset Loader ===
     await cdp.evalJs(`document.getElementById('btn-open-manual').click()`);
@@ -295,17 +395,31 @@ async function run() {
     );
     assert.ok(modManualTitle.includes('Harmonic Resonator'), 'Rack ? deep-link opens exact module doc');
 
-    // === FLOW D: Load M6.1 Preset & Reset to Init ===
+    // === FLOW D: Full Preset Recall Convergence (M6.1 + M6 Timbre Sequencer) ===
     await cdp.evalJs(`(() => {
       document.getElementById('btn-close-manual').click();
       const sel = document.getElementById('preset-select');
       sel.value = 'm61-pulse-gate-shimmer';
       sel.dispatchEvent(new Event('change'));
     })()`);
-    const loadedPresetBpm = await cdp.evalJs<string>(
-      `document.getElementById('input-transport-bpm')?.value || ''`
+    await waitForCondition(
+      cdp,
+      `window.__spectralLabApp?.engine?.effectiveState?.modules?.bloom?.bypass === false && window.__spectralLabApp?.engine?.effectiveRevision === window.__spectralLabApp?.engine?.stateRevision`,
+      'M6.1 full preset recall converges'
     );
-    assert.equal(loadedPresetBpm, '120', 'M6.1 preset updates Transport BPM');
+    const recallCheck = await cdp.evalJs<{ bpm: string; bloomBypass: boolean; effBpm: number; revMatch: boolean }>(`(() => {
+      const app = window.__spectralLabApp;
+      return {
+        bpm: document.getElementById('input-transport-bpm')?.value || '',
+        bloomBypass: app.engine.effectiveState.modules.bloom.bypass,
+        effBpm: app.engine.effectiveState.modulation?.transport?.bpm || 0,
+        revMatch: app.engine.effectiveRevision === app.engine.stateRevision,
+      };
+    })()`);
+    assert.equal(recallCheck.bpm, '120', 'M6.1 preset updates Transport BPM');
+    assert.equal(recallCheck.bloomBypass, false, 'M6.1 preset enables Bloom in worklet');
+    assert.equal(recallCheck.effBpm, 120);
+    assert.equal(recallCheck.revMatch, true);
 
     // Stop AudioWorklet cleanly
     await cdp.evalJs(`document.getElementById('btn-audio-toggle').click()`);

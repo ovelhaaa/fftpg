@@ -671,3 +671,115 @@ test('M6.1 Sec 75: Pre-start modulation buffering, causal ACKs, Replace vs Patch
   }
 });
 
+test('M7 Part A Sec 6: modulationAck causal ordering prevents stale ACKs, protects rapid sliders, handles rejections, and survives recall & restart', async () => {
+  const harness = createMockWebAudioHarness();
+  const acks: any[] = [];
+  const engine = new SpectralAudioEngine({
+    AudioContextClass: harness.AudioContextClass,
+    AudioWorkletNodeClass: harness.AudioWorkletNodeClass,
+    createWorkletBlobUrl: harness.createWorkletBlobUrl,
+    onModulationAck: (m: any) => acks.push(m),
+  });
+
+  try {
+    await engine.start();
+    const node = harness.createdNodes[0];
+    node.pumpBlocks(8);
+
+    // 1. Rapid macro slider burst: hold worklet messages briefly to simulate out-of-order ACK delivery
+    const origPost = node.port.postMessage.bind(node.port);
+    const heldMsgs: any[] = [];
+    node.port.postMessage = (m: any) => { heldMsgs.push(m); };
+
+    engine.setMacroValue('macro1', 0.25, true);
+    const rev1 = engine.modulationRevision;
+    engine.setMacroValue('macro1', 0.55, true);
+    const rev2 = engine.modulationRevision;
+    engine.setMacroValue('macro1', 0.85, true);
+    const rev3 = engine.modulationRevision;
+    assert.ok(rev3 > rev2 && rev2 > rev1);
+    node.port.postMessage = origPost;
+
+    // Simulate out-of-order ACK delivery: rev2 arrives first, then stale rev1 arrives, then rev3
+    acks.length = 0;
+    const reqMod = () => (engine.requestedState as any).modulation;
+    const effMod = () => (engine.effectiveState as any).modulation;
+    const modClone = (v: number) => ({
+      ...reqMod(),
+      macros: reqMod().macros.map((m: any, idx: number) => (idx === 0 ? { ...m, value: v } : m)),
+    });
+    engine.handleWorkletModulationAck({
+      type: 'modulationAck',
+      revision: rev2,
+      status: 'applied',
+      kind: 'setMacroValue',
+      modulation: modClone(0.55),
+    });
+    assert.equal(engine.effectiveModulationRevision, rev2);
+    assert.equal(reqMod().macros[0].value, 0.85, 'Latest requested slider value must NOT be reverted by earlier ACK');
+    assert.equal(acks.length, 1);
+    assert.equal(acks[0].isLatestRequested, false, 'rev2 ACK must signal it is not the latest requested revision');
+
+    // Stale rev1 (< effectiveModulationRevision rev2) must be completely dropped
+    engine.handleWorkletModulationAck({
+      type: 'modulationAck',
+      revision: rev1,
+      status: 'applied',
+      kind: 'setMacroValue',
+      modulation: modClone(0.25),
+    });
+    assert.equal(engine.effectiveModulationRevision, rev2);
+    assert.equal(effMod().macros[0].value, 0.55, 'Stale rev1 ACK must NOT overwrite newer rev2 effective state');
+    assert.equal(acks.length, 1, 'Stale ACK must not trigger UI callback');
+
+    // Final rev3 arrives -> converges and marks isLatestRequested=true
+    engine.handleWorkletModulationAck({
+      type: 'modulationAck',
+      revision: rev3,
+      status: 'applied',
+      kind: 'setMacroValue',
+      modulation: modClone(0.85),
+    });
+    assert.equal(engine.effectiveModulationRevision, rev3);
+    assert.equal(effMod().macros[0].value, 0.85);
+    assert.equal(acks.length, 2);
+    assert.equal(acks[1].isLatestRequested, true);
+
+    // 2. Rejected ACK preserves applied effectiveState and surfaces rejection cleanly
+    const prevEffBpm = effMod().transport.bpm;
+    engine.modulationRevision++;
+    const rejRev = engine.modulationRevision;
+    engine.handleWorkletModulationAck({
+      type: 'modulationAck',
+      revision: rejRev,
+      status: 'rejected',
+      kind: 'transportControl',
+      reason: 'Invalid transport parameters',
+      modulation: effMod(),
+    });
+    assert.equal(engine.effectiveModulationRevision, rev3, 'Rejected ACK must not advance effectiveModulationRevision');
+    assert.equal(effMod().transport.bpm, prevEffBpm);
+    assert.equal(acks[acks.length - 1].ok, false);
+    assert.equal(acks[acks.length - 1].status, 'rejected');
+
+    // 3. Revision monotonicity across preset recall & stop/start restart
+    const preset = FACTORY_PRESETS.find((p) => p.id === 'm61-pulse-gate-shimmer')!;
+    engine.applyFullState(cloneState(preset.state));
+    node.pumpBlocks(16);
+    const revAfterRecall = engine.modulationRevision;
+    assert.ok(revAfterRecall > rev3, 'Preset recall must keep modulationRevision strictly monotonic');
+    assert.equal(engine.effectiveModulationRevision, revAfterRecall);
+
+    await engine.stop();
+    await engine.start();
+    const node2 = harness.createdNodes[harness.createdNodes.length - 1];
+    node2.pumpBlocks(16);
+    engine.setTransport({ bpm: 132 });
+    node2.pumpBlocks(4);
+    assert.ok(engine.modulationRevision > revAfterRecall, 'modulationRevision must survive stop/start restart monotonically');
+    assert.equal(engine.effectiveModulationRevision, engine.modulationRevision);
+  } finally {
+    await engine.stop();
+  }
+});
+
