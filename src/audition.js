@@ -256,7 +256,10 @@ class AuditionApp {
       const m3CreativeCases = Array.isArray(this.comparison.m3CreativeCases)
         ? this.comparison.m3CreativeCases
         : [];
-      this.cases = [...comparedCases, ...transitionCases, ...m3CreativeCases];
+      const m4MemoryCases = Array.isArray(this.comparison.m4MemoryCases)
+        ? this.comparison.m4MemoryCases
+        : [];
+      this.cases = [...comparedCases, ...transitionCases, ...m3CreativeCases, ...m4MemoryCases];
 
       if (this.cases.length === 0) {
         throw new Error('Nenhum caso encontrado em comparison.json');

@@ -23,7 +23,7 @@ import { pathToFileURL, fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
 import { createDspBundle } from '../src/dsp/dsp-core.js';
 import { createSpectralLabWorkletProcessorClass } from '../src/dsp/worklet-loader.js';
-import { FACTORY_PRESETS, LEGACY_M2_PRESET_IDS, createDefaultState, cloneState } from '../src/dsp/presets.js';
+import { FACTORY_PRESETS, LEGACY_M2_PRESET_IDS, buildFactoryMemoryAsset, createDefaultState, cloneState } from '../src/dsp/presets.js';
 import { DEFAULT_PRNG_SEED, generateReferenceSignal } from '../src/dsp/fixtures.js';
 
 export const SAMPLE_RATE = 48000;
@@ -1166,6 +1166,215 @@ function renderM3CreativeAuditionCases(
   return results;
 }
 
+const M4_AUDITION_DURATION_SEC = 12.0;
+
+function renderM4AuditionCases(
+  bundle: { Radix2FFT: any; SpectralProcessor: any },
+  m4OutDir: string,
+  origOutDir: string
+) {
+  fs.mkdirSync(m4OutDir, { recursive: true });
+  const results: any[] = [];
+
+  const specs: Array<{
+    id: string;
+    name: string;
+    signalId: string;
+    note: string;
+    configure: (engine: any) => void;
+    onProgress?: (engine: any, tSec: number, state: any) => void;
+    silenceAfterSec?: number;
+  }> = [
+    {
+      id: 'm4-bloom-accumulated-chord',
+      name: 'M4 Bloom: 4-Note Accumulated Chord (Max Infinite)',
+      signalId: 'musicalArpStrings',
+      note: 'Sequência de notas formando progressivamente um acorde sustentado em Max Bloom Infinite.',
+      configure: (e) => {
+        const st = buildIsolatedModuleState('bloom', { mode: 'max', infinite: true, mix: 0.8, captureGain: 0.9, threshold: 0.02 });
+        e.applyFullState(st);
+      },
+      silenceAfterSec: 7.0,
+    },
+    {
+      id: 'm4-bloom-energy-cathedral',
+      name: 'M4 Bloom: Infinite Cathedral (Energy + Diffusion + Damping)',
+      signalId: 'musicalArpStrings',
+      note: 'Energy Bloom saturante com difusão O(K) e damping de agudos T60=12s (compare com Max Bloom).',
+      configure: (e) => {
+        const st = buildIsolatedModuleState('bloom', { mode: 'energy', infinite: false, decay: 12.0, diffusion: 0.42, damping: 0.6, mix: 0.82, phaseMode: 'diffuse' });
+        e.applyFullState(st);
+      },
+      silenceAfterSec: 6.0,
+    },
+    {
+      id: 'm4-bloom-soft-harmonic',
+      name: 'M4 Bloom: Harmonic Garden (Soft / Harmonic Scale)',
+      signalId: 'percTextureCombo',
+      note: 'Harmonic Bloom acumulando seletivamente componentes da escala Dórica em nuvem tonal.',
+      configure: (e) => {
+        const st = buildIsolatedModuleState('bloom', { mode: 'harmonic', scale: 'dorian', root: 0, decay: 10.0, diffusion: 0.2, mix: 0.8 });
+        e.applyFullState(st);
+      },
+    },
+    {
+      id: 'm4-freeze-coherent-sustain',
+      name: 'M4 Selective Freeze: Coherent Full Sustain (After Silence)',
+      signalId: 'musicalArpStrings',
+      note: 'Captura em t=1.5s seguida de silêncio na entrada a partir de t=4s — textura congelada coerente estável.',
+      configure: (e) => {
+        const st = buildIsolatedModuleState('selectiveFreeze', { selectMode: 'full', phaseMode: 'coherent', hold: true, amount: 0.95, decay: 0.0 });
+        e.applyFullState(st);
+      },
+      onProgress: (e, tSec, s) => {
+        if (!s.captured && tSec >= 1.5) {
+          e.triggerSelectiveFreezeCapture();
+          s.captured = true;
+        }
+      },
+      silenceAfterSec: 4.0,
+    },
+    {
+      id: 'm4-freeze-band-fundamentals',
+      name: 'M4 Selective Freeze: Band Freeze (Lows Frozen, Highs Live)',
+      signalId: 'musicalArpStrings',
+      note: 'Congela somente graves/fundamentais (40–420 Hz) enquanto o arpejo agudo continua ao vivo.',
+      configure: (e) => {
+        const st = buildIsolatedModuleState('selectiveFreeze', { selectMode: 'band', phaseMode: 'coherent', freqMin: 40, freqMax: 420, hold: true, amount: 0.9 });
+        e.applyFullState(st);
+      },
+    },
+    {
+      id: 'm4-freeze-diffuse-vs-peak',
+      name: 'M4 Selective Freeze: Diffuse Peak Freeze',
+      signalId: 'musicalArpStrings',
+      note: 'Peak Freeze com evolução difusa controlada (compare com Coherent).',
+      configure: (e) => {
+        const st = buildIsolatedModuleState('selectiveFreeze', { selectMode: 'peak', phaseMode: 'diffuse', diffusion: 0.5, threshold: 1.3, hold: true, amount: 0.9 });
+        e.applyFullState(st);
+      },
+      silenceAfterSec: 5.0,
+    },
+    {
+      id: 'm4-memory-organ-imprint',
+      name: 'M4 Memory: Organ Imprint (Envelope M1 → Morph)',
+      signalId: 'musicalArpStrings',
+      note: 'Envelope de órgão em M1 transferindo assinatura tímbrica sobre A sem sidechain ao vivo (0 FFT de B).',
+      configure: (e) => {
+        e.importMemoryAsset('M1', buildFactoryMemoryAsset('organEnvelope', 2048, SAMPLE_RATE));
+        const st = buildIsolatedModuleState('morph', { source: 'M1', mode: 'envelope', morph: 0.78, normalization: 'energyMatch', outputComp: true });
+        e.applyFullState(st);
+      },
+    },
+    {
+      id: 'm4-memory-dual-slots',
+      name: 'M4 Memory: Math(M1) + Morph(M3) Dual Independent Slots',
+      signalId: 'musicalArpStrings',
+      note: 'Math consumindo M1 (Organ) e Morph consumindo M3 (Vocal Formants) simultaneamente sem sidechain ao vivo.',
+      configure: (e) => {
+        e.importMemoryAsset('M1', buildFactoryMemoryAsset('organEnvelope', 2048, SAMPLE_RATE));
+        e.importMemoryAsset('M3', buildFactoryMemoryAsset('vocalFormants', 2048, SAMPLE_RATE));
+        const st = createDefaultState();
+        for (const id of Object.keys(st.modules)) (st.modules as any)[id].bypass = id !== 'math' && id !== 'morph';
+        st.modules.math.source = 'M1';
+        st.modules.math.operation = 'multiply';
+        st.modules.math.amount = 0.65;
+        st.modules.morph.source = 'M3';
+        st.modules.morph.mode = 'envelope';
+        st.modules.morph.morph = 0.62;
+        e.applyFullState(st);
+      },
+    },
+    {
+      id: 'm4-memory-live-capture-recycle',
+      name: 'M4 Memory: Live Peak Capture M2 → Negative Memory (Inverse Mask)',
+      signalId: 'musicalArpStrings',
+      note: 'Captura Peak (1.5s) do acorde inicial em M2 e aplica Inverse Mask sobre o restante da progressão.',
+      configure: (e) => {
+        const st = buildIsolatedModuleState('math', { source: 'M2', operation: 'inverseMask', amount: 0.9, normalization: 'mask01' });
+        e.applyFullState(st);
+        e.requestMemoryCapture('M2', { capturePoint: 'inputA', captureMode: 'peak', representation: 'magnitude', durationSec: 1.5 });
+      },
+    },
+  ];
+
+  const writtenOrig = new Set<string>();
+
+  for (const spec of specs) {
+    const sig = generateReferenceSignal(spec.signalId, SAMPLE_RATE, M4_AUDITION_DURATION_SEC, DEFAULT_PRNG_SEED);
+    const totalSamples = sig.left.length;
+    const outL = new Float32Array(totalSamples);
+    const outR = new Float32Array(totalSamples);
+
+    const engine = new bundle.SpectralProcessor(SAMPLE_RATE, { fftSize: 2048, overlap: 4, windowType: 'hann', dryWet: 1.0 });
+    spec.configure(engine);
+
+    const inL = new Float32Array(BLOCK_SIZE);
+    const inR = new Float32Array(BLOCK_SIZE);
+    const oL = new Float32Array(BLOCK_SIZE);
+    const oR = new Float32Array(BLOCK_SIZE);
+    const progState: any = {};
+
+    for (let offset = 0; offset < totalSamples; offset += BLOCK_SIZE) {
+      const tSec = offset / SAMPLE_RATE;
+      if (spec.onProgress) spec.onProgress(engine, tSec, progState);
+      const len = Math.min(BLOCK_SIZE, totalSamples - offset);
+      inL.fill(0);
+      inR.fill(0);
+      if (!spec.silenceAfterSec || tSec < spec.silenceAfterSec) {
+        inL.set(sig.left.subarray(offset, offset + len), 0);
+        inR.set(sig.right.subarray(offset, offset + len), 0);
+      }
+      oL.fill(0);
+      oR.fill(0);
+      engine.processBlock([inL.subarray(0, len), inR.subarray(0, len)], [oL.subarray(0, len), oR.subarray(0, len)], null);
+      outL.set(oL.subarray(0, len), offset);
+      outR.set(oR.subarray(0, len), offset);
+    }
+
+    const wavRelPath = `regression-audio/m4/${spec.id}.wav`;
+    fs.writeFileSync(path.join(m4OutDir, `${spec.id}.wav`), encodeStereoWav16(outL, outR, SAMPLE_RATE));
+
+    const origKey = `${spec.signalId}-12s`;
+    const origRelPath = `regression-audio/original/${origKey}.wav`;
+    if (!writtenOrig.has(origKey)) {
+      fs.writeFileSync(path.join(origOutDir, `${origKey}.wav`), encodeStereoWav16(sig.left, sig.right, SAMPLE_RATE));
+      writtenOrig.add(origKey);
+    }
+
+    results.push({
+      id: spec.id,
+      name: spec.name,
+      category: 'm4-memory-bloom',
+      priority: false,
+      status: 'ok',
+      signalId: spec.signalId,
+      signalDescription: `${sig.description} (12.0s)`,
+      sidechainId: null,
+      config: {
+        sampleRate: SAMPLE_RATE,
+        fftSize: 2048,
+        overlap: 4,
+        windowType: 'hann',
+        dryWet: 1.0,
+        latencySamples: 2047,
+      },
+      baselineWavPath: null,
+      currentWavPath: wavRelPath,
+      originalWavPath: origRelPath,
+      baselineMetrics: null,
+      currentMetrics: computeAudioMetrics(outL, outR, bundle.Radix2FFT),
+      delta: null,
+      float32Diff: null,
+      comparisonPrecision: 'm4-audition',
+      classification: 'M4 — Memory, Freeze & Bloom (Audição Direta)',
+      expectedChangeNote: spec.note,
+    });
+  }
+
+  return results;
+}
+
 function classifyDifference(
   caseId: string,
   rmsDeltaDb: number,
@@ -1394,6 +1603,7 @@ async function runRenderLabel(
 
   let transitionCases: any[] = [];
   let m3CreativeCases: any[] = [];
+  let m4MemoryCases: any[] = [];
   if (label === 'current') {
     transitionCases = renderTransitionAuditionCases(
       bundle.Radix2FFT,
@@ -1403,6 +1613,11 @@ async function runRenderLabel(
     m3CreativeCases = renderM3CreativeAuditionCases(
       bundle,
       path.resolve('public/regression-audio/m3'),
+      origOutDir
+    );
+    m4MemoryCases = renderM4AuditionCases(
+      bundle,
+      path.resolve('public/regression-audio/m4'),
       origOutDir
     );
   }
@@ -1417,6 +1632,7 @@ async function runRenderLabel(
     cases: entries,
     transitionCases,
     m3CreativeCases,
+    m4MemoryCases,
   };
 
   const manifestPath = path.join(regDir, `${label}-metrics.json`);
@@ -1739,6 +1955,7 @@ export function compareManifests(options: {
     cases: comparisons,
     transitionCases: Array.isArray(current.transitionCases) ? current.transitionCases : [],
     m3CreativeCases: Array.isArray(current.m3CreativeCases) ? current.m3CreativeCases : [],
+    m4MemoryCases: Array.isArray(current.m4MemoryCases) ? current.m4MemoryCases : [],
   };
 
   if (options.outputPath) {
