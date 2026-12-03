@@ -220,11 +220,13 @@ export const smearDescriptor = Object.freeze({
 function createChannelState(numBins) {
   return {
     prevMag: new Float32Array(numBins),
+    phaseAccum: new Float32Array(numBins),
     ringScalar: new Float32Array(SMEAR_TIME_TAPS * numBins),
     ringRe: new Float32Array(SMEAR_TIME_TAPS * numBins),
     ringIm: new Float32Array(SMEAR_TIME_TAPS * numBins),
     ringPos: 0,
     validTaps: 0,
+    complexValidTaps: 0,
     fluxSmooth: 0,
   };
 }
@@ -237,6 +239,8 @@ export function prepareSmear(config, _shared, parameters) {
       rngState: DEFAULT_RNG_SEEDS.smear,
       smoothedAmount: parameters ? parameters.amount : SMEAR_PARAM_SPECS.amount.default,
       smoothedMix: parameters ? parameters.mix : SMEAR_PARAM_SPECS.mix.default,
+      lastPhaseMode: parameters ? (parameters.phaseMode || 'coherentSpread') : 'coherentSpread',
+      energyPolicy: 'bounded', // 'bounded' | 'exact' | 'legacy' (M8.1 audition candidates)
       lastTransientScore: 0,
       lastEffectiveSmear: 0,
     },
@@ -255,6 +259,7 @@ export function prepareSmear(config, _shared, parameters) {
       timeOutRe: new Float32Array(numBins),
       timeOutIm: new Float32Array(numBins),
       radiusBins: new Int32Array(numBins),
+      radFloatBins: new Float32Array(numBins),
       alphaBins: new Float32Array(numBins),
       tapWeights: new Float32Array(SMEAR_TIME_TAPS),
     },
@@ -273,11 +278,13 @@ export function resetSmear(state, policy = STATE_POLICIES.RESET, parameters = nu
   for (let c = 0; c < state.persistent.channels.length; c++) {
     const ch = state.persistent.channels[c];
     ch.prevMag.fill(0);
+    ch.phaseAccum.fill(0);
     ch.ringScalar.fill(0);
     ch.ringRe.fill(0);
     ch.ringIm.fill(0);
     ch.ringPos = 0;
     ch.validTaps = 0;
+    ch.complexValidTaps = 0;
     ch.fluxSmooth = 0;
   }
   state.persistent.rngState = DEFAULT_RNG_SEEDS.smear;
@@ -286,6 +293,7 @@ export function resetSmear(state, policy = STATE_POLICIES.RESET, parameters = nu
   if (parameters) {
     state.persistent.smoothedAmount = parameters.amount;
     state.persistent.smoothedMix = parameters.mix;
+    state.persistent.lastPhaseMode = parameters.phaseMode || 'coherentSpread';
   }
 }
 
@@ -426,8 +434,9 @@ function smearChannel(mag, phase, numBins, chState, state, parameters, effective
     freqOutIm.set(srcIm);
   }
 
-  if (freqWidth > 1e-5) {
+  if (freqWidth > 1e-6) {
     const radiusBins = sc.radiusBins;
+    const radFloatBins = sc.radFloatBins;
     const alphaBins = sc.alphaBins;
     const logMin = Math.log2(Math.max(20, fLo));
     const logSpan = Math.max(0.5, Math.log2(Math.max(40, fHi)) - logMin);
@@ -438,8 +447,9 @@ function smearChannel(mag, phase, numBins, chState, state, parameters, effective
       const tilt = lowWidth * (1.0 - bandT) + highWidth * bandT;
       const effOct = freqWidth * tilt;
       const radFloat = Math.min(numBins * 0.25, (freq * (Math.pow(2, effOct * 0.5) - 1.0)) / binHz);
-      radiusBins[k] = effOct > 1e-5 ? Math.max(1, Math.round(radFloat)) : 0;
-      alphaBins[k] = radFloat > 0.25 ? Math.exp(-1.0 / radFloat) : 0;
+      radFloatBins[k] = effOct > 1e-6 ? radFloat : 0;
+      radiusBins[k] = radFloat > 1e-5 ? Math.max(1, Math.round(radFloat)) : 0;
+      alphaBins[k] = radFloat > 1e-5 ? Math.exp(-1.0 / Math.max(0.25, radFloat)) : 0;
     }
 
     if (kernel === 'box') {
@@ -470,6 +480,19 @@ function smearChannel(mag, phase, numBins, chState, state, parameters, effective
       }
     }
 
+    // Continuous C0 transition between width = 0 and 1-bin radius (eliminates step jump at small widths)
+    for (let k = startBin; k <= endBin; k++) {
+      const rf = radFloatBins[k];
+      if (rf > 0 && rf < 1.0) {
+        const om = 1.0 - rf;
+        freqOutScalar[k] = srcScalar[k] * om + freqOutScalar[k] * rf;
+        if (needComplex) {
+          freqOutRe[k] = srcRe[k] * om + freqOutRe[k] * rf;
+          freqOutIm[k] = srcIm[k] * om + freqOutIm[k] * rf;
+        }
+      }
+    }
+
     if (direction === 'harmonic') {
       // Add subtle normalized sub/octave harmonic coupling in O(K)
       sc.fwdBuf.set(freqOutScalar);
@@ -489,15 +512,38 @@ function smearChannel(mag, phase, numBins, chState, state, parameters, effective
         freqOutScalar[k] = acc / w;
       }
     }
+
+    // Energy-bounded / energy-conserving redistribution inside [startBin, endBin]
+    if (useEnergy && state.persistent.energyPolicy !== 'legacy') {
+      let eIn = 0;
+      let eOut = 0;
+      for (let k = startBin; k <= endBin; k++) {
+        eIn += srcScalar[k];
+        eOut += freqOutScalar[k];
+      }
+      if (eOut > 1e-12 && eIn >= 0) {
+        const scale = state.persistent.energyPolicy === 'exact' ? eIn / eOut : Math.min(1.0, eIn / eOut);
+        if (scale < 0.999999 || (state.persistent.energyPolicy === 'exact' && Math.abs(scale - 1.0) > 1e-6)) {
+          for (let k = startBin; k <= endBin; k++) {
+            freqOutScalar[k] *= scale;
+          }
+        }
+      }
+    }
   }
 
-  // 3. Causal 8-tap Temporal Smear
+  // 3. Causal 8-tap Temporal Smear (with independent complex history valid-tap tracking)
   const ringPos = chState.ringPos;
   const tapOffset = ringPos * numBins;
   chState.ringScalar.set(freqOutScalar, tapOffset);
   if (needComplex) {
     chState.ringRe.set(freqOutRe, tapOffset);
     chState.ringIm.set(freqOutIm, tapOffset);
+    if (chState.complexValidTaps < SMEAR_TIME_TAPS) {
+      chState.complexValidTaps++;
+    }
+  } else {
+    chState.complexValidTaps = 0;
   }
   if (chState.validTaps < SMEAR_TIME_TAPS) {
     chState.validTaps++;
@@ -528,26 +574,47 @@ function smearChannel(mag, phase, numBins, chState, state, parameters, effective
     for (let t = 0; t < activeTaps; t++) tapWeights[t] *= invW;
 
     timeOutScalar.fill(0);
-    if (needComplex) {
-      timeOutRe.fill(0);
-      timeOutIm.fill(0);
-    }
-
     for (let t = 0; t < activeTaps; t++) {
       const slot = (ringPos - t + SMEAR_TIME_TAPS) % SMEAR_TIME_TAPS;
       const base = slot * numBins;
       const wt = tapWeights[t];
       for (let k = startBin; k <= endBin; k++) {
         timeOutScalar[k] += chState.ringScalar[base + k] * wt;
-        if (needComplex) {
-          timeOutRe[k] += chState.ringRe[base + k] * wt;
-          timeOutIm[k] += chState.ringIm[base + k] * wt;
+      }
+    }
+
+    if (needComplex) {
+      timeOutRe.fill(0);
+      timeOutIm.fill(0);
+      const activeComplex = Math.min(activeTaps, chState.complexValidTaps);
+      let cSum = 0;
+      for (let t = 0; t < activeComplex; t++) {
+        cSum += Math.pow(decay, t);
+      }
+      const invCW = cSum > 1e-12 ? 1.0 / cSum : 1.0;
+      for (let t = 0; t < activeComplex; t++) {
+        const slot = (ringPos - t + SMEAR_TIME_TAPS) % SMEAR_TIME_TAPS;
+        const base = slot * numBins;
+        const cwt = Math.pow(decay, t) * invCW;
+        for (let k = startBin; k <= endBin; k++) {
+          timeOutRe[k] += chState.ringRe[base + k] * cwt;
+          timeOutIm[k] += chState.ringIm[base + k] * cwt;
         }
       }
     }
   }
 
   chState.ringPos = (ringPos + 1) % SMEAR_TIME_TAPS;
+
+  // Advance coherent phase accumulator for newly energized silent bins inside [startBin, endBin]
+  const phaseAccum = chState.phaseAccum;
+  for (let k = startBin; k <= endBin; k++) {
+    if (mag[k] > 1e-7) {
+      phaseAccum[k] = phase[k];
+    } else {
+      phaseAccum[k] = wrapPhase(phaseAccum[k] + (omega ? omega[k] : 0));
+    }
+  }
 
   // 4. Blend Dry -> Smeared inside [startBin, endBin] & apply Phase Policy
   const totalBlend = clamp(smearAmt * effectiveMix, 0, 1);
@@ -582,18 +649,25 @@ function smearChannel(mag, phase, numBins, chState, state, parameters, effective
           phase[k] = spreadPh;
         }
       } else {
-        phase[k] = origM > 1e-7 ? phase[k] : (omega ? omega[k] : 0);
+        phase[k] = origM > 1e-7 ? phase[k] : phaseAccum[k];
       }
     } else {
-      // 'preserve': keep original phase on active bins; seed newly energized silent bins coherently
+      // 'preserve': keep original phase on active bins; seed newly energized silent bins via phase accumulator
       if (origM <= 1e-7) {
-        phase[k] = omega ? wrapPhase(omega[k]) : 0;
+        phase[k] = phaseAccum[k];
       }
     }
   }
 }
 
 export function processSmear(frame, state, parameters, context) {
+  const phaseMode = parameters.phaseMode || 'coherentSpread';
+  if (phaseMode === 'coherentSpread' && state.persistent.lastPhaseMode !== 'coherentSpread') {
+    state.persistent.channels[0].complexValidTaps = 0;
+    state.persistent.channels[1].complexValidTaps = 0;
+  }
+  state.persistent.lastPhaseMode = phaseMode;
+
   const useSmoothed = Boolean(context && context.inStftLoop && context.paramSmoothingEnabled);
   const effAmt = clamp(useSmoothed ? state.persistent.smoothedAmount : parameters.amount, 0, 1);
   const effMix = clamp(useSmoothed ? state.persistent.smoothedMix : parameters.mix, 0, 1);
@@ -610,11 +684,11 @@ export function processSmearBypass() {
 export function estimateSmearResources(config) {
   const numBins = (config.fftSize >> 1) + 1;
   const channels = 2;
-  // prevMag + 3 * SMEAR_TIME_TAPS per channel
-  const perChPersistent = (1 + 3 * SMEAR_TIME_TAPS) * numBins * F32;
+  // prevMag + phaseAccum + 3 * SMEAR_TIME_TAPS per channel
+  const perChPersistent = (2 + 3 * SMEAR_TIME_TAPS) * numBins * F32;
   const persistentBytes = channels * perChPersistent;
-  // 11 float32 scratch + 2 float64 prefix sums + 1 int32 radius
-  const scratchBytes = 11 * numBins * F32 + 2 * (numBins + 1) * 8 + numBins * 4 + SMEAR_TIME_TAPS * F32;
+  // 12 float32 scratch + 2 float64 prefix sums + 1 int32 radius + tapWeights
+  const scratchBytes = 12 * numBins * F32 + 2 * (numBins + 1) * 8 + numBins * 4 + SMEAR_TIME_TAPS * F32;
   return {
     moduleId: 'smear',
     persistentBytes,
