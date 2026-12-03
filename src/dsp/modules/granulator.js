@@ -14,7 +14,7 @@
  * Pure ES module, zero DOM/Web Audio/Node dependencies, zero hot-path allocations.
  */
 
-import { TWO_PI, HALF_PI, clamp, wrapPhase, finiteOr } from '../core/math.js';
+import { TWO_PI, HALF_PI, clamp, wrapPhase, finiteOr, resolveValidIf, enforceRealBinPhase } from '../core/math.js';
 import { DEFAULT_RNG_SEEDS, stepXorshift32 } from '../core/prng.js';
 import { SPECTRAL_REPRESENTATIONS } from '../core/spectral-frame.js';
 import { STATE_POLICIES } from '../runtime/state-lifecycle.js';
@@ -29,6 +29,7 @@ import {
 import { MUSICAL_DIVISIONS, divisionToBeats } from '../modulation/transport.js';
 
 const F32 = Float32Array.BYTES_PER_ELEMENT;
+export const GRANULATOR_RELEASE_POOL_SIZE = 2;
 
 export const GRANULATOR_PROFILES = Object.freeze({
   compact: Object.freeze({ durationSec: 0.5, channels: 1, representation: 'magnitude', maxVoices: 4 }),
@@ -405,6 +406,8 @@ function createGrainVoice(numBins) {
     bandStartBin: 1,
     bandEndBin: Math.max(1, numBins - 2),
     phaseInitialized: false,
+    releaseRemaining: 0,
+    releaseTotal: 3,
     synthPhaseL: new Float32Array(numBins),
     synthPhaseR: new Float32Array(numBins),
   };
@@ -434,9 +437,19 @@ function evalGrainEnvelope(u, shape) {
   return 0.5 * (1.0 - Math.cos(TWO_PI * x));
 }
 
-function nextRand(state) {
-  state.persistent.rngState = stepXorshift32(state.persistent.rngState);
-  return (state.persistent.rngState >>> 0) / 4294967296;
+function initGranulatorRngs(p, seed) {
+  const s = (Math.round(finiteOr(seed, 1337)) | 0) || 1337;
+  p.rngPos = ((s * 0x9e3779b1) ^ 0x13579bdf) | 0 || DEFAULT_RNG_SEEDS.granulator;
+  p.rngPitch = ((s * 0x85ebca6b) ^ 0x2468ace1) | 0 || 0x2468ace1;
+  p.rngDir = ((s * 0xc2b2ae35) ^ 0x369cf125) | 0 || 0x369cf125;
+  p.rngPan = ((s * 0x27d4eb2f) ^ 0x48d1a2b3) | 0 || 0x48d1a2b3;
+  p.rngBand = ((s * 0x165667b1) ^ 0x5ae2c3d4) | 0 || 0x5ae2c3d4;
+  p.rngPhase = ((s * 0x9e3779b9) ^ 0x6c7d8e9f) | 0 || 0x6c7d8e9f;
+}
+
+function nextStreamRand(p, streamKey) {
+  p[streamKey] = stepXorshift32(p[streamKey]);
+  return (p[streamKey] >>> 0) / 4294967296;
 }
 
 function allocateGranulatorResources(state, profileName, sourceName) {
@@ -460,7 +473,12 @@ function allocateGranulatorResources(state, profileName, sourceName) {
   for (let i = 0; i < prof.maxVoices; i++) {
     voices.push(createGrainVoice(numBins));
   }
+  const releaseVoices = [];
+  for (let i = 0; i < GRANULATOR_RELEASE_POOL_SIZE; i++) {
+    releaseVoices.push(createGrainVoice(numBins));
+  }
   state.persistent.voices = voices;
+  state.persistent.releaseVoices = releaseVoices;
   state.persistent.profile = profileName;
   state.persistent.allocated = true;
 
@@ -472,6 +490,8 @@ function allocateGranulatorResources(state, profileName, sourceName) {
       tmpMagR: new Float32Array(numBins),
       tmpPhaseR: new Float32Array(numBins),
       tmpIfR: new Float32Array(numBins),
+      downmixMagL: new Float32Array(numBins),
+      downmixPhaseL: new Float32Array(numBins),
       outReL: new Float32Array(numBins),
       outImL: new Float32Array(numBins),
       outReR: new Float32Array(numBins),
@@ -494,24 +514,40 @@ export function prepareGranulator(config, _shared, parameters) {
   const hopSize = config.fftSize / config.overlap;
   const seed = parameters && Number.isFinite(parameters.seed) ? (parameters.seed | 0) || DEFAULT_RNG_SEEDS.granulator : DEFAULT_RNG_SEEDS.granulator;
 
+  const persistent = {
+    allocated: false,
+    profile: (parameters && parameters.capacityProfile) || 'standard',
+    timeline: null,
+    voices: [],
+    releaseVoices: [],
+    rngPos: 0,
+    rngPitch: 0,
+    rngDir: 0,
+    rngPan: 0,
+    rngBand: 0,
+    rngPhase: 0,
+    spawnPhase: 1.0, // spawn immediately when material exists
+    lastSyncTick: -1,
+    scanPos: 0.0,
+    pendingSpawns: 0,
+    smoothedMix: parameters ? parameters.mix : GRANULATOR_PARAM_SPECS.mix.default,
+    normStrategy: 'energy', // 'energy' | 'legacy' | 'coherent' (M8.1 audition candidates)
+    warmingUp: true,
+    prevHoldHistory: parameters ? Boolean(parameters.holdHistory) : false,
+    prevSourceName: (parameters && parameters.source) || 'moduleInput',
+    prevSourceValid: true,
+    activeVoiceCount: 0,
+    spawnedCount: 0,
+    stolenCount: 0,
+    skippedCount: 0,
+    shortenedGrainCount: 0,
+    underrunCount: 0,
+    overwrittenDropCount: 0,
+  };
+  initGranulatorRngs(persistent, seed);
+
   const state = {
-    persistent: {
-      allocated: false,
-      profile: (parameters && parameters.capacityProfile) || 'standard',
-      timeline: null,
-      voices: [],
-      rngState: (seed * 0x9e3779b1) | 0 || DEFAULT_RNG_SEEDS.granulator,
-      spawnPhase: 1.0, // spawn immediately when material exists
-      lastSyncTick: -1,
-      scanPos: 0.0,
-      pendingSpawns: 0,
-      smoothedMix: parameters ? parameters.mix : GRANULATOR_PARAM_SPECS.mix.default,
-      activeVoiceCount: 0,
-      spawnedCount: 0,
-      stolenCount: 0,
-      skippedCount: 0,
-      overwrittenDropCount: 0,
-    },
+    persistent,
     scratch: {},
     coefficients: {},
     meta: {
@@ -535,14 +571,17 @@ export function prepareGranulator(config, _shared, parameters) {
 export function resetGranulator(state, policy = STATE_POLICIES.RESET, parameters = null) {
   if (policy === STATE_POLICIES.PRESERVE) return;
   const seed = parameters && Number.isFinite(parameters.seed) ? (parameters.seed | 0) || 1337 : 1337;
-  state.persistent.rngState = (seed * 0x9e3779b1) | 0 || DEFAULT_RNG_SEEDS.granulator;
+  initGranulatorRngs(state.persistent, seed);
   state.persistent.spawnPhase = 1.0;
   state.persistent.lastSyncTick = -1;
   state.persistent.scanPos = 0.0;
   state.persistent.pendingSpawns = 0;
   state.persistent.activeVoiceCount = 0;
+  state.persistent.warmingUp = true;
   if (parameters) {
     state.persistent.smoothedMix = parameters.mix;
+    state.persistent.prevHoldHistory = Boolean(parameters.holdHistory);
+    state.persistent.prevSourceName = parameters.source || 'moduleInput';
   }
   if (state.persistent.timeline) {
     state.persistent.timeline.clear();
@@ -551,6 +590,30 @@ export function resetGranulator(state, policy = STATE_POLICIES.RESET, parameters
     state.persistent.voices[i].active = false;
     state.persistent.voices[i].phaseInitialized = false;
   }
+  for (let i = 0; i < state.persistent.releaseVoices.length; i++) {
+    state.persistent.releaseVoices[i].active = false;
+    state.persistent.releaseVoices[i].releaseRemaining = 0;
+  }
+}
+
+/**
+ * Explicitly releases Granulator Timeline and voice pool RAM.
+ * Bypass alone defaults to Suspend (preserves history).
+ */
+export function releaseGranulatorResources(state) {
+  if (!state || !state.persistent) return false;
+  const p = state.persistent;
+  if (p.timeline) {
+    p.timeline.physicalReset();
+    p.timeline = null;
+  }
+  p.allocated = false;
+  p.voices = [];
+  p.releaseVoices = [];
+  p.activeVoiceCount = 0;
+  p.warmingUp = true;
+  state.scratch = {};
+  return true;
 }
 
 export function clearGranulatorHistory(state) {
@@ -562,7 +625,12 @@ export function clearGranulatorHistory(state) {
     state.persistent.voices[i].active = false;
     state.persistent.voices[i].phaseInitialized = false;
   }
+  for (let i = 0; i < state.persistent.releaseVoices.length; i++) {
+    state.persistent.releaseVoices[i].active = false;
+    state.persistent.releaseVoices[i].releaseRemaining = 0;
+  }
   state.persistent.activeVoiceCount = 0;
+  state.persistent.warmingUp = true;
   return true;
 }
 
@@ -575,13 +643,27 @@ export function requestGranulatorSpawn(state) {
 export function onGranulatorParamChange(state, parameters, key, prevVal, newVal) {
   if (key === 'bypass' && newVal === false) {
     ensureGranulatorAllocated(state, parameters);
-  } else if (key === 'capacityProfile' && prevVal !== newVal && !parameters.bypass) {
+    if (state.persistent.timeline) {
+      state.persistent.timeline.invalidatePhaseContinuity();
+    }
+  } else if (key === 'capacityProfile' && prevVal !== newVal && (state.persistent.allocated || !parameters.bypass)) {
+    for (let i = 0; i < state.persistent.voices.length; i++) {
+      state.persistent.voices[i].active = false;
+      state.persistent.voices[i].phaseInitialized = false;
+    }
+    for (let i = 0; i < state.persistent.releaseVoices.length; i++) {
+      state.persistent.releaseVoices[i].active = false;
+      state.persistent.releaseVoices[i].releaseRemaining = 0;
+    }
+    state.persistent.activeVoiceCount = 0;
     ensureGranulatorAllocated(state, parameters);
   } else if (key === 'seed' && prevVal !== newVal) {
-    const s = (Math.round(newVal) | 0) || 1337;
-    state.persistent.rngState = (s * 0x9e3779b1) | 0 || DEFAULT_RNG_SEEDS.granulator;
+    initGranulatorRngs(state.persistent, newVal);
   } else if (key === 'source' && state.persistent.timeline && prevVal !== newVal) {
     state.persistent.timeline.captureOrigin = newVal;
+    state.persistent.timeline.invalidatePhaseContinuity();
+  } else if (key === 'holdHistory' && prevVal === true && newVal === false && state.persistent.timeline) {
+    state.persistent.timeline.invalidatePhaseContinuity();
   }
 }
 
@@ -601,7 +683,7 @@ export function requiresGranulatorSidechain(parameters) {
   return Boolean(parameters && !parameters.bypass && parameters.source === 'inputB');
 }
 
-function selectVoiceSlot(voices, stealMode) {
+function selectVoiceSlot(voices, stealMode, envShape = 'hann') {
   for (let i = 0; i < voices.length; i++) {
     if (!voices[i].active) return { voice: voices[i], stolen: false };
   }
@@ -613,18 +695,19 @@ function selectVoiceSlot(voices, stealMode) {
     for (let i = 0; i < voices.length; i++) {
       const v = voices[i];
       const u = clamp(v.ageFrames / Math.max(1, v.durationFrames), 0, 1);
-      const metric = evalGrainEnvelope(u, 'hann') * v.gain;
+      const metric = evalGrainEnvelope(u, envShape) * v.gain;
       if (metric < minMetric) {
         minMetric = metric;
         bestIdx = i;
       }
     }
   } else {
-    // 'oldest'
-    let maxAge = -1;
+    // 'oldest': prioritize voice closest to completion (fewest remaining frames)
+    let minRemaining = Infinity;
     for (let i = 0; i < voices.length; i++) {
-      if (voices[i].ageFrames > maxAge) {
-        maxAge = voices[i].ageFrames;
+      const rem = voices[i].durationFrames - voices[i].ageFrames;
+      if (rem < minRemaining) {
+        minRemaining = rem;
         bestIdx = i;
       }
     }
@@ -632,38 +715,67 @@ function selectVoiceSlot(voices, stealMode) {
   return { voice: voices[bestIdx], stolen: true };
 }
 
-function spawnGrainInPool(state, parameters) {
-  const tl = state.persistent.timeline;
-  const voices = state.persistent.voices;
-  if (!tl || tl.validFrames < 1 || voices.length === 0) return false;
+function handoffVoiceToReleasePool(voice, releaseVoices) {
+  if (!releaseVoices || releaseVoices.length === 0) return;
+  let target = releaseVoices[0];
+  for (let i = 0; i < releaseVoices.length; i++) {
+    if (!releaseVoices[i].active) {
+      target = releaseVoices[i];
+      break;
+    }
+    if (releaseVoices[i].releaseRemaining < target.releaseRemaining) {
+      target = releaseVoices[i];
+    }
+  }
+  target.active = true;
+  target.sourcePosition = voice.sourcePosition;
+  target.durationFrames = voice.durationFrames;
+  target.ageFrames = voice.ageFrames;
+  target.playbackRate = voice.playbackRate;
+  target.direction = voice.direction;
+  target.pitchRatio = voice.pitchRatio;
+  target.gain = voice.gain;
+  target.pan = voice.pan;
+  target.bandStartBin = voice.bandStartBin;
+  target.bandEndBin = voice.bandEndBin;
+  target.phaseInitialized = voice.phaseInitialized;
+  target.releaseTotal = 3;
+  target.releaseRemaining = 3;
+  target.synthPhaseL.set(voice.synthPhaseL);
+  target.synthPhaseR.set(voice.synthPhaseR);
+}
 
-  const { voice, stolen } = selectVoiceSlot(voices, parameters.voiceSteal);
-  if (!voice) {
-    state.persistent.skippedCount++;
+function spawnGrainInPool(state, parameters) {
+  const p = state.persistent;
+  const tl = p.timeline;
+  const voices = p.voices;
+  // Require at least 2 valid frames for meaningful interpolation/IF during warm-up
+  if (!tl || tl.validFrames < 2 || voices.length === 0) {
+    p.warmingUp = true;
     return false;
   }
-  if (stolen) state.persistent.stolenCount++;
+  p.warmingUp = false;
 
   const numBins = state.meta.numBins;
   const binHz = state.meta.sampleRate / state.meta.fftSize;
   const hopMs = state.meta.hopMs;
   const minFrames = Math.max(3, Math.ceil(30 / hopMs));
-  const durFrames = Math.max(minFrames, Math.round(clamp(parameters.grainSizeMs, 30, 1000) / hopMs));
+  let durFrames = Math.max(minFrames, Math.round(clamp(parameters.grainSizeMs, 30, 1000) / hopMs));
 
   const oldest = tl.getOldestSeq();
   const latest = tl.getLatestSeq();
   const span = Math.max(0, latest - oldest);
 
-  const jitter = (nextRand(state) * 2.0 - 1.0) * clamp(parameters.positionJitter, 0, 1);
+  const jitter = (nextStreamRand(p, 'rngPos') * 2.0 - 1.0) * clamp(parameters.positionJitter, 0, 1);
   let posNorm = clamp(parameters.position, 0, 1);
   if (parameters.positionMode === 'random') {
-    posNorm = nextRand(state);
+    posNorm = nextStreamRand(p, 'rngPos');
   } else if (parameters.positionMode === 'scan') {
-    posNorm = state.persistent.scanPos;
+    posNorm = p.scanPos;
   }
   posNorm = clamp(posNorm + jitter * 0.5, 0, 1);
 
-  const rRev = nextRand(state);
+  const rRev = nextStreamRand(p, 'rngDir');
   const isRev = Boolean(parameters.reverse) || rRev < clamp(parameters.reverseProb, 0, 1);
   const direction = isRev ? -1 : 1;
   const rate = clamp(finiteOr(parameters.rate, 1.0), 0.25, 4.0);
@@ -676,20 +788,100 @@ function spawnGrainInPool(state, parameters) {
     // 'absolute', 'random', 'scan': 0 = oldest, 1 = latest
     startSeq = oldest + posNorm * span;
   }
-
-  // Clamp starting sequence safely inside valid region when walking forward/backward
   startSeq = clamp(startSeq, oldest, latest);
 
-  const pitchJit = (nextRand(state) * 2.0 - 1.0) * clamp(parameters.pitchJitter, 0, 12);
+  // Trajectory viability planning: avoid accidental underrun-freeze or overwrite mid-grain
+  const held = Boolean(parameters.holdHistory);
+  if (held) {
+    if (direction === 1) {
+      const maxStart = latest - (durFrames - 1) * rate;
+      if (maxStart >= oldest) {
+        startSeq = clamp(startSeq, oldest, maxStart);
+      } else {
+        const avail = Math.floor((latest - oldest) / rate) + 1;
+        if (avail < 2) {
+          p.skippedCount++;
+          return false;
+        }
+        durFrames = avail;
+        startSeq = oldest;
+        p.shortenedGrainCount++;
+      }
+    } else {
+      const minStart = oldest + (durFrames - 1) * rate;
+      if (minStart <= latest) {
+        startSeq = clamp(startSeq, minStart, latest);
+      } else {
+        const avail = Math.floor((latest - oldest) / rate) + 1;
+        if (avail < 2) {
+          p.skippedCount++;
+          return false;
+        }
+        durFrames = avail;
+        startSeq = latest;
+        p.shortenedGrainCount++;
+      }
+    }
+  } else {
+    // Live capture: ring oldest advances by +1/hop once full, latest advances by +1/hop
+    const futureOldest = Math.max(oldest, tl.frameSeq + durFrames - 1 - tl.maxFrames);
+    if (direction === 1) {
+      const minSafeStart = Math.max(oldest, futureOldest - (durFrames - 1) * rate);
+      const maxSafeStart = Math.min(latest, latest - (durFrames - 1) * Math.max(0, rate - 1.0));
+      if (minSafeStart <= maxSafeStart) {
+        startSeq = clamp(startSeq, minSafeStart, maxSafeStart);
+      } else {
+        const avail = rate > 1.0
+          ? Math.floor((latest - oldest) / (rate - 1.0)) + 1
+          : Math.floor(span + 1);
+        if (avail < 2) {
+          p.skippedCount++;
+          return false;
+        }
+        durFrames = Math.max(2, Math.min(durFrames, avail));
+        startSeq = clamp(startSeq, oldest, latest);
+        p.shortenedGrainCount++;
+      }
+    } else {
+      const minSafeStart = futureOldest + (durFrames - 1) * rate;
+      if (minSafeStart <= latest) {
+        startSeq = clamp(startSeq, minSafeStart, latest);
+      } else {
+        // Shorten grain cleanly to currently available history before overwrite
+        const maxPossibleAtEnd = Math.floor((tl.maxFrames - 1) / (rate + 1.0)) + 1;
+        const availNow = Math.floor((latest - oldest) / rate) + 1;
+        const avail = Math.min(durFrames, Math.max(availNow, Math.min(tl.maxFrames - 1, maxPossibleAtEnd)));
+        if (avail < 2) {
+          p.skippedCount++;
+          return false;
+        }
+        if (avail < durFrames) {
+          durFrames = avail;
+          p.shortenedGrainCount++;
+        }
+        startSeq = latest;
+      }
+    }
+  }
+
+  const { voice, stolen } = selectVoiceSlot(voices, parameters.voiceSteal, parameters.envelope || 'hann');
+  if (!voice) {
+    p.skippedCount++;
+    return false;
+  }
+  if (stolen) {
+    handoffVoiceToReleasePool(voice, p.releaseVoices);
+    p.stolenCount++;
+  }
+
+  const pitchJit = (nextStreamRand(p, 'rngPitch') * 2.0 - 1.0) * clamp(parameters.pitchJitter, 0, 12);
   const totalSemis = clamp(parameters.pitchSemitones + pitchJit, -36, 36);
   const pitchRatio = Math.pow(2, totalSemis / 12);
 
   let pan = 0;
   const spread = clamp(parameters.spread, 0, 1);
-  if (parameters.stereoMode === 'panPerGrain' || spread > 1e-4) {
-    if (parameters.stereoMode !== 'linked') {
-      pan = (nextRand(state) * 2.0 - 1.0) * spread;
-    }
+  if (spread > 1e-4 && parameters.stereoMode !== 'linked') {
+    pan = (nextStreamRand(p, 'rngPan') * 2.0 - 1.0) * spread;
   }
 
   let bandStartBin = 1;
@@ -701,8 +893,8 @@ function spawnGrainInPool(state, parameters) {
     bandEndBin = clamp(Math.ceil(fHi / binHz), bandStartBin, Math.max(1, numBins - 2));
   } else if (parameters.bandMode === 'randomBand') {
     const totalSpan = Math.max(4, bandEndBin - 1);
-    const center = 1 + Math.floor(nextRand(state) * totalSpan);
-    const halfW = Math.max(2, Math.floor(totalSpan * (0.08 + 0.18 * nextRand(state))));
+    const center = 1 + Math.floor(nextStreamRand(p, 'rngBand') * totalSpan);
+    const halfW = Math.max(2, Math.floor(totalSpan * (0.08 + 0.18 * nextStreamRand(p, 'rngBand'))));
     bandStartBin = clamp(center - halfW, 1, bandEndBin);
     bandEndBin = clamp(center + halfW, bandStartBin, Math.max(1, numBins - 2));
   }
@@ -720,88 +912,295 @@ function spawnGrainInPool(state, parameters) {
   voice.bandEndBin = bandEndBin;
   voice.phaseInitialized = false;
 
-  state.persistent.spawnedCount++;
+  p.spawnedCount++;
   return true;
+}
+
+function renderGranulatorVoice(v, state, tl, parameters, expectedOmega, numBins, maxBin, isRelease) {
+  const p = state.persistent;
+  if (!v.active) return 0;
+
+  if (v.ageFrames >= v.durationFrames || (isRelease && v.releaseRemaining <= 0)) {
+    v.active = false;
+    return 0;
+  }
+
+  const readSeq = v.sourcePosition + v.direction * v.ageFrames * v.playbackRate;
+  const oldest = tl.getOldestSeq();
+  const latest = tl.getLatestSeq();
+
+  // Explicit overwrite & underrun protection (never freeze on invalid frames)
+  if (readSeq < oldest - 1e-4) {
+    v.active = false;
+    if (!isRelease) p.overwrittenDropCount++;
+    return 0;
+  }
+  if (readSeq > latest + 1e-4) {
+    v.active = false;
+    if (!isRelease) p.underrunCount++;
+    return 0;
+  }
+
+  const sc = state.scratch;
+  const tmpMagL = sc.tmpMagL;
+  const tmpPhaseL = sc.tmpPhaseL;
+  const tmpIfL = sc.tmpIfL;
+  const tmpMagR = sc.tmpMagR;
+  const tmpPhaseR = sc.tmpPhaseR;
+  const tmpIfR = sc.tmpIfR;
+
+  const readStatus = tl.readFractionalBySeq(
+    clamp(readSeq, oldest, latest),
+    tmpMagL,
+    tmpPhaseL,
+    tmpMagR,
+    tmpPhaseR,
+    tmpIfL,
+    tmpIfR
+  );
+
+  if (readStatus === TIMELINE_READ_OVERWRITTEN || readStatus !== TIMELINE_READ_OK) {
+    v.active = false;
+    if (!isRelease && readStatus === TIMELINE_READ_OVERWRITTEN) {
+      p.overwrittenDropCount++;
+    }
+    return 0;
+  }
+
+  const envShape = parameters.envelope || 'hann';
+  const phaseMode = parameters.phaseMode || 'propagate';
+  const stereoMode = parameters.stereoMode || 'preserve';
+  const spread = clamp(parameters.spread, 0, 1);
+
+  const u = (v.ageFrames + 0.5) / v.durationFrames;
+  let env = evalGrainEnvelope(u, envShape);
+  if (isRelease) {
+    const relU = v.releaseRemaining / Math.max(1, v.releaseTotal);
+    env *= 0.5 * (1.0 - Math.cos(Math.PI * clamp(relU, 0, 1)));
+  }
+  const w = env * v.gain;
+
+  // Equal-power stereo pan gain for panPerGrain / spread (spread = 0 keeps mono centered)
+  const usePan = spread > 1e-4 && stereoMode !== 'linked';
+  let panL = 1.0;
+  let panR = 1.0;
+  if (usePan) {
+    const ang = (clamp(v.pan, -1, 1) * 0.5 + 0.5) * HALF_PI;
+    panL = Math.cos(ang) * Math.SQRT2;
+    panR = Math.sin(ang) * Math.SQRT2;
+  }
+
+  const outReL = sc.outReL;
+  const outImL = sc.outImL;
+  const outReR = sc.outReR;
+  const outImR = sc.outImR;
+  const pL = v.synthPhaseL;
+  const pR = v.synthPhaseR;
+  const bStart = v.bandStartBin;
+  const bEnd = v.bandEndBin;
+  const pr = v.pitchRatio;
+  const invPr = 1.0 / pr;
+  const pitchActive = Math.abs(pr - 1.0) > 1e-3;
+  const isInit = v.phaseInitialized;
+  const hasTlPhase = tl.representation !== 'magnitude';
+  const hasTlIf = tl.representation === 'magPhaseIf';
+
+  for (let k = bStart; k <= bEnd; k++) {
+    let bandGain = 1.0;
+    if (bStart > 1 && k - bStart < 2) bandGain *= (k - bStart + 1) / 3.0;
+    if (bEnd < maxBin && bEnd - k < 2) bandGain *= (bEnd - k + 1) / 3.0;
+
+    let mL;
+    let mR;
+    let baseIfL;
+    let baseIfR;
+    let srcPhL;
+    let srcPhR;
+
+    if (!pitchActive) {
+      mL = tmpMagL[k];
+      mR = tmpMagR[k];
+      srcPhL = hasTlPhase ? tmpPhaseL[k] : expectedOmega[k];
+      srcPhR = hasTlPhase ? tmpPhaseR[k] : expectedOmega[k];
+      baseIfL = hasTlIf ? resolveValidIf(tmpIfL[k], expectedOmega[k]) : expectedOmega[k];
+      baseIfR = hasTlIf ? resolveValidIf(tmpIfR[k], expectedOmega[k]) : expectedOmega[k];
+    } else {
+      const srcPos = k * invPr;
+      if (srcPos < 1 || srcPos > maxBin) continue;
+      const lo = Math.floor(srcPos);
+      const hi = lo < maxBin ? lo + 1 : lo;
+      const f = srcPos - lo;
+      const omf = 1.0 - f;
+      mL = tmpMagL[lo] * omf + tmpMagL[hi] * f;
+      mR = tmpMagR[lo] * omf + tmpMagR[hi] * f;
+      srcPhL = hasTlPhase ? tmpPhaseL[lo] : expectedOmega[lo];
+      srcPhR = hasTlPhase ? tmpPhaseR[lo] : expectedOmega[lo];
+      const ifLoL = hasTlIf ? resolveValidIf(tmpIfL[lo], expectedOmega[lo]) : expectedOmega[lo];
+      const ifHiL = hasTlIf ? resolveValidIf(tmpIfL[hi], expectedOmega[hi]) : expectedOmega[hi];
+      const ifLoR = hasTlIf ? resolveValidIf(tmpIfR[lo], expectedOmega[lo]) : expectedOmega[lo];
+      const ifHiR = hasTlIf ? resolveValidIf(tmpIfR[hi], expectedOmega[hi]) : expectedOmega[hi];
+      baseIfL = (ifLoL * omf + ifHiL * f) * pr;
+      baseIfR = (ifLoR * omf + ifHiR * f) * pr;
+    }
+
+    let outPhL;
+    let outPhR;
+
+    if (phaseMode === 'source' && hasTlPhase && !pitchActive) {
+      outPhL = srcPhL;
+      outPhR = srcPhR;
+      pL[k] = outPhL;
+      pR[k] = outPhR;
+    } else if (!isInit) {
+      outPhL = hasTlPhase ? srcPhL : nextStreamRand(p, 'rngPhase') * TWO_PI - Math.PI;
+      outPhR = stereoMode === 'linked' ? outPhL : hasTlPhase ? srcPhR : outPhL;
+      pL[k] = outPhL;
+      pR[k] = outPhR;
+    } else if (phaseMode === 'diffuse') {
+      const jitL = (nextStreamRand(p, 'rngPhase') - 0.5) * 0.9 * Math.PI;
+      const jitR = stereoMode === 'linked' ? jitL : (nextStreamRand(p, 'rngPhase') - 0.5) * 0.9 * Math.PI;
+      outPhL = wrapPhase(pL[k] + baseIfL + jitL);
+      outPhR = wrapPhase(pR[k] + baseIfR + jitR);
+      pL[k] = outPhL;
+      pR[k] = outPhR;
+    } else {
+      // 'propagate' (coherent resynthesis using positive IF regardless of forward/reverse walk)
+      outPhL = wrapPhase(pL[k] + baseIfL);
+      outPhR = stereoMode === 'linked' ? outPhL : wrapPhase(pR[k] + baseIfR);
+      pL[k] = outPhL;
+      pR[k] = outPhR;
+    }
+
+    const gL = mL * w * bandGain * panL;
+    const gR = mR * w * bandGain * panR;
+    outReL[k] += gL * Math.cos(outPhL);
+    outImL[k] += gL * Math.sin(outPhL);
+    outReR[k] += gR * Math.cos(outPhR);
+    outImR[k] += gR * Math.sin(outPhR);
+  }
+
+  v.phaseInitialized = true;
+  v.ageFrames++;
+  if (isRelease) {
+    v.releaseRemaining--;
+    if (v.releaseRemaining <= 0) v.active = false;
+  } else if (v.ageFrames >= v.durationFrames) {
+    v.active = false;
+  }
+  return w;
 }
 
 export function processGranulator(frame, state, parameters, context) {
   ensureGranulatorAllocated(state, parameters);
 
-  const tl = state.persistent.timeline;
-  const voices = state.persistent.voices;
+  const p = state.persistent;
+  const tl = p.timeline;
+  const voices = p.voices;
+  const releaseVoices = p.releaseVoices;
   const numBins = frame.numBins;
   const maxBin = numBins - 2;
   const hopSec = state.meta.hopSize / state.meta.sampleRate;
+  const src = parameters.source || 'moduleInput';
+  const held = Boolean(parameters.holdHistory);
+
+  // Detect capture discontinuities & invalidate timeline IF phase history
+  if ((p.prevHoldHistory && !held) || p.prevSourceName !== src) {
+    tl.invalidatePhaseContinuity();
+  }
+  p.prevHoldHistory = held;
+  p.prevSourceName = src;
 
   // 1. Capture incoming spectral frame into timeline unless Hold History is enabled
-  if (!parameters.holdHistory) {
-    const src = parameters.source || 'moduleInput';
+  let sourceValidNow = true;
+  if (!held) {
+    const sc = state.scratch;
+    const isMonoTl = tl.channels === 1;
+    const writeDownmixed = (mL, phL, mR, phR) => {
+      if (isMonoTl && mR) {
+        const dMag = sc.downmixMagL;
+        const dPh = sc.downmixPhaseL;
+        for (let k = 0; k < numBins; k++) {
+          const l = mL[k];
+          const r = mR[k];
+          dMag[k] = Math.sqrt(0.5 * (l * l + r * r));
+          if (phL && phR) dPh[k] = l >= r ? phL[k] : phR[k];
+          else if (phL) dPh[k] = phL[k];
+        }
+        tl.writeFramePolar(dMag, dPh, null, null, frame.shared.omega);
+      } else {
+        tl.writeFramePolar(mL, phL, mR, phR, frame.shared.omega);
+      }
+    };
+
     if (src === 'inputB') {
       if (frame.sidechain && frame.sidechain.valid) {
+        if (!p.prevSourceValid) tl.invalidatePhaseContinuity();
         tl.writeFramePolar(frame.sidechain.mag, frame.sidechain.phase, null, null, frame.shared.omega);
+      } else {
+        sourceValidNow = false;
       }
     } else if (src === 'loopOut') {
       const ld = context && context.looperOutputDescriptor;
       if (ld && ld.valid && ld.magnitude) {
-        tl.writeFramePolar(
+        if (!p.prevSourceValid) tl.invalidatePhaseContinuity();
+        writeDownmixed(
           ld.magnitude,
           ld.phase,
           ld.channels === 2 ? ld.magnitudeR : null,
-          ld.channels === 2 ? ld.phaseR : null,
-          frame.shared.omega
+          ld.channels === 2 ? ld.phaseR : null
         );
+      } else {
+        sourceValidNow = false;
       }
     } else if (src === 'inputA' && context && context.inputAMagL) {
-      tl.writeFramePolar(
-        context.inputAMagL,
-        context.inputAPhaseL,
-        context.inputAMagR,
-        context.inputAPhaseR,
-        frame.shared.omega
-      );
+      writeDownmixed(context.inputAMagL, context.inputAPhaseL, context.inputAMagR, context.inputAPhaseR);
     } else {
-      tl.writeFramePolar(frame.magL, frame.phaseL, frame.magR, frame.phaseR, frame.shared.omega);
+      writeDownmixed(frame.magL, frame.phaseL, frame.magR, frame.phaseR);
     }
   }
+  p.prevSourceValid = sourceValidNow;
+  p.warmingUp = tl.validFrames < 2;
 
   // Advance scan position smoothly
-  state.persistent.scanPos = (state.persistent.scanPos + hopSec * 0.25) % 1.0;
+  p.scanPos = (p.scanPos + hopSec * 0.25) % 1.0;
 
-  // 2. Evaluate grain spawn triggers (density / sync / manual)
+  // 2. Evaluate grain spawn triggers (density / sync / manual) — do not consume triggers during warm-up
   let spawnCount = 0;
-  if (state.persistent.pendingSpawns > 0) {
-    spawnCount += state.persistent.pendingSpawns;
-    state.persistent.pendingSpawns = 0;
-  }
+  if (!p.warmingUp) {
+    if (p.pendingSpawns > 0) {
+      spawnCount += p.pendingSpawns;
+      p.pendingSpawns = 0;
+    }
 
-  if (parameters.syncMode === 'sync' && context && context.transport) {
-    const tr = context.transport;
-    if (tr.playing) {
-      const divBeats = divisionToBeats(
-        parameters.syncDivision || '1/8',
-        tr.timeSignatureNumerator,
-        tr.timeSignatureDenominator
-      );
-      const tick = divBeats > 0 ? Math.floor(Math.max(0, tr.beatPosition) / divBeats) : 0;
-      if (state.persistent.lastSyncTick !== tick) {
-        state.persistent.lastSyncTick = tick;
-        spawnCount++;
+    if (parameters.syncMode === 'sync' && context && context.transport) {
+      const tr = context.transport;
+      if (tr.playing) {
+        const divBeats = divisionToBeats(
+          parameters.syncDivision || '1/8',
+          tr.timeSignatureNumerator,
+          tr.timeSignatureDenominator
+        );
+        const tick = divBeats > 0 ? Math.floor(Math.max(0, tr.beatPosition) / divBeats) : 0;
+        if (p.lastSyncTick !== tick) {
+          p.lastSyncTick = tick;
+          spawnCount++;
+        }
+      }
+    } else {
+      p.spawnPhase += clamp(parameters.density, 0.5, 30) * hopSec;
+      if (p.spawnPhase >= 1.0) {
+        const n = Math.min(2, Math.floor(p.spawnPhase));
+        p.spawnPhase -= n;
+        spawnCount += n;
       }
     }
-  } else {
-    state.persistent.spawnPhase += clamp(parameters.density, 0.5, 30) * hopSec;
-    if (state.persistent.spawnPhase >= 1.0) {
-      const n = Math.min(2, Math.floor(state.persistent.spawnPhase));
-      state.persistent.spawnPhase -= n;
-      spawnCount += n;
+
+    for (let s = 0; s < spawnCount; s++) {
+      spawnGrainInPool(state, parameters);
     }
   }
 
-  for (let s = 0; s < spawnCount; s++) {
-    spawnGrainInPool(state, parameters);
-  }
-
-  // 3. Accumulate active voices into Cartesian scratch
+  // 3. Accumulate active voices & smooth release-pool voices into Cartesian scratch
   const outReL = state.scratch.outReL;
   const outImL = state.scratch.outImL;
   const outReR = state.scratch.outReR;
@@ -811,178 +1210,49 @@ export function processGranulator(frame, state, parameters, context) {
   outReR.fill(0);
   outImR.fill(0);
 
-  const tmpMagL = state.scratch.tmpMagL;
-  const tmpPhaseL = state.scratch.tmpPhaseL;
-  const tmpIfL = state.scratch.tmpIfL;
-  const tmpMagR = state.scratch.tmpMagR;
-  const tmpPhaseR = state.scratch.tmpPhaseR;
-  const tmpIfR = state.scratch.tmpIfR;
   const expectedOmega = frame.shared.omega;
-  const phaseMode = parameters.phaseMode || 'propagate';
-  const envShape = parameters.envelope || 'hann';
-  const stereoMode = parameters.stereoMode || 'preserve';
-  const spread = clamp(parameters.spread, 0, 1);
-
   let activeCount = 0;
   let weightSum = 0;
+  let weightSqSum = 0;
 
   for (let vIdx = 0; vIdx < voices.length; vIdx++) {
-    const v = voices[vIdx];
-    if (!v.active) continue;
-
-    if (v.ageFrames >= v.durationFrames) {
-      v.active = false;
-      continue;
-    }
-
-    const readSeq = v.sourcePosition + v.direction * v.ageFrames * v.playbackRate;
-    const oldest = tl.getOldestSeq();
-    const latest = tl.getLatestSeq();
-
-    // Detect overwritten frames explicitly (never read stale wrapped memory)
-    if (readSeq < oldest - 1e-4) {
-      if (v.ageFrames === 0 && tl.validFrames > 0) {
-        v.sourcePosition = oldest;
-      } else {
-        v.active = false;
-        state.persistent.overwrittenDropCount++;
-        continue;
-      }
-    }
-
-    const clampedSeq = clamp(readSeq, oldest, latest);
-    const readStatus = tl.readFractionalBySeq(
-      clampedSeq,
-      tmpMagL,
-      tmpPhaseL,
-      tmpMagR,
-      tmpPhaseR,
-      tmpIfL,
-      tmpIfR
-    );
-
-    if (readStatus === TIMELINE_READ_OVERWRITTEN || readStatus !== TIMELINE_READ_OK) {
-      v.active = false;
-      if (readStatus === TIMELINE_READ_OVERWRITTEN) {
-        state.persistent.overwrittenDropCount++;
-      }
-      continue;
-    }
-
-    activeCount++;
-    const u = (v.ageFrames + 0.5) / v.durationFrames;
-    const env = evalGrainEnvelope(u, envShape);
-    const w = env * v.gain;
-    weightSum += w;
-
-    // Equal-power stereo pan gain for panPerGrain / spread
-    const usePan = stereoMode === 'panPerGrain' || spread > 1e-4;
-    let panL = 1.0;
-    let panR = 1.0;
-    if (usePan && stereoMode !== 'linked') {
-      const ang = (clamp(v.pan, -1, 1) * 0.5 + 0.5) * HALF_PI;
-      panL = Math.cos(ang) * Math.SQRT2;
-      panR = Math.sin(ang) * Math.SQRT2;
-    }
-
-    const pL = v.synthPhaseL;
-    const pR = v.synthPhaseR;
-    const bStart = v.bandStartBin;
-    const bEnd = v.bandEndBin;
-    const pr = v.pitchRatio;
-    const invPr = 1.0 / pr;
-    const pitchActive = Math.abs(pr - 1.0) > 1e-3;
-    const isInit = v.phaseInitialized;
-    const hasTlPhase = tl.representation !== 'magnitude';
-    const hasTlIf = tl.representation === 'magPhaseIf';
-
-    for (let k = bStart; k <= bEnd; k++) {
-      // Smooth 2-bin edge taper when band-limited
-      let bandGain = 1.0;
-      if (bStart > 1 && k - bStart < 2) bandGain *= (k - bStart + 1) / 3.0;
-      if (bEnd < maxBin && bEnd - k < 2) bandGain *= (bEnd - k + 1) / 3.0;
-
-      let mL;
-      let mR;
-      let baseIfL;
-      let baseIfR;
-      let srcPhL;
-      let srcPhR;
-
-      if (!pitchActive) {
-        mL = tmpMagL[k];
-        mR = tmpMagR[k];
-        srcPhL = hasTlPhase ? tmpPhaseL[k] : expectedOmega[k];
-        srcPhR = hasTlPhase ? tmpPhaseR[k] : expectedOmega[k];
-        baseIfL = hasTlIf ? tmpIfL[k] : expectedOmega[k];
-        baseIfR = hasTlIf ? tmpIfR[k] : expectedOmega[k];
-      } else {
-        const srcPos = k * invPr;
-        if (srcPos < 1 || srcPos > maxBin) continue;
-        const lo = Math.floor(srcPos);
-        const hi = lo < maxBin ? lo + 1 : lo;
-        const f = srcPos - lo;
-        const omf = 1.0 - f;
-        mL = tmpMagL[lo] * omf + tmpMagL[hi] * f;
-        mR = tmpMagR[lo] * omf + tmpMagR[hi] * f;
-        srcPhL = hasTlPhase ? tmpPhaseL[lo] : expectedOmega[lo];
-        srcPhR = hasTlPhase ? tmpPhaseR[lo] : expectedOmega[lo];
-        baseIfL = (hasTlIf ? tmpIfL[lo] * omf + tmpIfL[hi] * f : expectedOmega[lo] * omf + expectedOmega[hi] * f) * pr;
-        baseIfR = (hasTlIf ? tmpIfR[lo] * omf + tmpIfR[hi] * f : expectedOmega[lo] * omf + expectedOmega[hi] * f) * pr;
-      }
-
-      let outPhL;
-      let outPhR;
-
-      if (phaseMode === 'source' && hasTlPhase && !pitchActive) {
-        outPhL = srcPhL;
-        outPhR = srcPhR;
-        pL[k] = outPhL;
-        pR[k] = outPhR;
-      } else if (!isInit) {
-        outPhL = hasTlPhase ? srcPhL : nextRand(state) * TWO_PI - Math.PI;
-        outPhR = stereoMode === 'linked' ? outPhL : hasTlPhase ? srcPhR : outPhL;
-        pL[k] = outPhL;
-        pR[k] = outPhR;
-      } else if (phaseMode === 'diffuse') {
-        const jitL = (nextRand(state) - 0.5) * 0.9 * Math.PI;
-        const jitR = stereoMode === 'linked' ? jitL : (nextRand(state) - 0.5) * 0.9 * Math.PI;
-        outPhL = wrapPhase(pL[k] + baseIfL + jitL);
-        outPhR = wrapPhase(pR[k] + baseIfR + jitR);
-        pL[k] = outPhL;
-        pR[k] = outPhR;
-      } else {
-        // 'propagate' (coherent resynthesis using positive IF regardless of forward/reverse walk)
-        outPhL = wrapPhase(pL[k] + baseIfL);
-        outPhR = stereoMode === 'linked' ? outPhL : wrapPhase(pR[k] + baseIfR);
-        pL[k] = outPhL;
-        pR[k] = outPhR;
-      }
-
-      const gL = mL * w * bandGain * panL;
-      const gR = mR * w * bandGain * panR;
-      outReL[k] += gL * Math.cos(outPhL);
-      outImL[k] += gL * Math.sin(outPhL);
-      outReR[k] += gR * Math.cos(outPhR);
-      outImR[k] += gR * Math.sin(outPhR);
-    }
-
-    v.phaseInitialized = true;
-    v.ageFrames++;
-    if (v.ageFrames >= v.durationFrames) {
-      v.active = false;
+    const w = renderGranulatorVoice(voices[vIdx], state, tl, parameters, expectedOmega, numBins, maxBin, false);
+    if (w > 0) {
+      activeCount++;
+      weightSum += w;
+      weightSqSum += w * w;
     }
   }
 
-  state.persistent.activeVoiceCount = activeCount;
+  if (releaseVoices) {
+    for (let rIdx = 0; rIdx < releaseVoices.length; rIdx++) {
+      const w = renderGranulatorVoice(releaseVoices[rIdx], state, tl, parameters, expectedOmega, numBins, maxBin, true);
+      if (w > 0) {
+        weightSum += w;
+        weightSqSum += w * w;
+      }
+    }
+  }
+
+  p.activeVoiceCount = activeCount;
 
   // 4. Smooth overlap normalization & Dry/Wet mix
   const useSmoothed = Boolean(context && context.inStftLoop && context.paramSmoothingEnabled);
-  const mix = clamp(useSmoothed ? state.persistent.smoothedMix : parameters.mix, 0, 1);
-  if (mix <= 1e-6) return;
+  const mix = clamp(useSmoothed ? p.smoothedMix : parameters.mix, 0, 1);
+  if (mix <= 1e-6 || (activeCount === 0 && weightSum <= 1e-9)) return;
 
   const dryMix = 1.0 - mix;
-  const wetNorm = weightSum > 1.0 ? 1.0 / Math.sqrt(weightSum) : 1.0;
+  let wetNorm = 1.0;
+  if (p.normStrategy === 'legacy') {
+    wetNorm = weightSum > 1.0 ? 1.0 / Math.sqrt(weightSum) : 1.0;
+  } else if (p.normStrategy === 'coherent') {
+    wetNorm = weightSum > 1.0 ? 1.0 / weightSum : 1.0;
+  } else {
+    // 'energy' with coherent peak ceiling
+    const eNorm = weightSqSum > 1.0 ? 1.0 / Math.sqrt(weightSqSum) : 1.0;
+    const cCeil = weightSum > 1.0 ? 1.5 / weightSum : 1.0;
+    wetNorm = Math.min(eNorm, cCeil);
+  }
   const wetGain = mix * wetNorm;
 
   const magL = frame.magL;
@@ -991,29 +1261,30 @@ export function processGranulator(frame, state, parameters, context) {
   const phaseR = frame.phaseR;
 
   for (let k = 0; k < numBins; k++) {
+    const isReal = k === 0 || k === numBins - 1;
     const dMagL = magL[k];
     const dPhL = phaseL[k];
     const rL = dMagL * dryMix * Math.cos(dPhL) + outReL[k] * wetGain;
-    const iL = dMagL * dryMix * Math.sin(dPhL) + outImL[k] * wetGain;
-    const mOutL = clampSafeMagnitude(Math.hypot(rL, iL));
+    const iL = isReal ? 0 : dMagL * dryMix * Math.sin(dPhL) + outImL[k] * wetGain;
+    const mOutL = clampSafeMagnitude(isReal ? Math.abs(rL) : Math.hypot(rL, iL));
     magL[k] = mOutL;
-    phaseL[k] = mOutL > 1e-12 ? Math.atan2(iL, rL) : 0;
+    phaseL[k] = isReal ? (rL < 0 ? Math.PI : 0) : (mOutL > 1e-12 ? Math.atan2(iL, rL) : 0);
 
     const dMagR = magR[k];
     const dPhR = phaseR[k];
     const rR = dMagR * dryMix * Math.cos(dPhR) + outReR[k] * wetGain;
-    const iR = dMagR * dryMix * Math.sin(dPhR) + outImR[k] * wetGain;
-    const mOutR = clampSafeMagnitude(Math.hypot(rR, iR));
+    const iR = isReal ? 0 : dMagR * dryMix * Math.sin(dPhR) + outImR[k] * wetGain;
+    const mOutR = clampSafeMagnitude(isReal ? Math.abs(rR) : Math.hypot(rR, iR));
     magR[k] = mOutR;
-    phaseR[k] = mOutR > 1e-12 ? Math.atan2(iR, rR) : 0;
+    phaseR[k] = isReal ? (rR < 0 ? Math.PI : 0) : (mOutR > 1e-12 ? Math.atan2(iR, rR) : 0);
   }
 }
 
 export function processGranulatorBypass() {
-  // O(1) when bypassed
+  // O(1) when bypassed (Suspend policy: preserves timeline history)
 }
 
-export function estimateGranulatorResources(config, parameters = null) {
+export function estimateGranulatorResources(config, parameters = null, runtimeState = null) {
   const fftSize = config && config.fftSize ? config.fftSize : 2048;
   const overlap = config && config.overlap ? config.overlap : 4;
   const sampleRate = config && config.sampleRate ? config.sampleRate : 48000;
@@ -1031,34 +1302,52 @@ export function estimateGranulatorResources(config, parameters = null) {
     channels: prof.channels,
   });
 
-  const voicePoolBytes = prof.maxVoices * 2 * numBins * F32; // synthPhaseL + synthPhaseR per voice
-  const moduleScratchBytes = 10 * numBins * F32; // tmpMag/Phase/If L+R + outRe/Im L+R
+  const voicePoolBytes = (prof.maxVoices + GRANULATOR_RELEASE_POOL_SIZE) * 2 * numBins * F32; // synthPhaseL + synthPhaseR per voice
+  const moduleScratchBytes = 12 * numBins * F32; // tmpMag/Phase/If L+R + downmix L + outRe/Im L+R
   const projectedPersistentBytes = tlEst.totalBytes + voicePoolBytes;
   const projectedTotalBytes = projectedPersistentBytes + moduleScratchBytes;
 
-  const isAllocated = parameters ? parameters.bypass === false : true;
+  const isActive = parameters ? parameters.bypass === false : true;
+  const hasRuntimeAllocated = Boolean(
+    runtimeState && runtimeState.persistent && runtimeState.persistent.allocated && runtimeState.persistent.timeline
+  );
+  const actualTimelineBytes = hasRuntimeAllocated ? runtimeState.persistent.timeline.allocatedBytes : 0;
+  const occupiedBytes = hasRuntimeAllocated ? runtimeState.persistent.timeline.occupiedBytes : 0;
+  const isAllocated = runtimeState ? hasRuntimeAllocated : isActive;
+  const actualPersistentBytes = runtimeState
+    ? (hasRuntimeAllocated ? actualTimelineBytes + voicePoolBytes : 0)
+    : (isActive ? projectedPersistentBytes : 0);
+  const actualScratchBytes = runtimeState
+    ? (hasRuntimeAllocated ? moduleScratchBytes : 0)
+    : (isActive ? moduleScratchBytes : 0);
+  const retainedBytes = !isActive && hasRuntimeAllocated ? actualPersistentBytes + actualScratchBytes : 0;
+
   return {
     moduleId: 'granulator',
-    persistentBytes: isAllocated ? projectedPersistentBytes : 0,
-    scratchBytes: isAllocated ? moduleScratchBytes : 0,
+    persistentBytes: actualPersistentBytes,
+    scratchBytes: actualScratchBytes,
     coefficientBytes: 0,
-    totalBytes: isAllocated ? projectedTotalBytes : 0,
+    totalBytes: actualPersistentBytes + actualScratchBytes,
     details: {
       profile: profName,
       representation: prof.representation,
       channels: prof.channels,
       maxVoices: prof.maxVoices,
+      releasePoolVoices: GRANULATOR_RELEASE_POOL_SIZE,
       maxFrames: tlEst.maxFrames,
       effectiveDurationSec: tlEst.effectiveDurationSec,
       bytesPerFrame: tlEst.bytesPerFrame,
-      timelineBytes: tlEst.totalBytes,
-      voicePoolBytes,
+      timelineBytes: runtimeState ? actualTimelineBytes : (isActive ? tlEst.totalBytes : 0),
+      occupiedBytes,
+      retainedBytes,
+      voicePoolBytes: isAllocated ? voicePoolBytes : 0,
       projectedTimelineBytes: tlEst.totalBytes,
       projectedPersistentBytes,
       projectedScratchBytes: moduleScratchBytes,
       projectedTotalBytes,
       lazyAllocated: true,
       allocated: isAllocated,
+      active: isActive,
     },
     complexityClass: 'O(V * K)',
     opsPerFrameEstimate: null,
@@ -1069,6 +1358,7 @@ export const granulatorModule = Object.freeze({
   descriptor: granulatorDescriptor,
   prepare: prepareGranulator,
   reset: resetGranulator,
+  releaseResources: releaseGranulatorResources,
   updateParameters: updateGranulatorParameters,
   onParamChange: onGranulatorParamChange,
   stepFrameSmoother: stepGranulatorFrameSmoother,
