@@ -232,14 +232,24 @@ export const scramblerDescriptor = Object.freeze({
   parameters: SCRAMBLER_PARAM_SPECS,
 });
 
-function makeSeedState(seedVal) {
+function makeMappingSeedState(seedVal) {
   const s = (Math.round(finiteOr(seedVal, 2025)) | 0) || 2025;
   return ((s * 0x9e3779b1) ^ DEFAULT_RNG_SEEDS.scrambler) | 0 || DEFAULT_RNG_SEEDS.scrambler;
 }
 
-function nextRand(state) {
-  state.persistent.rngState = stepXorshift32(state.persistent.rngState);
-  return (state.persistent.rngState >>> 0) / 4294967296;
+function makePhaseSeedState(seedVal) {
+  const s = (Math.round(finiteOr(seedVal, 2025)) | 0) || 2025;
+  return ((s * 0x85ebca6b) ^ 0x517cc1b7) | 0 || 0x517cc1b7;
+}
+
+function nextMapRand(state) {
+  state.persistent.mappingRng = stepXorshift32(state.persistent.mappingRng);
+  return (state.persistent.mappingRng >>> 0) / 4294967296;
+}
+
+function nextPhaseRand(state) {
+  state.persistent.phaseRng = stepXorshift32(state.persistent.phaseRng);
+  return (state.persistent.phaseRng >>> 0) / 4294967296;
 }
 
 function buildGroups(startBin, endBin, groupSize, groupingMode, binHz, groupStarts, groupEnds) {
@@ -247,12 +257,16 @@ function buildGroups(startBin, endBin, groupSize, groupingMode, binHz, groupStar
   if (activeCount <= 0) return 0;
 
   if (groupingMode === 'linearBins') {
-    const gSize = clamp(Math.round(groupSize), 1, 64);
+    const minGSize = Math.max(1, Math.ceil(activeCount / SCRAMBLER_MAX_GROUPS));
+    const gSize = Math.max(clamp(Math.round(groupSize), 1, 64), minGSize);
     let gCount = 0;
     for (let b = startBin; b <= endBin && gCount < SCRAMBLER_MAX_GROUPS; b += gSize) {
       groupStarts[gCount] = b;
       groupEnds[gCount] = Math.min(endBin, b + gSize - 1);
       gCount++;
+    }
+    if (gCount > 0 && groupEnds[gCount - 1] < endBin) {
+      groupEnds[gCount - 1] = endBin;
     }
     return gCount;
   }
@@ -314,7 +328,7 @@ function rebuildCurrMap(state, parameters) {
       sc.binScratch[i] = startBin + i;
     }
     for (let i = span - 1; i > 0; i--) {
-      const j = Math.floor(nextRand(state) * (i + 1));
+      const j = Math.floor(nextMapRand(state) * (i + 1));
       const tmp = sc.binScratch[i];
       sc.binScratch[i] = sc.binScratch[j];
       sc.binScratch[j] = tmp;
@@ -337,7 +351,7 @@ function rebuildCurrMap(state, parameters) {
 
     if (mode === 'bandShuffle') {
       for (let g = gCount - 1; g > 0; g--) {
-        const j = Math.floor(nextRand(state) * (g + 1));
+        const j = Math.floor(nextMapRand(state) * (g + 1));
         const tmp = gOrder[g];
         gOrder[g] = gOrder[j];
         gOrder[j] = tmp;
@@ -370,7 +384,7 @@ function rebuildCurrMap(state, parameters) {
         }
       }
     } else if (mode === 'rotate') {
-      const shift = gCount > 1 ? 1 + Math.floor(nextRand(state) * (gCount - 1)) : 0;
+      const shift = gCount > 1 ? 1 + Math.floor(nextMapRand(state) * (gCount - 1)) : 0;
       let writeIdx = startBin;
       for (let g = 0; g < gCount; g++) {
         const srcG = (g + shift) % gCount;
@@ -383,7 +397,7 @@ function rebuildCurrMap(state, parameters) {
       const numStrata = clamp(Math.round(parameters.groupSize), 2, 16);
       for (let i = 0; i < numStrata; i++) gOrder[i] = i;
       for (let i = numStrata - 1; i > 0; i--) {
-        const j = Math.floor(nextRand(state) * (i + 1));
+        const j = Math.floor(nextMapRand(state) * (i + 1));
         const tmp = gOrder[i];
         gOrder[i] = gOrder[j];
         gOrder[j] = tmp;
@@ -398,7 +412,7 @@ function rebuildCurrMap(state, parameters) {
     } else if (mode === 'kaleidoscope') {
       // Non-bijective folded reflection with explicit collision count energy normalization
       const tileSize = Math.max(4, Math.floor(span / Math.max(2, Math.min(8, gCount))));
-      const offset = Math.floor(nextRand(state) * Math.max(1, span - tileSize));
+      const offset = Math.floor(nextMapRand(state) * Math.max(1, span - tileSize));
       const useCount = sc.srcUseCount;
       useCount.fill(0);
       for (let i = 0; i < span; i++) {
@@ -428,36 +442,51 @@ function rebuildCurrMap(state, parameters) {
 }
 
 function triggerNewMap(state, parameters, snap = false) {
-  state.persistent.prevMap.set(state.persistent.currMap);
-  state.persistent.prevSrcGain.set(state.persistent.currSrcGain);
+  const p = state.persistent;
+  if (snap || parameters.transitionMs <= 0 || p.transitionAlpha >= 0.5) {
+    p.prevMap.set(p.currMap);
+    p.prevSrcGain.set(p.currSrcGain);
+  }
+  // When interrupted early (transitionAlpha < 0.5), retain prevMap so the crossfade
+  // does not jump abruptly to an unreached intermediate destination.
   rebuildCurrMap(state, parameters);
-  state.persistent.transitionAlpha = snap || parameters.transitionMs <= 0 ? 1.0 : 0.0;
+  p.transitionAlpha = snap || parameters.transitionMs <= 0 ? 1.0 : 0.0;
 }
 
 export function prepareScrambler(config, _shared, parameters) {
   const numBins = (config.fftSize >> 1) + 1;
   const seed = parameters ? parameters.seed : SCRAMBLER_PARAM_SPECS.seed.default;
-  const state = {
-    persistent: {
-      rngState: makeSeedState(seed),
-      prevMap: new Int32Array(numBins),
-      currMap: new Int32Array(numBins),
-      prevSrcGain: new Float32Array(numBins),
-      currSrcGain: new Float32Array(numBins),
-      channels: [
-        { synthPhase: new Float32Array(numBins) },
-        { synthPhase: new Float32Array(numBins) },
-      ],
-      transitionAlpha: 1.0,
-      evolPhase: 0,
-      lastSyncTick: -1,
-      pendingReseed: false,
-      smoothedAmount: parameters ? parameters.amount : SCRAMBLER_PARAM_SPECS.amount.default,
-      smoothedMix: parameters ? parameters.mix : SCRAMBLER_PARAM_SPECS.mix.default,
-      mapPreview: new Float32Array(16),
-      mapGeneration: 0,
-      lastStructuralSig: '',
+  const persistent = {
+    mappingRng: makeMappingSeedState(seed),
+    phaseRng: makePhaseSeedState(seed),
+    get rngState() {
+      return this.mappingRng;
     },
+    set rngState(v) {
+      this.mappingRng = v;
+    },
+    prevMap: new Int32Array(numBins),
+    currMap: new Int32Array(numBins),
+    prevSrcGain: new Float32Array(numBins),
+    currSrcGain: new Float32Array(numBins),
+    channels: [
+      { synthPhase: new Float32Array(numBins) },
+      { synthPhase: new Float32Array(numBins) },
+    ],
+    transitionAlpha: 1.0,
+    evolPhase: 0,
+    lastSyncTick: -1,
+    coalescedSyncTicks: 0,
+    pendingEvolutionMap: false,
+    pendingReseed: false,
+    smoothedAmount: parameters ? parameters.amount : SCRAMBLER_PARAM_SPECS.amount.default,
+    smoothedMix: parameters ? parameters.mix : SCRAMBLER_PARAM_SPECS.mix.default,
+    mapPreview: new Float32Array(16),
+    mapGeneration: 0,
+    lastStructuralSig: '',
+  };
+  const state = {
+    persistent,
     scratch: {
       inMag: new Float32Array(numBins),
       inPhase: new Float32Array(numBins),
@@ -494,9 +523,12 @@ export function prepareScrambler(config, _shared, parameters) {
 export function resetScrambler(state, policy = STATE_POLICIES.RESET, parameters = null) {
   if (policy === STATE_POLICIES.PRESERVE) return;
   const seed = parameters ? parameters.seed : 2025;
-  state.persistent.rngState = makeSeedState(seed);
+  state.persistent.mappingRng = makeMappingSeedState(seed);
+  state.persistent.phaseRng = makePhaseSeedState(seed);
   state.persistent.evolPhase = 0;
   state.persistent.lastSyncTick = -1;
+  state.persistent.coalescedSyncTicks = 0;
+  state.persistent.pendingEvolutionMap = false;
   state.persistent.pendingReseed = false;
   state.persistent.transitionAlpha = 1.0;
   for (let c = 0; c < state.persistent.channels.length; c++) {
@@ -517,6 +549,7 @@ export function reseedScrambler(state, parameters = null) {
   if (parameters) {
     // Allow immediate deterministic reseed when called directly offline
     state.persistent.pendingReseed = false;
+    state.persistent.pendingEvolutionMap = false;
     triggerNewMap(state, parameters, false);
   }
   return true;
@@ -524,7 +557,8 @@ export function reseedScrambler(state, parameters = null) {
 
 export function onScramblerParamChange(state, parameters, key, prevVal, newVal) {
   if (key === 'seed' && prevVal !== newVal) {
-    state.persistent.rngState = makeSeedState(newVal);
+    state.persistent.mappingRng = makeMappingSeedState(newVal);
+    state.persistent.phaseRng = makePhaseSeedState(newVal);
     triggerNewMap(state, parameters, false);
   } else if (
     prevVal !== newVal &&
@@ -583,8 +617,7 @@ function scrambleChannel(mag, phase, numBins, chState, state, parameters, effAmo
       synthPh[k] = wrapPhase(synthPh[k] + (omega ? omega[k] : 0));
       targetPh = synthPh[k];
     } else if (phaseMode === 'diffuse') {
-      state.persistent.rngState = stepXorshift32(state.persistent.rngState);
-      targetPh = ((state.persistent.rngState >>> 0) / 4294967296) * TWO_PI - Math.PI;
+      targetPh = nextPhaseRand(state) * TWO_PI - Math.PI;
     } else {
       // 'transported'
       const phP = inPhase[srcPrev];
@@ -605,18 +638,24 @@ export function processScrambler(frame, state, parameters, context) {
   const sig = `${parameters.mode}:${parameters.groupSize}:${parameters.groupingMode}:${Math.round(parameters.freqMin)}:${Math.round(parameters.freqMax)}`;
   if (sig !== p.lastStructuralSig) {
     p.lastStructuralSig = sig;
+    p.pendingEvolutionMap = false;
     triggerNewMap(state, parameters, false);
   }
 
-  // Handle evolution / reseed
+  // Handle evolution / reseed with transition coalescing
   if (p.pendingReseed) {
     p.pendingReseed = false;
+    p.pendingEvolutionMap = false;
     triggerNewMap(state, parameters, false);
   } else if (parameters.evolution === 'free') {
     p.evolPhase += clamp(parameters.rate, 0.1, 16) * hopSec;
     if (p.evolPhase >= 1.0) {
       p.evolPhase -= Math.floor(p.evolPhase);
-      triggerNewMap(state, parameters, false);
+      if (p.transitionAlpha < 1.0 && parameters.transitionMs > 0) {
+        p.pendingEvolutionMap = true;
+      } else {
+        triggerNewMap(state, parameters, false);
+      }
     }
   } else if (parameters.evolution === 'sync' && context && context.transport) {
     const tr = context.transport;
@@ -628,16 +667,27 @@ export function processScrambler(frame, state, parameters, context) {
       );
       const tick = divBeats > 0 ? Math.floor(Math.max(0, tr.beatPosition) / divBeats) : 0;
       if (p.lastSyncTick >= 0 && tick > p.lastSyncTick) {
-        triggerNewMap(state, parameters, false);
+        if (tick - p.lastSyncTick > 1) {
+          p.coalescedSyncTicks += tick - p.lastSyncTick - 1;
+        }
+        if (p.transitionAlpha < 1.0 && parameters.transitionMs > 0) {
+          p.pendingEvolutionMap = true;
+        } else {
+          triggerNewMap(state, parameters, false);
+        }
       }
       p.lastSyncTick = tick;
     }
   }
 
-  // Advance map crossfade
+  // Advance map crossfade & flush queued evolution once fade completes
   if (p.transitionAlpha < 1.0) {
     const transSec = Math.max(0.002, parameters.transitionMs * 0.001);
     p.transitionAlpha = clamp(p.transitionAlpha + hopSec / transSec, 0, 1);
+    if (p.transitionAlpha >= 1.0 && p.pendingEvolutionMap) {
+      p.pendingEvolutionMap = false;
+      triggerNewMap(state, parameters, false);
+    }
   }
 
   const useSmoothed = Boolean(context && context.inStftLoop && context.paramSmoothingEnabled);
