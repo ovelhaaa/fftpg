@@ -1739,10 +1739,10 @@ function renderM6AuditionCases(bundle: { Radix2FFT: any; SpectralProcessor: any 
       note: 'Varrimento manual automatizado no tempo do Macro 1 de 0%→100%→20% em unidades físicas reais.',
       configure: (e) => applyPresetWithFactoryAssets(e, 'm61-macro-morph-sculpture'),
       events: [
-        { timeSec: 2.0, action: (e) => e.setMacroValue('macro1', 0.15, false) },
-        { timeSec: 6.0, action: (e) => e.setMacroValue('macro1', 0.92, false) },
-        { timeSec: 11.0, action: (e) => e.setMacroValue('macro1', 0.45, false) },
-        { timeSec: 14.5, action: (e) => e.setMacroValue('macro1', 0.98, false) },
+        { timeSec: 2.0, action: (e) => e.macroEngine.setValue('macro1', 0.15, false) },
+        { timeSec: 6.0, action: (e) => e.macroEngine.setValue('macro1', 0.92, false) },
+        { timeSec: 11.0, action: (e) => e.macroEngine.setValue('macro1', 0.45, false) },
+        { timeSec: 14.5, action: (e) => e.macroEngine.setValue('macro1', 0.98, false) },
       ],
     },
     {
