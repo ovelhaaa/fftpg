@@ -929,6 +929,124 @@ async function main() {
         st.global.fftSize = 1024;
         engine.applyFullState(st);
       },
+    },
+
+    // M7 Individual Module Benchmarks
+    { id: 'm7-granulator-compact', name: 'M7 Granulator Compact (48k, N=2048, ov=4)', sampleRate: 48000, fftSize: 2048, overlap: 4, useSidechain: false, setup: buildIsolated('granulator', { capacityProfile: 'compact' }) },
+    { id: 'm7-granulator-standard', name: 'M7 Granulator Standard (48k, N=2048, ov=4)', sampleRate: 48000, fftSize: 2048, overlap: 4, useSidechain: false, setup: buildIsolated('granulator', { capacityProfile: 'standard' }) },
+    { id: 'm7-granulator-extended', name: 'M7 Granulator Extended (48k, N=2048, ov=4)', sampleRate: 48000, fftSize: 2048, overlap: 4, useSidechain: false, setup: buildIsolated('granulator', { capacityProfile: 'extended' }) },
+    {
+      id: 'm7-looper-standard-play',
+      name: 'M7 Spectral Looper Standard Playing (48k, N=2048, ov=4)',
+      sampleRate: 48000,
+      fftSize: 2048,
+      overlap: 4,
+      useSidechain: false,
+      setup: (engine) => {
+        buildIsolated('looper', { capacityProfile: 'standard', lengthMode: 'fixedSec', fixedLengthSec: 1.0 })(engine);
+        engine.sendLooperCommand('record');
+        const tmpIn = new Float32Array(128).fill(0.2);
+        const tmpOut = new Float32Array(128);
+        for (let b = 0; b < 420; b++) engine.processBlock([tmpIn, tmpIn], [tmpOut, tmpOut]);
+      },
+    },
+    { id: 'm7-smear-gaussian', name: 'M7 Spectral Smear Gaussian (48k, N=2048, ov=4)', sampleRate: 48000, fftSize: 2048, overlap: 4, useSidechain: false, setup: buildIsolated('smear', { kernel: 'gaussian', amount: 0.65, timeWidth: 0.55 }) },
+    { id: 'm7-scrambler-bandshuffle', name: 'M7 Spectral Scrambler BandShuffle (48k, N=2048, ov=4)', sampleRate: 48000, fftSize: 2048, overlap: 4, useSidechain: false, setup: buildIsolated('scrambler', { mode: 'bandShuffle', evolution: 'free', rate: 1.0 }) },
+    { id: 'm7-harmonizer-2v', name: 'M7 Harmonizer 2 Voices (48k, N=2048, ov=4)', sampleRate: 48000, fftSize: 2048, overlap: 4, useSidechain: false, setup: buildIsolated('harmonizer', { v1Enabled: true, v2Enabled: true, v3Enabled: false, v4Enabled: false, formantPreserve: 0 }) },
+    { id: 'm7-harmonizer-4v-formant', name: 'M7 Harmonizer 4 Voices + Formants (48k, N=2048, ov=4)', sampleRate: 48000, fftSize: 2048, overlap: 4, useSidechain: false, setup: buildIsolated('harmonizer', { mode: 'chordStack', chordPreset: 'major', v1Enabled: true, v2Enabled: true, v3Enabled: true, v4Enabled: true, formantPreserve: 0.85 }) },
+
+    // M7 Priority Chains + 24-Module Full Stress
+    {
+      id: 'm7-chain-looper-granulator',
+      name: 'M7 Chain 1: Looper -> Granulator loopOut (48k, N=2048)',
+      sampleRate: 48000,
+      fftSize: 2048,
+      overlap: 4,
+      useSidechain: false,
+      setup: (engine) => {
+        const preset = FACTORY_PRESETS.find((p) => p.id === 'm7-loop-into-granulator')!;
+        engine.applyFullState(cloneState(preset.state));
+        engine.sendLooperCommand('record');
+        const tmpIn = new Float32Array(128).fill(0.2);
+        const tmpOut = new Float32Array(128);
+        for (let b = 0; b < 800; b++) engine.processBlock([tmpIn, tmpIn], [tmpOut, tmpOut]);
+      },
+    },
+    {
+      id: 'm7-chain-harmonizer-smear-reverb',
+      name: 'M7 Chain 2: Harmonizer -> Smear -> Diffusion Reverb (48k, N=2048)',
+      sampleRate: 48000,
+      fftSize: 2048,
+      overlap: 4,
+      useSidechain: false,
+      setup: (engine) => {
+        const preset = FACTORY_PRESETS.find((p) => p.id === 'm7-shimmer-harmonizer-chain')!;
+        engine.applyFullState(cloneState(preset.state));
+      },
+    },
+    {
+      id: 'm7-chain-scrambler-smear',
+      name: 'M7 Chain 3: Scrambler -> Smear (48k, N=2048)',
+      sampleRate: 48000,
+      fftSize: 2048,
+      overlap: 4,
+      useSidechain: false,
+      setup: (engine) => {
+        const st = createDefaultState();
+        for (const id of Object.keys(st.modules)) (st.modules as any)[id].bypass = !['scrambler', 'smear'].includes(id);
+        engine.applyFullState(st);
+      },
+    },
+    {
+      id: 'm7-chain-granulator-resonator',
+      name: 'M7 Chain 4: Granulator -> Resonator (48k, N=2048)',
+      sampleRate: 48000,
+      fftSize: 2048,
+      overlap: 4,
+      useSidechain: false,
+      setup: (engine) => {
+        const st = createDefaultState();
+        for (const id of Object.keys(st.modules)) (st.modules as any)[id].bypass = !['granulator', 'resonator'].includes(id);
+        engine.applyFullState(st);
+      },
+    },
+    {
+      id: 'm7-chain-looper-morph',
+      name: 'M7 Chain 5: Looper -> Morph loopOut (48k, N=2048)',
+      sampleRate: 48000,
+      fftSize: 2048,
+      overlap: 4,
+      useSidechain: false,
+      setup: (engine) => {
+        const st = createDefaultState();
+        for (const id of Object.keys(st.modules)) (st.modules as any)[id].bypass = !['looper', 'morph'].includes(id);
+        st.modules.looper.lengthMode = 'fixedSec';
+        st.modules.looper.fixedLengthSec = 1.0;
+        st.modules.morph.source = 'loopOut';
+        engine.applyFullState(st);
+        engine.sendLooperCommand('record');
+        const tmpIn = new Float32Array(128).fill(0.2);
+        const tmpOut = new Float32Array(128);
+        for (let b = 0; b < 420; b++) engine.processBlock([tmpIn, tmpIn], [tmpOut, tmpOut]);
+      },
+    },
+    {
+      id: 'all-24-active-48k',
+      name: 'Stress: All 24 Modules Active (48 kHz, N=2048, ov=4)',
+      sampleRate: 48000,
+      fftSize: 2048,
+      overlap: 4,
+      useSidechain: true,
+      setup: (engine) => {
+        const st = createDefaultState();
+        for (const id of Object.keys(st.modules)) (st.modules as any)[id].bypass = false;
+        st.modules.pitch.pitchSemitones = 4;
+        st.modules.warp.amount = 0.35;
+        st.modules.delay.feedback = 0.65;
+        st.modules.granulator.capacityProfile = 'compact';
+        st.modules.looper.capacityProfile = 'compact';
+        engine.applyFullState(st);
+      },
     }
   );
 
