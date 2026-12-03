@@ -43,6 +43,40 @@ export function wrapPhase(p) {
 }
 
 /**
+ * Converts instantaneous frequency from radians/hop (Timeline convention)
+ * to radians/sample (Memory Bank convention).
+ */
+export function radPerHopToRadPerSample(omegaHop, hopSize) {
+  if (!Number.isFinite(omegaHop) || !Number.isFinite(hopSize) || hopSize <= 0) return 0;
+  return omegaHop / hopSize;
+}
+
+/**
+ * Converts instantaneous frequency from radians/sample (Memory Bank convention)
+ * to radians/hop (Timeline convention).
+ */
+export function radPerSampleToRadPerHop(omegaSample, hopSize) {
+  if (!Number.isFinite(omegaSample) || !Number.isFinite(hopSize) || hopSize <= 0) return 0;
+  return omegaSample * hopSize;
+}
+
+/**
+ * Resolves a finite instantaneous frequency value without treating 0 as falsy.
+ */
+export function resolveValidIf(val, fallback = 0) {
+  return Number.isFinite(val) ? val : fallback;
+}
+
+/**
+ * Enforces real-valued bin phase (0 or PI) for DC (k = 0) and Nyquist (k = N/2).
+ */
+export function enforceRealBinPhase(phase) {
+  if (!Number.isFinite(phase)) return 0;
+  const wrapped = wrapPhase(phase);
+  return Math.abs(wrapped) > HALF_PI ? Math.PI : 0;
+}
+
+/**
  * C1-continuous, strictly monotonic radial spectral magnitude soft-limiter (M1.5).
  * - Linear unity (f(m) = m, f'(m) = 1) for 0 <= m <= knee.
  * - Smooth hyperbolic saturation f(m) = knee + (ceiling - knee) * tanh((m - knee) / (ceiling - knee))
