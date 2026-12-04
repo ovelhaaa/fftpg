@@ -93,9 +93,16 @@ export function stateToSpectralIR(state, metadataOverrides = {}) {
       typeof srcMod.bypass === 'boolean' ? srcMod.bypass : Boolean(modDefaults.bypass);
     const enabled = !bypass;
 
-    const desc = MODULE_REGISTRY.getDescriptor(modId);
-    if (enabled && desc && desc.usesSidechain) {
-      usesSidechain = true;
+    const modDef = MODULE_REGISTRY.get(modId);
+    const desc = modDef ? modDef.descriptor : null;
+    if (enabled && modDef) {
+      const needsSc =
+        typeof modDef.requiresSidechain === 'function'
+          ? Boolean(modDef.requiresSidechain({ ...modDefaults, ...srcMod }))
+          : Boolean(desc && desc.usesSidechain);
+      if (needsSc) {
+        usesSidechain = true;
+      }
     }
 
     /** @type {Record<string, any>} */
@@ -136,6 +143,12 @@ export function stateToSpectralIR(state, metadataOverrides = {}) {
     metadata.description = metadataOverrides.description.trim();
   }
 
+  const granSrc = (src.modules && src.modules.granulator) || base.modules.granulator || {};
+  const loopSrc = (src.modules && src.modules.looper) || base.modules.looper || {};
+  const granProf = granSrc.capacityProfile || 'standard';
+  const granMaxVoices = granProf === 'compact' ? 4 : granProf === 'extended' ? 8 : 6;
+  const loopProf = loopSrc.capacityProfile || 'standard';
+
   const ir = {
     kind: SPECTRAL_IR_KIND,
     schemaVersion: SPECTRAL_IR_SCHEMA_VERSION,
@@ -155,7 +168,49 @@ export function stateToSpectralIR(state, metadataOverrides = {}) {
       usesSidechain,
     },
     chain,
+    capacities: {
+      granulator: {
+        profile: granProf,
+        maxVoices: granMaxVoices,
+        source: granSrc.source || 'moduleInput',
+      },
+      looper: {
+        profile: loopProf,
+        lengthMode: loopSrc.lengthMode || 'bars',
+      },
+    },
   };
+
+  if (src.modulation && typeof src.modulation === 'object') {
+    ir.modulation = JSON.parse(JSON.stringify(src.modulation));
+    // Reflect modulation Sidechain B usage in routing metadata
+    const mod = ir.modulation;
+    if (Array.isArray(mod.envelopes)) {
+      for (let i = 0; i < mod.envelopes.length; i++) {
+        if (mod.envelopes[i] && mod.envelopes[i].enabled && mod.envelopes[i].source === 'inputB') {
+          usesSidechain = true;
+        }
+      }
+    }
+    if (mod.spectralSources && mod.spectralSources.source === 'inputB') {
+      const hasSpecRoute =
+        Array.isArray(mod.routes) &&
+        mod.routes.some(
+          (r) =>
+            r &&
+            r.enabled !== false &&
+            (String(r.sourceId).startsWith('spectral') || String(r.sourceId).startsWith('band'))
+        );
+      const hasSpecTrig =
+        Array.isArray(mod.triggers) &&
+        mod.triggers.some((t) => t && t.enabled !== false && t.source === 'spectralFluxThreshold');
+      if (hasSpecRoute || hasSpecTrig) usesSidechain = true;
+    }
+    if (usesSidechain && !ir.routing.usesSidechain) {
+      ir.routing.usesSidechain = true;
+      ir.routing.inputs = ['mainStereo', 'sidechain'];
+    }
+  }
 
   const validation = validateSpectralIR(ir);
   if (!validation.valid) {
@@ -216,6 +271,10 @@ export function spectralIRToState(ir) {
   }
   state.chainOrder = chainIds;
 
+  if (ir.modulation && typeof ir.modulation === 'object') {
+    state.modulation = JSON.parse(JSON.stringify(ir.modulation));
+  }
+
   return state;
 }
 
@@ -270,9 +329,14 @@ export function inspectSpectralIRDependencies(ir) {
     const node = ir.chain[i];
     if (!node.enabled) continue;
     activeModules.push(node.id);
-    const desc = MODULE_REGISTRY.getDescriptor(node.id);
+    const modDef = MODULE_REGISTRY.get(node.id);
+    const desc = modDef ? modDef.descriptor : null;
     if (!desc) continue;
-    if (desc.usesSidechain) usesSidechain = true;
+    const needsSc =
+      typeof modDef.requiresSidechain === 'function'
+        ? Boolean(modDef.requiresSidechain(node.parameters))
+        : Boolean(desc.usesSidechain);
+    if (needsSc) usesSidechain = true;
     if (node.id === 'pitch' || node.id === 'warp') usesPhaseVocoder = true;
     if (desc.stochastic) usesStochastic = true;
     if (desc.stateful) statefulModules.push(node.id);

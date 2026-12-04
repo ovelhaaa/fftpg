@@ -17,6 +17,12 @@
 import { getWorkletModuleUrl } from '../dsp/worklet-loader.js';
 import { cloneState, createDefaultState } from '../dsp/presets.js';
 import {
+  createDefaultModulationState,
+  cloneModulationState,
+  mergeModulationPatch,
+} from '../dsp/modulation/default-state.js';
+import { normalizeRawMidiBytes } from '../dsp/modulation/midi-learn.js';
+import {
   GLOBAL_PARAM_SPECS,
   validateStftConfig,
 } from '../dsp/registry/parameter-schema.js';
@@ -44,6 +50,36 @@ function safeClearTimeout(id) {
   if (id !== null && id !== undefined) {
     globalThis.clearTimeout(id);
   }
+}
+
+function mergeMidiBindingArrays(existing, incoming, conflictPolicy = 'incomingWins') {
+  const result = Array.isArray(existing) ? existing.map((b) => ({ ...b })) : [];
+  if (!Array.isArray(incoming)) return result;
+  for (let i = 0; i < incoming.length; i++) {
+    const raw = incoming[i];
+    if (!raw || typeof raw !== 'object') continue;
+    const cand = { ...raw };
+    const candChan = cand.channel === undefined || cand.channel === null ? 0 : cand.channel;
+    let idx = result.findIndex(
+      (b) =>
+        (b.channel === undefined ? 0 : b.channel) === candChan &&
+        b.messageType === cand.messageType &&
+        b.controller === cand.controller &&
+        b.destination === cand.destination
+    );
+    if (idx < 0 && cand.id) {
+      idx = result.findIndex((b) => b.id === cand.id);
+    }
+    if (idx >= 0) {
+      if (conflictPolicy !== 'keepExisting') {
+        cand.id = cand.id || result[idx].id;
+        result[idx] = cand;
+      }
+    } else {
+      result.push(cand);
+    }
+  }
+  return result;
 }
 
 export class SpectralAudioEngine {
@@ -137,12 +173,21 @@ export class SpectralAudioEngine {
     this.micSourceNode = null;
     this.micGainNode = null;
 
-    // Canonical main-thread state & semantic transaction tracking (M1.1 Sec 4)
+    // Canonical main-thread state & semantic transaction tracking (M1.1 Sec 4 / M6.1 Part D)
     this.masterNominalGain = 0.85;
     this.requestedState = createDefaultState();
+    this.requestedState.modulation = createDefaultModulationState();
     this.effectiveState = createDefaultState();
+    this.effectiveState.modulation = createDefaultModulationState();
     this.stateRevision = 0;
     this.effectiveRevision = 0;
+    this.modulationRevision = 0;
+    this.effectiveModulationRevision = 0;
+    this.latestModulationTelemetry = null;
+    this.midiLearnState = { learning: false, learnTarget: null, bindings: [] };
+    this._pendingMidiLearnArm = null;
+    this._pendingFactoryMemoryImports = new Map();
+    this._requestedTempoRevision = 0;
     this.requestedConfig = { fftSize: 2048, overlap: 4, windowType: 'hann' };
     this.effectiveConfig = { fftSize: 2048, overlap: 4, windowType: 'hann' };
     this.currentStftSig = { fftSize: 2048, overlap: 4, windowType: 'hann' };
@@ -224,7 +269,10 @@ export class SpectralAudioEngine {
 
   _normalizeStateSnapshot(state) {
     const base = createDefaultState();
-    if (!state || typeof state !== 'object') return base;
+    if (!state || typeof state !== 'object') {
+      base.modulation = createDefaultModulationState();
+      return base;
+    }
     const cloned = cloneState(state);
     if (cloned.presetName) base.presetName = cloned.presetName;
     if (cloned.global && typeof cloned.global === 'object') {
@@ -239,6 +287,12 @@ export class SpectralAudioEngine {
           Object.assign(base.modules[id], cloned.modules[id]);
         }
       }
+    }
+    if (cloned.memoryAssets && typeof cloned.memoryAssets === 'object') {
+      base.memoryAssets = cloned.memoryAssets;
+    }
+    if (cloned.modulation && typeof cloned.modulation === 'object') {
+      base.modulation = cloneModulationState(cloned.modulation);
     }
     return base;
   }
@@ -381,8 +435,16 @@ export class SpectralAudioEngine {
       if (this.workletNode !== node) return;
       const msg = event && event.data;
       if (!msg || typeof msg !== 'object') return;
-      if (msg.type === 'spectrum' && this.callbacks.onSpectrum) {
-        this.callbacks.onSpectrum(msg);
+      if (msg.type === 'spectrum') {
+        if (msg.modulationTelemetry) {
+          this.latestModulationTelemetry = msg.modulationTelemetry;
+          if (this.callbacks.onModulationTelemetry) {
+            this.callbacks.onModulationTelemetry(msg.modulationTelemetry);
+          }
+        }
+        if (this.callbacks.onSpectrum) {
+          this.callbacks.onSpectrum(msg);
+        }
       } else if (msg.type === 'configured') {
         this.handleWorkletConfigured(msg);
       } else if (msg.type === 'audioReady') {
@@ -391,8 +453,18 @@ export class SpectralAudioEngine {
         this.handleWorkletTransitionComplete(msg);
       } else if (msg.type === 'stateAck') {
         this.handleWorkletStateAck(msg);
+      } else if (msg.type === 'modulationAck') {
+        this.handleWorkletModulationAck(msg);
+      } else if (msg.type === 'midiLearnStatus') {
+        this.handleWorkletMidiLearnStatus(msg);
       } else if (msg.type === 'diagnostics' && this.callbacks.onDiagnostics) {
         this.callbacks.onDiagnostics(msg);
+      } else if (msg.type === 'memoryBank' && this.callbacks.onMemoryBank) {
+        this.callbacks.onMemoryBank(msg.summary, msg.importResult || null);
+      } else if (msg.type === 'memoryExport' && this.callbacks.onMemoryExport) {
+        this.callbacks.onMemoryExport(msg.slotId, msg.asset);
+      } else if (msg.type === 'looperExport' && this.callbacks.onLooperExport) {
+        this.callbacks.onLooperExport(msg.asset);
       }
     };
 
@@ -495,6 +567,7 @@ export class SpectralAudioEngine {
       this.requestedState = this._normalizeStateSnapshot(initialState);
       this.lastState = this.requestedState;
       this.stateRevision++;
+      this._requestedTempoRevision = ++this.modulationRevision;
       this.requestedConfig = {
         fftSize: this.requestedState.global.fftSize,
         overlap: this.requestedState.global.overlap,
@@ -832,6 +905,9 @@ export class SpectralAudioEngine {
           }
         }
       }
+      if (snap.modulation && typeof snap.modulation === 'object') {
+        this.effectiveState.modulation = cloneModulationState(snap.modulation);
+      }
     }
     if (applied.config && typeof applied.config === 'object') {
       this.effectiveState.global.fftSize = applied.config.fftSize;
@@ -879,6 +955,67 @@ export class SpectralAudioEngine {
         effectiveState: this.effectiveState,
         applied: msg.applied || null,
       });
+    }
+  }
+
+  handleWorkletModulationAck(msg) {
+    const rev = typeof msg.revision === 'number' ? msg.revision : 0;
+    const status = msg.status === 'rejected' || msg.ok === false ? 'rejected' : 'applied';
+    const ok = status === 'applied';
+
+    // Strictly ignore out-of-order / stale ACKs older than already applied effective revision
+    if (rev > 0 && rev < this.effectiveModulationRevision) {
+      return;
+    }
+
+    if (ok && msg.modulation && typeof msg.modulation === 'object') {
+      this.effectiveState.modulation = cloneModulationState(msg.modulation);
+      if (rev > this.effectiveModulationRevision) {
+        this.effectiveModulationRevision = rev;
+      }
+    }
+
+    const isLatestRequested = rev === 0 || rev >= this.modulationRevision;
+    // Tap tempo is computed by the DSP. Adopt its acknowledged BPM without
+    // overwriting newer explicit tempo edits or unrelated pending controls.
+    const acknowledgedBpm = msg.modulation?.transport?.bpm;
+    if (ok && rev > 0 && rev >= this._requestedTempoRevision &&
+        (msg.kind === 'tapTempo' || isLatestRequested) &&
+        Number.isFinite(acknowledgedBpm)) {
+      this._ensureRequestedModulation().transport.bpm = acknowledgedBpm;
+    }
+    if (this.callbacks.onModulationAck) {
+      this.callbacks.onModulationAck({
+        ...msg,
+        ok,
+        status,
+        error: msg.error || msg.reason || null,
+        isLatestRequested,
+        requestedRevision: this.modulationRevision,
+        effectiveRevision: this.effectiveModulationRevision,
+      });
+    }
+  }
+
+  handleWorkletMidiLearnStatus(msg) {
+    const bindings = Array.isArray(msg.bindings) ? msg.bindings.map((b) => ({ ...b })) : [];
+    this.midiLearnState = {
+      learning: Boolean(msg.learning),
+      learnTarget: msg.learnTarget || null,
+      bindings,
+    };
+    if (msg.learnedBinding) {
+      if (!this.requestedState.modulation) {
+        this.requestedState.modulation = createDefaultModulationState();
+      }
+      this.requestedState.modulation.midiBindings = bindings.map((b) => ({ ...b }));
+      if (!this.effectiveState.modulation) {
+        this.effectiveState.modulation = createDefaultModulationState();
+      }
+      this.effectiveState.modulation.midiBindings = bindings.map((b) => ({ ...b }));
+    }
+    if (this.callbacks.onMidiLearnStatus) {
+      this.callbacks.onMidiLearnStatus(msg);
     }
   }
 
@@ -933,6 +1070,20 @@ export class SpectralAudioEngine {
     const msgRev = typeof msg.revision === 'number' ? msg.revision : 0;
     if (msgRev > this.effectiveRevision) {
       this.effectiveRevision = msgRev;
+    }
+    const msgModRev = typeof msg.modulationRevision === 'number' ? msg.modulationRevision : 0;
+    if (msgModRev > this.effectiveModulationRevision) {
+      this.effectiveModulationRevision = msgModRev;
+    }
+
+    // A queued factory asset belongs to the latest requested preset and must
+    // be imported only after its STFT configuration has actually been applied.
+    if (this.workletNode && txId > 0 && txId === this.activeTxId) {
+      const pending = Array.from(this._pendingFactoryMemoryImports.values());
+      this._pendingFactoryMemoryImports.clear();
+      for (const entry of pending) {
+        this.workletNode.port.postMessage({ type: 'memoryImport', ...entry });
+      }
     }
 
     if (this.callbacks.onConfigured) {
@@ -1025,7 +1176,7 @@ export class SpectralAudioEngine {
     this.workletNode.port.postMessage(msg);
   }
 
-  _postTransactionalFullState(immutableSnapshot, statePolicy = 'RESET', forceWarmup = false) {
+  _postTransactionalFullState(immutableSnapshot, statePolicy = 'RESET', forceWarmup = false, recallOptions = {}) {
     if (!this.workletNode) return 0;
     const txId = ++this.reconfigTxCounter;
     this.activeTxId = txId;
@@ -1041,11 +1192,24 @@ export class SpectralAudioEngine {
       type: 'fullState',
       transactionId: txId,
       revision,
+      modulationRevision: this.modulationRevision,
       state: immutableSnapshot,
       statePolicy,
+      memoryPolicy: recallOptions.memoryPolicy || 'PRESERVE',
+      transportPolicy: recallOptions.transportPolicy || 'preset',
+      midiBindingsPolicy: recallOptions.midiBindingsPolicy || 'preserve',
       forceWarmup: Boolean(forceWarmup),
     });
     this._armTransactionWatchdog(txId);
+    if (this._pendingMidiLearnArm) {
+      const pending = this._pendingMidiLearnArm;
+      this._pendingMidiLearnArm = null;
+      this.workletNode.port.postMessage({
+        type: 'midiLearnArm',
+        destination: pending.destination,
+        options: pending.options || {},
+      });
+    }
     return txId;
   }
 
@@ -1186,12 +1350,51 @@ export class SpectralAudioEngine {
     return true;
   }
 
-  applyFullState(state, statePolicy = 'RESET') {
+  applyFullState(state, statePolicyOrOptions = 'RESET') {
+    const opts =
+      typeof statePolicyOrOptions === 'string'
+        ? { statePolicy: statePolicyOrOptions }
+        : statePolicyOrOptions || {};
+    const statePolicy = opts.statePolicy || 'RESET';
+    const prevMod = this.requestedState && this.requestedState.modulation
+      ? cloneModulationState(this.requestedState.modulation)
+      : createDefaultModulationState();
+
     // 1. Canonicalize & snapshot immediately (immutable snapshot decouples from later UI mutations!)
     const normalized = this._normalizeStateSnapshot(state);
+    // Keep canonical requestedState.modulation synced (resetting to defaults when loading static preset,
+    // while honoring midiBindingsPolicy/transportPolicy and passing clean preset snapshot to worklet)
+    const dispatchSnapshot = cloneState(normalized);
+    const midiPolicy =
+      opts.midiBindingsPolicy === 'replace' || opts.midiBindingsPolicy === 'merge'
+        ? opts.midiBindingsPolicy
+        : 'preserve';
+    if (!normalized.modulation) {
+      const resetMod = createDefaultModulationState();
+      if (opts.transportPolicy === 'preserve') {
+        resetMod.transport = { ...prevMod.transport };
+      }
+      if (midiPolicy !== 'replace') {
+        resetMod.midiBindings = prevMod.midiBindings.map((b) => ({ ...b }));
+      }
+      normalized.modulation = resetMod;
+    } else if (midiPolicy === 'preserve') {
+      normalized.modulation.midiBindings = prevMod.midiBindings.map((b) => ({ ...b }));
+    } else if (midiPolicy === 'merge') {
+      normalized.modulation.midiBindings = mergeMidiBindingArrays(
+        prevMod.midiBindings,
+        normalized.modulation.midiBindings,
+        opts.midiConflictPolicy || 'incomingWins'
+      );
+    }
+
     this.requestedState = normalized;
     this.lastState = this.requestedState;
     this.stateRevision++;
+    this.modulationRevision++;
+    this._requestedTempoRevision = this.modulationRevision;
+    // A newer full recall supersedes not-yet-dispatched factory assets.
+    this._pendingFactoryMemoryImports.clear();
 
     const nextFft = normalized.global.fftSize;
     const nextOverlap = normalized.global.overlap;
@@ -1211,7 +1414,7 @@ export class SpectralAudioEngine {
 
     // 3. Dispatch immutable snapshot immediately to worklet sample-clock state machine.
     //    Any subsequent setModuleParam / configureStft / setChainOrder arrives AFTER this message.
-    this._postTransactionalFullState(cloneState(normalized), statePolicy, false);
+    this._postTransactionalFullState(dispatchSnapshot, statePolicy, false, opts);
   }
 
   setInputGain(gain) {
@@ -2524,6 +2727,15 @@ export class SpectralAudioEngine {
     const data1 = data[1];
     const data2 = data.length > 2 ? data[2] : 0;
 
+    // M6 Part L: forward platform-independent Normalized Control Event to DSP worklet
+    const normEvent = normalizeRawMidiBytes(
+      data,
+      event && typeof event.timeStamp === 'number' ? event.timeStamp : Date.now()
+    );
+    if (normEvent && this.workletNode) {
+      this.workletNode.port.postMessage({ type: 'midiControlEvent', event: normEvent });
+    }
+
     if (cmd === 0x90 && data2 > 0) {
       // Note On
       if (this.isRunning && this.sidechainSourceType === 'synth') {
@@ -2552,5 +2764,278 @@ export class SpectralAudioEngine {
         if (changed) this.emitVocoderNotesChange();
       }
     }
+  }
+
+  // --- M4 Spectral Memory Bank, Selective Freeze & Infinite Bloom Commands ---
+
+  requestMemoryCapture(slotId, options = {}) {
+    if (!this.workletNode) return false;
+    this.workletNode.port.postMessage({ type: 'memoryCapture', slotId, options });
+    return true;
+  }
+
+  clearMemorySlot(slotId) {
+    if (!this.workletNode) return false;
+    this.workletNode.port.postMessage({ type: 'memoryClear', slotId });
+    return true;
+  }
+
+  renameMemorySlot(slotId, name) {
+    if (!this.workletNode) return false;
+    this.workletNode.port.postMessage({ type: 'memoryRename', slotId, name });
+    return true;
+  }
+
+  copyMemorySlot(fromId, toId) {
+    if (!this.workletNode) return false;
+    this.workletNode.port.postMessage({ type: 'memoryCopy', fromId, toId });
+    return true;
+  }
+
+  importMemoryAsset(slotId, asset, options = {}) {
+    const pendingTx = this.pendingTransactions.get(this.activeTxId);
+    if (options.isFactory && (!this.workletNode || (pendingTx && !pendingTx.applied))) {
+      this._pendingFactoryMemoryImports.set(slotId, {
+        slotId, asset: structuredClone(asset), options: { ...options },
+      });
+      return true;
+    }
+    if (!this.workletNode) return false;
+    this.workletNode.port.postMessage({ type: 'memoryImport', slotId, asset, options });
+    return true;
+  }
+
+  exportMemoryAsset(slotId) {
+    if (!this.workletNode) return false;
+    this.workletNode.port.postMessage({ type: 'memoryExport', slotId });
+    return true;
+  }
+
+  setSelectedMemoryVisSlot(slotId) {
+    if (!this.workletNode) return false;
+    this.workletNode.port.postMessage({ type: 'memorySelectVis', slotId: slotId || null });
+    return true;
+  }
+
+  triggerSelectiveFreezeCapture() {
+    if (!this.workletNode) return false;
+    this.workletNode.port.postMessage({ type: 'selectiveFreezeCapture' });
+    return true;
+  }
+
+  clearBloomMemory() {
+    if (!this.workletNode) return false;
+    this.workletNode.port.postMessage({ type: 'bloomClear' });
+    return true;
+  }
+
+  clearResonatorMemory() {
+    if (!this.workletNode) return false;
+    this.workletNode.port.postMessage({ type: 'resonatorClear' });
+    return true;
+  }
+
+  clearDiffusionReverbMemory() {
+    if (!this.workletNode) return false;
+    this.workletNode.port.postMessage({ type: 'reverbClear' });
+    return true;
+  }
+
+  clearFeedbackMatrixMemory() {
+    if (!this.workletNode) return false;
+    this.workletNode.port.postMessage({ type: 'feedbackMatrixClear' });
+    return true;
+  }
+
+  requestGranulatorSpawn() {
+    if (!this.workletNode) return false;
+    this.workletNode.port.postMessage({ type: 'granulatorSpawn' });
+    return true;
+  }
+
+  clearGranulatorHistory() {
+    if (!this.workletNode) return false;
+    this.workletNode.port.postMessage({ type: 'granulatorClear' });
+    return true;
+  }
+
+  sendLooperCommand(action, options = {}) {
+    if (!this.workletNode) return false;
+    this.workletNode.port.postMessage({ type: 'looperCommand', action, options });
+    return true;
+  }
+
+  captureLooperToMemory(slotId = 'M1') {
+    if (!this.workletNode) return false;
+    this.workletNode.port.postMessage({ type: 'looperCaptureMemory', slotId });
+    return true;
+  }
+
+  exportLooperAsset(options = {}) {
+    if (!this.workletNode) return false;
+    this.workletNode.port.postMessage({ type: 'looperExportAsset', options });
+    return true;
+  }
+
+  importLooperAsset(asset) {
+    if (!this.workletNode) return false;
+    this.workletNode.port.postMessage({ type: 'looperImportAsset', asset });
+    return true;
+  }
+
+  reseedScrambler(seed = undefined) {
+    if (!this.workletNode) return false;
+    this.workletNode.port.postMessage({ type: 'scramblerReseed', seed });
+    return true;
+  }
+
+  // --- M6 Global Transport, Modulation, Macros, Triggers & MIDI Learn ---
+
+  _ensureRequestedModulation() {
+    if (!this.requestedState.modulation || typeof this.requestedState.modulation !== 'object') {
+      this.requestedState.modulation = createDefaultModulationState();
+    }
+    return this.requestedState.modulation;
+  }
+
+  setTransport(payload = {}) {
+    const mod = this._ensureRequestedModulation();
+    if (!mod.transport) mod.transport = createDefaultModulationState().transport;
+    if (payload.action === 'start' || payload.action === 'restart') mod.transport.playing = true;
+    else if (payload.action === 'pause' || payload.action === 'stop') mod.transport.playing = false;
+    if (typeof payload.bpm === 'number' && Number.isFinite(payload.bpm)) {
+      mod.transport.bpm = Math.max(20, Math.min(300, payload.bpm));
+    }
+    if (typeof payload.timeSignatureNumerator === 'number' && Number.isFinite(payload.timeSignatureNumerator)) {
+      mod.transport.timeSignatureNumerator = payload.timeSignatureNumerator;
+    }
+    if (typeof payload.timeSignatureDenominator === 'number' && Number.isFinite(payload.timeSignatureDenominator)) {
+      mod.transport.timeSignatureDenominator = payload.timeSignatureDenominator;
+    }
+    this.stateRevision++;
+    this.modulationRevision++;
+    if (typeof payload.bpm === 'number' && Number.isFinite(payload.bpm)) {
+      this._requestedTempoRevision = this.modulationRevision;
+    }
+    if (!this.workletNode) return true;
+    this.flushPendingParams();
+    this.workletNode.port.postMessage({
+      type: 'transportControl',
+      revision: this.modulationRevision,
+      ...payload,
+    });
+    return true;
+  }
+
+  tapTempo(timestampMs = Date.now(), options = {}) {
+    if (!this.workletNode) return false;
+    this.modulationRevision++;
+    this.workletNode.port.postMessage({
+      type: 'tapTempo',
+      revision: this.modulationRevision,
+      timestampMs,
+      options,
+    });
+    return true;
+  }
+
+  setModulationState(modulation, options = {}) {
+    if (!modulation || typeof modulation !== 'object') return false;
+    const mode = options && options.mode === 'patch' ? 'patch' : 'replace';
+    const current = this._ensureRequestedModulation();
+    const midiPolicy =
+      options.midiBindingsPolicy === 'preserve' ||
+      options.midiBindingsPolicy === 'replace' ||
+      options.midiBindingsPolicy === 'merge'
+        ? options.midiBindingsPolicy
+        : mode === 'patch' && Array.isArray(modulation.midiBindings)
+          ? 'replace'
+          : 'preserve';
+    if (mode === 'patch') {
+      const merged = mergeModulationPatch(current, modulation);
+      if (Array.isArray(modulation.midiBindings)) {
+        if (midiPolicy === 'preserve') {
+          merged.midiBindings = current.midiBindings ? current.midiBindings.map((b) => ({ ...b })) : [];
+        } else if (midiPolicy === 'merge') {
+          merged.midiBindings = mergeMidiBindingArrays(
+            current.midiBindings,
+            modulation.midiBindings,
+            options.midiConflictPolicy || 'incomingWins'
+          );
+        }
+      }
+      this.requestedState.modulation = merged;
+    } else {
+      const next = mergeModulationPatch(createDefaultModulationState(), modulation);
+      if (midiPolicy === 'preserve') {
+        next.midiBindings = current.midiBindings ? current.midiBindings.map((b) => ({ ...b })) : [];
+      } else if (midiPolicy === 'merge') {
+        next.midiBindings = mergeMidiBindingArrays(
+          current.midiBindings,
+          modulation.midiBindings,
+          options.midiConflictPolicy || 'incomingWins'
+        );
+      }
+      this.requestedState.modulation = next;
+    }
+    this.stateRevision++;
+    this.modulationRevision++;
+    if (mode === 'replace' || typeof modulation.transport?.bpm === 'number') {
+      this._requestedTempoRevision = this.modulationRevision;
+    }
+    if (!this.workletNode) return true;
+    this.flushPendingParams();
+    this.workletNode.port.postMessage({
+      type: 'setModulationState',
+      revision: this.modulationRevision,
+      // Keep the canonical merged state for recovery, but never re-import
+      // unrelated LFOs, seeds, or transport settings for a sparse patch.
+      modulation: cloneModulationState(mode === 'patch' ? modulation : this.requestedState.modulation),
+      options: { ...options, mode, midiBindingsPolicy: midiPolicy },
+    });
+    return true;
+  }
+
+  setMacroValue(macroId, value, snap = false) {
+    if (typeof value !== 'number' || !Number.isFinite(value)) return false;
+    const clamped = Math.max(0, Math.min(1, value));
+    const mod = this._ensureRequestedModulation();
+    if (Array.isArray(mod.macros)) {
+      const m = mod.macros.find((x, idx) => x.id === macroId || idx === macroId);
+      if (m) m.value = clamped;
+    }
+    this.stateRevision++;
+    this.modulationRevision++;
+    if (!this.workletNode) return true;
+    this.workletNode.port.postMessage({
+      type: 'setMacroValue',
+      revision: this.modulationRevision,
+      macroId,
+      value: clamped,
+      snap,
+    });
+    return true;
+  }
+
+  triggerManual(routeId = null) {
+    if (!this.workletNode) return false;
+    this.workletNode.port.postMessage({ type: 'triggerManual', routeId });
+    return true;
+  }
+
+  armMidiLearn(destination, options = {}) {
+    if (!this.workletNode) {
+      this._pendingMidiLearnArm = { destination, options };
+      return true;
+    }
+    this.workletNode.port.postMessage({ type: 'midiLearnArm', destination, options });
+    return true;
+  }
+
+  cancelMidiLearn() {
+    this._pendingMidiLearnArm = null;
+    if (!this.workletNode) return true;
+    this.workletNode.port.postMessage({ type: 'midiLearnCancel' });
+    return true;
   }
 }

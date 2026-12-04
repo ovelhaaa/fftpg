@@ -1,0 +1,93 @@
+{
+  "schemaVersion": "m8-1-audition-v1",
+  "generatedAt": "2026-12-03T21:10:00-03:00",
+  "sourceBranch": "m8-0-technical-closure",
+  "sourceCommit": "a7ef075",
+  "note": "Manifesto técnico de candidatos sonoros para audição humana comparativa na M8.1. A aprovação técnica na M8.0 NÃO constitui aprovação musical.",
+  "humanEvaluation": {
+    "status": "pending",
+    "listener": null,
+    "sessionDate": null,
+    "notes": null
+  },
+  "candidates": [
+    {
+      "id": "aud-m81-granulator-norm",
+      "moduleId": "granulator",
+      "title": "Granulator: Normalização Energy vs Legacy vs Coherent",
+      "signals": ["harmonicChords", "percTextureCombo", "vocalLike"],
+      "variants": [
+        { "id": "energy", "label": "Energy (1/sqrt(N) RMS - padrão M8.0)", "params": { "normStrategy": "energy" } },
+        { "id": "legacy", "label": "Legacy (divisor linear)", "params": { "normStrategy": "legacy" } },
+        { "id": "coherent", "label": "Coherent (soma conservativa por fase)", "params": { "normStrategy": "coherent" } }
+      ],
+      "criteria": ["Estabilidade de loudness entre densidades 2-20 grãos/s", "Ausência de bombeamento ao roubar vozes (Release Pool)", "Clareza de ataques em material percussivo"],
+      "humanEvaluation": { "status": "pending", "winnerVariant": null, "notes": null }
+    },
+    {
+      "id": "aud-m81-granulator-phase-pitch",
+      "moduleId": "granulator",
+      "title": "Granulator: Políticas de Fase & Limites de Pitch (+12 / +24 / -12 st)",
+      "signals": ["harmonicChords", "musicalArpStrings", "organFormantChoir"],
+      "variants": [
+        { "id": "phaseLocked", "label": "Phase Locked (reconstruct + IF)", "params": { "phaseMode": "phaseLocked" } },
+        { "id": "independent", "label": "Independent (rotação livre por grão)", "params": { "phaseMode": "independent" } },
+        { "id": "diffuse", "label": "Diffuse (fase aleatória isolada)", "params": { "phaseMode": "diffuse" } }
+      ],
+      "criteria": ["Preservação de altura em +/-7 e +/-12 st", "Naturalidade timbral vs aspereza de formantes sem shift de envelope em +24 st", "Largura estéreo e mono downmix em perfil Compact"],
+      "humanEvaluation": { "status": "pending", "winnerVariant": null, "notes": null }
+    },
+    {
+      "id": "aud-m81-looper-seam-overdub",
+      "moduleId": "looper",
+      "title": "Looper: Seam Crossfade & Overdub (0.5x / Reverse / Ping-Pong)",
+      "signals": ["musicalArpStrings", "harmonicChords", "percTextureCombo"],
+      "variants": [
+        { "id": "vocoder", "label": "Vocoder (IF propagation + seam cosseno)", "params": { "phasePolicy": "vocoder", "overdubMode": "magMix" } },
+        { "id": "complexOverdub", "label": "Overdub Complex (soma vetorial)", "params": { "phasePolicy": "vocoder", "overdubMode": "complex" } },
+        { "id": "energyOverdub", "label": "Overdub Energy (soma quadrática)", "params": { "phasePolicy": "vocoder", "overdubMode": "energy" } }
+      ],
+      "criteria": ["Suavidade da emenda do loop em 1x, 0.5x e Reverse", "Continuidade nos extremos do modo Ping-Pong", "Equilíbrio de timbre em 10+ ciclos de overdub sem limiter"],
+      "humanEvaluation": { "status": "pending", "winnerVariant": null, "notes": null }
+    },
+    {
+      "id": "aud-m81-smear-phase-kernel",
+      "moduleId": "smear",
+      "title": "Smear: CoherentSpread vs Diffuse vs PreserveInput & Kernel",
+      "signals": ["harmonicChords", "percTextureCombo", "organFormantChoir"],
+      "variants": [
+        { "id": "coherentGaussian", "label": "CoherentSpread + Gaussian (Bounded Energy)", "params": { "phaseMode": "coherentSpread", "kernel": "gaussian", "energyPolicy": "bounded" } },
+        { "id": "preserveGaussian", "label": "PreserveInput + Gaussian (Bounded Energy)", "params": { "phaseMode": "preserveInput", "kernel": "gaussian", "energyPolicy": "bounded" } },
+        { "id": "diffuseTriangle", "label": "Diffuse + Triangle (Exact Energy)", "params": { "phaseMode": "diffuse", "kernel": "triangle", "energyPolicy": "exact" } }
+      ],
+      "criteria": ["Continuidade perto de freqWidth -> 0", "Preservação de transientes com Time Width ativo", "Ausência de aspereza fásica (phasiness) vs textura vítrea desejada"],
+      "humanEvaluation": { "status": "pending", "winnerVariant": null, "notes": null }
+    },
+    {
+      "id": "aud-m81-scrambler-phase-evolution",
+      "moduleId": "scrambler",
+      "title": "Scrambler: BinLock vs Continuous vs Diffuse & Kaleidoscope",
+      "signals": ["harmonicChords", "musicalArpStrings", "percTextureCombo"],
+      "variants": [
+        { "id": "binLockLog", "label": "BinLock + BandShuffle Log", "params": { "phaseMode": "binLock", "mode": "bandShuffle", "groupingMode": "logBands" } },
+        { "id": "continuousLog", "label": "Continuous + HarmonicSwap", "params": { "phaseMode": "continuous", "mode": "harmonicSwap", "groupingMode": "logBands" } },
+        { "id": "kaleidoscope", "label": "Kaleidoscope + Evolution Sync 1/4", "params": { "phaseMode": "diffuse", "mode": "kaleidoscope", "evolution": "sync" } }
+      ],
+      "criteria": ["Transições suavizadas em trocas de mapa sincronizadas", "Preservação tonal vs caráter glitch", "Cobertura completa de registros em FFT 4096"],
+      "humanEvaluation": { "status": "pending", "winnerVariant": null, "notes": null }
+    },
+    {
+      "id": "aud-m81-harmonizer-voicing-formants",
+      "moduleId": "harmonizer",
+      "title": "Harmonizer: PeakLock vs FormantPreserve em Vozes & Baixo",
+      "signals": ["organFormantChoir", "harmonicChords", "musicalArpStrings"],
+      "variants": [
+        { "id": "peakFormant", "label": "PeakLock + Formant Preserve = 1.0", "params": { "phaseLock": "peakLock", "formantPreserve": 1.0 } },
+        { "id": "peakRaw", "label": "PeakLock + Formant Preserve = 0.0", "params": { "phaseLock": "peakLock", "formantPreserve": 0.0 } },
+        { "id": "trueStereoChoir", "label": "TrueStereo Chord Stack (Major)", "params": { "mode": "chordStack", "chordPreset": "major", "stereoMode": "trueStereo" } }
+      ],
+      "criteria": ["Clareza em acordes polifônicos e colisão de picos descendentes", "Qualidade em registro grave (< 150 Hz) conforme FFT Size", "Imagem estéreo e suavidade em Pitch Glide"],
+      "humanEvaluation": { "status": "pending", "winnerVariant": null, "notes": null }
+    }
+  ]
+}

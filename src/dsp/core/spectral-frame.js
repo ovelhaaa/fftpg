@@ -61,8 +61,10 @@ export function createSpectralFrameContext(config) {
     magR,
     phaseR,
     sidechain: {
+      required: false,
       connected: false,
       valid: false,
+      silent: true,
       frameIndex: -1,
       mag: scMag,
       phase: scPhase,
@@ -85,7 +87,9 @@ export function resetSpectralFrameBuffers(frame) {
   frame.phaseR.fill(0);
   frame.sidechain.mag.fill(0);
   frame.sidechain.phase.fill(0);
+  frame.sidechain.required = false;
   frame.sidechain.connected = false;
   frame.sidechain.valid = false;
+  frame.sidechain.silent = true;
   frame.sidechain.frameIndex = -1;
 }

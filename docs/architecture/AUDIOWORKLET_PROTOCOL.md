@@ -37,3 +37,11 @@ O `SpectralAudioEngine` mantém a fonte única de verdade da sessão:
 
 Estados explícitos em `ENGINE_STATES`: `IDLE`, `STARTING`, `RUNNING`, `STOPPING`, `FAILED`, `RECOVERING`.
 - `onprocessorerror` desconecta e descarta o nó quebrado imediatamente (`_detachAndDisposeWorkletNode()`), executa **no máximo 1 tentativa automática** (`autoRecoveryAttempted`), prefere substituição leve do `AudioWorkletNode` preservando `MediaStream`/buffers decodificados, restaura `requestedState` com `forceWarmup: true` e oferece botão manual **Recuperar Motor DSP** em caso de falha persistente.
+
+## 6. Modulação, Causalidade de `modulationAck` e Compilação em Staging (M6.1/M7)
+
+- **Separação solicitado vs aplicado**: `SpectralAudioEngine` mantém `modulationRevision` (última intenção enviada) e `effectiveModulationRevision` (última revisão aplicada e confirmada pelo worklet). Ambas permanecem monotônicas entre recalls e reinicializações/recuperações.
+- **Descarte de ACKs antigos e tratamento de rejeições**: `handleWorkletModulationAck()` descarta ACKs fora de ordem (`revision > 0 && revision < effectiveModulationRevision`), marca `isLatestRequested` comparando com `modulationRevision` e expõe `ok`/`status`/`error`. A UI (`src/main.js`) só sincroniza controles interativos quando `isLatestRequested === true`, evitando reversão de sliders durante arrastes rápidos, e exibe aviso sem corromper o estado aplicado em caso de `rejected`.
+- **Operações no AudioWorklet durante mudanças de configuração de modulação**:
+  - Ao receber `setModulationState`, `fullState` ou mutações control-rate de Macros, o worklet importa configurações, valida limites de capacidade (`32` rotas, `64` entradas compiladas, `16` mod-of-mod, `32` destinos), executa `stageCompileIfDirty()` e `compile()` fora do laço de amostras e restaura destinos removidos via `restoreDroppedDestinations()`.
+  - Caso rotas sejam modificadas manualmente sem staging prévio, `processStereoStftFrame()` executa apenas a troca de plano preparada (`_stagedPlan`) ou recompila de forma delimitada aos limites de capacidade, mantendo zero alocações no estado estacionário por frame.

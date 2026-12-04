@@ -21,6 +21,7 @@
       href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap"
       rel="stylesheet"
     />
+    <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><rect width='16' height='16' rx='3' fill='%231e222a'/><path d='M2 11 L6 4 L10 9 L14 3' stroke='%23f97316' stroke-width='2' fill='none'/></svg>" />
     <link rel="stylesheet" href="/src/style.css" />
   </head>
   <body data-audio-state="idle">
@@ -49,6 +50,7 @@
 
         <button type="button" id="btn-export-json" class="nav-action-btn">Exportar JSON</button>
         <button type="button" id="btn-import-json" class="nav-action-btn">Importar JSON</button>
+        <button type="button" id="btn-open-manual" class="nav-action-btn" title="Abrir Guia Interativo em Português">? Manual</button>
         <a href="./audition.html" id="link-audition-lab" class="nav-action-btn">Audition Lab</a>
         <input
           type="file"
@@ -82,6 +84,8 @@
         </button>
       </div>
     </header>
+
+    <section id="transport-bar" class="transport-bar" aria-label="Transport Global e Andamento Musical"></section>
 
     <div id="status-banner" class="status-banner" role="status" aria-live="polite" hidden>
       <span id="status-banner-text"></span>
@@ -557,6 +561,69 @@
             </div>
           </dl>
         </section>
+
+        <!-- M4 Shared Spectral Memory Bank (M1..M8) -->
+        <section class="panel" id="panel-memory-bank" aria-labelledby="heading-memory-bank">
+          <div class="panel-header">
+            <h2 id="heading-memory-bank" class="panel-title">Spectral Memory Bank</h2>
+            <span id="mem-bank-status" class="panel-meta mono-readout">0/8 · 0 B</span>
+          </div>
+
+          <div class="mem-capture-grid">
+            <div class="m3-select-row">
+              <label class="control-label" for="mem-capture-point">Ponto de Captura</label>
+              <select id="mem-capture-point">
+                <option value="inputA">Input A (Pré-FX)</option>
+                <option value="inputB">Input B (Sidechain)</option>
+                <option value="output">Output (Pós-FX)</option>
+              </select>
+            </div>
+            <div class="m3-select-row">
+              <label class="control-label" for="mem-capture-mode">Modo</label>
+              <select id="mem-capture-mode">
+                <option value="instant">Instant</option>
+                <option value="avgMag">Avg Magnitude</option>
+                <option value="avgPower">Avg Power</option>
+                <option value="peak">Peak Hold</option>
+              </select>
+            </div>
+            <div class="m3-select-row">
+              <label class="control-label" for="mem-capture-repr">Representação</label>
+              <select id="mem-capture-repr">
+                <option value="magnitude">Magnitude</option>
+                <option value="envelope">Envelope</option>
+                <option value="complex">Complex</option>
+                <option value="coherentFreeze">Coherent Freeze</option>
+              </select>
+            </div>
+            <div class="m3-select-row">
+              <label class="control-label" for="mem-capture-chan">Canal</label>
+              <select id="mem-capture-chan">
+                <option value="stereoEnergyMean">Stereo Energy</option>
+                <option value="stereoMagMean">Stereo Mag</option>
+                <option value="left">Left</option>
+                <option value="right">Right</option>
+                <option value="stereoIndependent">Stereo Indep.</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="control-row">
+            <div class="control-label-row">
+              <label class="control-label" for="mem-capture-dur">Duração (Avg/Peak)</label>
+              <span id="val-mem-dur" class="control-value">0.5 s</span>
+            </div>
+            <input type="range" id="mem-capture-dur" class="lab-slider" min="0.1" max="5.0" step="0.1" value="0.5" />
+          </div>
+
+          <div id="mem-slots-list" class="mem-slots-list" aria-label="Slots de memória espectral M1 a M8"></div>
+
+          <div class="control-btn-row" style="margin-top: 6px;">
+            <button type="button" id="btn-mem-export" class="btn-sm" title="Exporta o slot selecionado como JSON">Exportar Slot</button>
+            <button type="button" id="btn-mem-import" class="btn-sm" title="Importa JSON para o slot selecionado">Importar Slot</button>
+            <input type="file" id="input-mem-import" accept=".json,application/json" hidden />
+          </div>
+        </section>
       </aside>
 
       <!-- Main Stage: Interactive Canvas + Signal Flow + Modular Rack -->
@@ -569,6 +636,8 @@
                 <span class="legend-item legend-pre">Pré-FX</span>
                 <span class="legend-sep" aria-hidden="true">·</span>
                 <span class="legend-item legend-post">Pós-FX</span>
+                <span class="legend-sep" aria-hidden="true">·</span>
+                <span id="legend-sc-b" class="legend-item legend-sc" title="Sobreposição do espectro Sidechain B (reutiliza a FFT compartilhada)">B: inativo</span>
               </div>
             </div>
 
@@ -593,6 +662,16 @@
                   Waterfall
                 </button>
               </div>
+
+              <button
+                type="button"
+                id="btn-toggle-sc-overlay"
+                class="btn-sm is-accent-active"
+                aria-pressed="true"
+                title="Exibir ou ocultar o espectro do Sidechain B sobreposto"
+              >
+                Ver B
+              </button>
 
               <span class="canvas-toolbar-sep" aria-hidden="true"></span>
 
@@ -669,7 +748,11 @@
           <div id="signal-flow-chain" class="flow-chain"></div>
         </div>
 
-        <!-- Reorderable 9-Module Spectral Rack (3x3 Desktop Grid) -->
+        <!-- M6.1 Performance Macros & Collapsible Modulation Lab -->
+        <section id="performance-macros" class="macros-panel" aria-label="Macros de Performance"></section>
+        <section id="modulation-lab" class="mod-lab" aria-label="Modulation Lab"></section>
+
+        <!-- Reorderable 19-Module Spectral Rack -->
         <div class="rack-header">
           <h2 class="panel-title">Cadeia Modular Espectral</h2>
           <span class="panel-meta">Arraste qualquer módulo pela alça ⋮⋮ para reordenar sem interromper o áudio</span>
@@ -683,6 +766,9 @@
         ></div>
       </section>
     </main>
+
+    <div id="manual-backdrop" class="manual-backdrop" hidden></div>
+    <aside id="manual-drawer" class="manual-drawer" hidden aria-label="Guia Interativo do Usuário"></aside>
 
     <script type="module" src="/src/main.js"></script>
   </body>

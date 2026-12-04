@@ -16,6 +16,23 @@ export function clamp(v, min, max) {
   return v < min ? min : v > max ? max : v;
 }
 
+/**
+ * Returns `Number(val)` when explicitly provided and finite (preserving 0),
+ * otherwise returns `fallback`. Eliminates `Number(x) || default` bugs on 0.
+ */
+export function finiteOr(val, fallback) {
+  if (val === undefined || val === null || val === '') return fallback;
+  const n = Number(val);
+  return Number.isFinite(n) ? n : fallback;
+}
+
+/**
+ * Checks whether a JS number remains finite after IEEE-754 Float32 rounding.
+ */
+export function isFiniteFloat32(val) {
+  return typeof val === 'number' && Number.isFinite(val) && Number.isFinite(Math.fround(val));
+}
+
 export function wrapPhase(p) {
   if (!Number.isFinite(p)) return 0;
   let x = p;
@@ -23,6 +40,40 @@ export function wrapPhase(p) {
     x = x - TWO_PI * Math.round(x / TWO_PI);
   }
   return x;
+}
+
+/**
+ * Converts instantaneous frequency from radians/hop (Timeline convention)
+ * to radians/sample (Memory Bank convention).
+ */
+export function radPerHopToRadPerSample(omegaHop, hopSize) {
+  if (!Number.isFinite(omegaHop) || !Number.isFinite(hopSize) || hopSize <= 0) return 0;
+  return omegaHop / hopSize;
+}
+
+/**
+ * Converts instantaneous frequency from radians/sample (Memory Bank convention)
+ * to radians/hop (Timeline convention).
+ */
+export function radPerSampleToRadPerHop(omegaSample, hopSize) {
+  if (!Number.isFinite(omegaSample) || !Number.isFinite(hopSize) || hopSize <= 0) return 0;
+  return omegaSample * hopSize;
+}
+
+/**
+ * Resolves a finite instantaneous frequency value without treating 0 as falsy.
+ */
+export function resolveValidIf(val, fallback = 0) {
+  return Number.isFinite(val) ? val : fallback;
+}
+
+/**
+ * Enforces real-valued bin phase (0 or PI) for DC (k = 0) and Nyquist (k = N/2).
+ */
+export function enforceRealBinPhase(phase) {
+  if (!Number.isFinite(phase)) return 0;
+  const wrapped = wrapPhase(phase);
+  return Math.abs(wrapped) > HALF_PI ? Math.PI : 0;
 }
 
 /**

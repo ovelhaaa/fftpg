@@ -9,6 +9,7 @@ import { TWO_PI, HALF_PI, QUARTER_PI, SQRT2, NUM_BANDS, clamp } from '../core/ma
 import { MODULE_PARAM_SPECS } from '../registry/parameter-schema.js';
 import { SPECTRAL_REPRESENTATIONS } from '../core/spectral-frame.js';
 import { STATE_POLICIES } from '../runtime/state-lifecycle.js';
+import { divisionToBeats } from '../modulation/transport.js';
 
 const F32 = Float32Array.BYTES_PER_ELEMENT;
 
@@ -135,10 +136,21 @@ export function applyPanChannel(mag, numBins, chState, chIndex, state, parameter
 
   if (parameters.mode === 'drift') {
     if (isLeft && advanceDrift) {
-      const rateHz = clamp(Number(parameters.rate) || 0.25, 0.05, 2.0);
-      state.persistent.panDriftPhase += TWO_PI * rateHz * (state.meta.hopSize / state.meta.sampleRate);
-      if (state.persistent.panDriftPhase >= TWO_PI) {
-        state.persistent.panDriftPhase -= TWO_PI * Math.floor(state.persistent.panDriftPhase / TWO_PI);
+      if (parameters.syncMode === 'sync' && context && context.transport) {
+        const t = context.transport;
+        const divBeats = divisionToBeats(
+          parameters.syncDivision || '1/4',
+          t.timeSignatureNumerator,
+          t.timeSignatureDenominator
+        );
+        const cyc = divBeats > 0 ? t.beatPosition / divBeats : 0;
+        state.persistent.panDriftPhase = (cyc - Math.floor(cyc)) * TWO_PI;
+      } else {
+        const rateHz = clamp(Number(parameters.rate) || 0.25, 0.05, 2.0);
+        state.persistent.panDriftPhase += TWO_PI * rateHz * (state.meta.hopSize / state.meta.sampleRate);
+        if (state.persistent.panDriftPhase >= TWO_PI) {
+          state.persistent.panDriftPhase -= TWO_PI * Math.floor(state.persistent.panDriftPhase / TWO_PI);
+        }
       }
 
       const basePhase = state.persistent.panDriftPhase;

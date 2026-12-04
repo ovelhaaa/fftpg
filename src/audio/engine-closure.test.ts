@@ -10,7 +10,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { SpectralAudioEngine, ENGINE_STATES } from './engine.js';
 import { createSpectralLabWorkletProcessorClass } from '../dsp/worklet-loader.js';
-import { FACTORY_PRESETS, cloneState, createDefaultState } from '../dsp/presets.js';
+import { FACTORY_PRESETS, cloneState, createDefaultState, buildFactoryMemoryAsset } from '../dsp/presets.js';
 
 function createMockWebAudioHarness(options: {
   sampleRate?: number;
@@ -611,3 +611,261 @@ test('M2.0 Sec 8: configureStft rejects invalid fftSize, overlap, and windowType
   }
 });
 
+test('M6.1 Sec 75: Pre-start modulation buffering, causal ACKs, Replace vs Patch, MIDI Learn, and visual telemetry', async () => {
+  const harness = createMockWebAudioHarness();
+  const acks: any[] = [];
+  const learnMsgs: any[] = [];
+  const telemetries: any[] = [];
+  const engine = new SpectralAudioEngine({
+    AudioContextClass: harness.AudioContextClass,
+    AudioWorkletNodeClass: harness.AudioWorkletNodeClass,
+    createWorkletBlobUrl: harness.createWorkletBlobUrl,
+    onModulationAck: (m: any) => acks.push(m),
+    onMidiLearnStatus: (m: any) => learnMsgs.push(m),
+    onModulationTelemetry: (t: any) => telemetries.push(t),
+  });
+
+  try {
+    // 1. Pre-start buffering BEFORE start() must NOT drop edits
+    engine.setTransport({ bpm: 135, playing: true });
+    engine.setMacroValue('macro1', 0.75, true);
+    engine.setModulationState(
+      {
+        lfos: [{ id: 'lfo1', enabled: true, waveform: 'triangle', rateMode: 'sync', division: '1/8' }],
+        routes: [{ id: 'r_pre', enabled: true, sourceId: 'lfo1', destinationId: 'delay.mix', depth: 0.4 }],
+      },
+      { mode: 'patch' }
+    );
+    assert.equal((engine.requestedState as any).modulation.transport.bpm, 135);
+    assert.equal((engine.requestedState as any).modulation.macros[0].value, 0.75);
+
+    await engine.start();
+    const node = harness.createdNodes[0];
+    node.pumpBlocks(16);
+
+    assert.equal(node.processor.engine.transport.bpm, 135, 'Buffered BPM must apply on start()');
+    assert.equal(node.processor.engine.modulationMatrix.routes.length, 1, 'Buffered route must compile on start()');
+    assert.ok(telemetries.length >= 1, 'Telemetry must emit on spectrum frame cadence');
+
+    // 2. Patch preserves unrelated modulation fields & routes
+    engine.setModulationState({ transport: { bpm: 142 } }, { mode: 'patch' });
+    node.pumpBlocks(8);
+    assert.equal(node.processor.engine.transport.bpm, 142);
+    assert.equal(node.processor.engine.modulationMatrix.routes.length, 1);
+
+    // 3. Replace clears previous routes cleanly
+    engine.setModulationState({ transport: { bpm: 120 }, routes: [] }, { mode: 'replace' });
+    node.pumpBlocks(8);
+    assert.equal(node.processor.engine.modulationMatrix.routes.length, 0);
+    assert.ok(acks.length >= 2);
+
+    // 4. MIDI Learn lifecycle via worklet messages
+    engine.armMidiLearn('macro2', { mode: 'continuous' });
+    node.pumpBlocks(4);
+    assert.ok(learnMsgs.some((m) => m.learning && m.learnTarget === 'macro2'));
+    engine.cancelMidiLearn();
+    node.pumpBlocks(4);
+    assert.equal(learnMsgs[learnMsgs.length - 1].learning, false);
+  } finally {
+    await engine.stop();
+  }
+});
+
+test('M7 Part A Sec 6: modulationAck causal ordering prevents stale ACKs, protects rapid sliders, handles rejections, and survives recall & restart', async () => {
+  const harness = createMockWebAudioHarness();
+  const acks: any[] = [];
+  const engine = new SpectralAudioEngine({
+    AudioContextClass: harness.AudioContextClass,
+    AudioWorkletNodeClass: harness.AudioWorkletNodeClass,
+    createWorkletBlobUrl: harness.createWorkletBlobUrl,
+    onModulationAck: (m: any) => acks.push(m),
+  });
+
+  try {
+    await engine.start();
+    const node = harness.createdNodes[0];
+    node.pumpBlocks(8);
+
+    // 1. Rapid macro slider burst: hold worklet messages briefly to simulate out-of-order ACK delivery
+    const origPost = node.port.postMessage.bind(node.port);
+    const heldMsgs: any[] = [];
+    node.port.postMessage = (m: any) => { heldMsgs.push(m); };
+
+    engine.setMacroValue('macro1', 0.25, true);
+    const rev1 = engine.modulationRevision;
+    engine.setMacroValue('macro1', 0.55, true);
+    const rev2 = engine.modulationRevision;
+    engine.setMacroValue('macro1', 0.85, true);
+    const rev3 = engine.modulationRevision;
+    assert.ok(rev3 > rev2 && rev2 > rev1);
+    node.port.postMessage = origPost;
+
+    // Simulate out-of-order ACK delivery: rev2 arrives first, then stale rev1 arrives, then rev3
+    acks.length = 0;
+    const reqMod = () => (engine.requestedState as any).modulation;
+    const effMod = () => (engine.effectiveState as any).modulation;
+    const modClone = (v: number) => ({
+      ...reqMod(),
+      macros: reqMod().macros.map((m: any, idx: number) => (idx === 0 ? { ...m, value: v } : m)),
+    });
+    engine.handleWorkletModulationAck({
+      type: 'modulationAck',
+      revision: rev2,
+      status: 'applied',
+      kind: 'setMacroValue',
+      modulation: modClone(0.55),
+    });
+    assert.equal(engine.effectiveModulationRevision, rev2);
+    assert.equal(reqMod().macros[0].value, 0.85, 'Latest requested slider value must NOT be reverted by earlier ACK');
+    assert.equal(acks.length, 1);
+    assert.equal(acks[0].isLatestRequested, false, 'rev2 ACK must signal it is not the latest requested revision');
+
+    // Stale rev1 (< effectiveModulationRevision rev2) must be completely dropped
+    engine.handleWorkletModulationAck({
+      type: 'modulationAck',
+      revision: rev1,
+      status: 'applied',
+      kind: 'setMacroValue',
+      modulation: modClone(0.25),
+    });
+    assert.equal(engine.effectiveModulationRevision, rev2);
+    assert.equal(effMod().macros[0].value, 0.55, 'Stale rev1 ACK must NOT overwrite newer rev2 effective state');
+    assert.equal(acks.length, 1, 'Stale ACK must not trigger UI callback');
+
+    // Final rev3 arrives -> converges and marks isLatestRequested=true
+    engine.handleWorkletModulationAck({
+      type: 'modulationAck',
+      revision: rev3,
+      status: 'applied',
+      kind: 'setMacroValue',
+      modulation: modClone(0.85),
+    });
+    assert.equal(engine.effectiveModulationRevision, rev3);
+    assert.equal(effMod().macros[0].value, 0.85);
+    assert.equal(acks.length, 2);
+    assert.equal(acks[1].isLatestRequested, true);
+
+    // 2. Rejected ACK preserves applied effectiveState and surfaces rejection cleanly
+    const prevEffBpm = effMod().transport.bpm;
+    engine.modulationRevision++;
+    const rejRev = engine.modulationRevision;
+    engine.handleWorkletModulationAck({
+      type: 'modulationAck',
+      revision: rejRev,
+      status: 'rejected',
+      kind: 'transportControl',
+      reason: 'Invalid transport parameters',
+      modulation: effMod(),
+    });
+    assert.equal(engine.effectiveModulationRevision, rev3, 'Rejected ACK must not advance effectiveModulationRevision');
+    assert.equal(effMod().transport.bpm, prevEffBpm);
+    assert.equal(acks[acks.length - 1].ok, false);
+    assert.equal(acks[acks.length - 1].status, 'rejected');
+
+    // 3. Revision monotonicity across preset recall & stop/start restart
+    const preset = FACTORY_PRESETS.find((p) => p.id === 'm61-pulse-gate-shimmer')!;
+    engine.applyFullState(cloneState(preset.state));
+    node.pumpBlocks(16);
+    const revAfterRecall = engine.modulationRevision;
+    assert.ok(revAfterRecall > rev3, 'Preset recall must keep modulationRevision strictly monotonic');
+    assert.equal(engine.effectiveModulationRevision, revAfterRecall);
+
+    await engine.stop();
+    await engine.start();
+    const node2 = harness.createdNodes[harness.createdNodes.length - 1];
+    node2.pumpBlocks(16);
+    engine.setTransport({ bpm: 132 });
+    node2.pumpBlocks(4);
+    assert.ok(engine.modulationRevision > revAfterRecall, 'modulationRevision must survive stop/start restart monotonically');
+    assert.equal(engine.effectiveModulationRevision, engine.modulationRevision);
+  } finally {
+    await engine.stop();
+  }
+});
+
+
+
+// PR #2 Codex review regressions: exercise the real DSP through the mock port.
+test('PR #2: deferred factory assets load on first start and never replace personal memories', async () => {
+  const harness = createMockWebAudioHarness();
+  const engine = new SpectralAudioEngine({
+    AudioContextClass: harness.AudioContextClass,
+    AudioWorkletNodeClass: harness.AudioWorkletNodeClass,
+    createWorkletBlobUrl: harness.createWorkletBlobUrl,
+  });
+  try {
+    const organ = FACTORY_PRESETS.find(p => p.id === 'organ-imprint')!;
+    const ghost = FACTORY_PRESETS.find(p => p.id === 'harmonic-ghost')!;
+    engine.applyFullState(cloneState(organ.state));
+    assert.equal(engine.importMemoryAsset('M1', buildFactoryMemoryAsset('organEnvelope'), { isFactory: true }), true);
+    // Superseding a preset before startup must cancel its deferred imports.
+    engine.applyFullState(cloneState(ghost.state));
+    const asset = buildFactoryMemoryAsset('harmonicChordMask', ghost.state.global.fftSize, 48000);
+    assert.equal(engine.importMemoryAsset('M2', asset, { isFactory: true }), true);
+    await engine.start();
+    const node = harness.createdNodes[0];
+    node.pumpBlocks(32);
+    const dsp = node.processor.engine;
+    assert.equal(dsp.getMemoryBankSummary().slots.find((s: any) => s.id === 'M1').occupied, false);
+    assert.equal(dsp.getMemoryBankSummary().slots.find((s: any) => s.id === 'M2').isFactory, true);
+    assert.equal(dsp.importMemoryAsset('M2', asset, {}).ok, true);
+    const revision = dsp.getMemoryBankSummary().slots.find((s: any) => s.id === 'M2').revision;
+    engine.importMemoryAsset('M2', buildFactoryMemoryAsset('organEnvelope'), { isFactory: true });
+    node.pumpBlocks(8);
+    const slot = dsp.getMemoryBankSummary().slots.find((s: any) => s.id === 'M2');
+    assert.equal(slot.isFactory, false);
+    assert.equal(slot.revision, revision);
+  } finally {
+    await engine.stop();
+  }
+});
+
+test('PR #2: tapped tempo is canonical, sparse patches preserve one-shot LFO and newer BPM wins', async () => {
+  const harness = createMockWebAudioHarness();
+  const engine = new SpectralAudioEngine({
+    AudioContextClass: harness.AudioContextClass,
+    AudioWorkletNodeClass: harness.AudioWorkletNodeClass,
+    createWorkletBlobUrl: harness.createWorkletBlobUrl,
+  });
+  try {
+    await engine.start();
+    const node = harness.createdNodes[0];
+    node.pumpBlocks(16);
+    engine.setTransport({ action: 'pause' });
+    node.pumpBlocks(4);
+    assert.equal(node.processor.engine.transport.playing, false);
+    engine.setTransport({ action: 'start' });
+    node.pumpBlocks(4);
+    assert.equal(node.processor.engine.transport.playing, true);
+    engine.tapTempo(1000);
+    engine.tapTempo(1400);
+    node.pumpBlocks(4);
+    assert.equal(node.processor.engine.transport.bpm, 150);
+    assert.equal((engine.requestedState as any).modulation.transport.bpm, 150);
+    engine.setModulationState({ lfos: [{ id: 'lfo1', enabled: true, rateMode: 'oneShot', rateHz: 0.1 }] }, { mode: 'patch' });
+    node.pumpBlocks(4);
+    const lfoEngine = node.processor.engine.lfoEngine;
+    lfoEngine.triggerLfo('lfo1');
+    assert.equal(lfoEngine.getLfo('lfo1').oneShotState, 'running');
+    const origPost = node.port.postMessage.bind(node.port);
+    const messages: any[] = [];
+    node.port.postMessage = (msg: any) => { messages.push(msg); origPost(msg); };
+    const patch = { routes: [] };
+    engine.setModulationState(patch, { mode: 'patch' });
+    node.pumpBlocks(4);
+    assert.deepEqual(messages.find(m => m.type === 'setModulationState').modulation, patch);
+    assert.equal(lfoEngine.getLfo('lfo1').oneShotState, 'running');
+    assert.equal(node.processor.engine.transport.bpm, 150);
+    const tappedRev = engine.modulationRevision;
+    engine.setTransport({ bpm: 110 });
+    node.pumpBlocks(4);
+    engine.handleWorkletModulationAck({
+      revision: tappedRev, kind: 'tapTempo', ok: true,
+      modulation: { ...(engine.requestedState as any).modulation, transport: { bpm: 150 } },
+    });
+    assert.equal((engine.requestedState as any).modulation.transport.bpm, 110);
+    assert.equal(node.processor.engine.transport.bpm, 110);
+  } finally {
+    await engine.stop();
+  }
+});

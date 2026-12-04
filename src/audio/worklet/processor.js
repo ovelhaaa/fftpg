@@ -88,11 +88,19 @@ export function createSpectralLabWorkletProcessorClass(BaseAudioWorkletProcessor
         type: 'spectrum',
         pre: frame.pre,
         post: frame.post,
+        sc: frame.sc,
+        mem: frame.mem,
+        memSlotId: frame.memSlotId,
+        scValid: frame.scValid,
+        scConnected: frame.scConnected,
+        scRequired: frame.scRequired,
         fftSize: frame.fftSize,
         sampleRate: frame.sampleRate,
         peakIn: frame.peakIn,
         peakOut: frame.peakOut,
         peakSc: frame.peakSc,
+        memoryBank: this.engine.getMemoryBankSummary(),
+        modulationTelemetry: this.engine.getModulationTelemetrySnapshot(),
       });
     }
   };

@@ -20,15 +20,15 @@ const SPEC_DB_MAX = 6;
 const WF_SLICE_PX = 2;
 
 /**
- * Builds a 256-entry scientific colormap LUT:
- * Deep obsidian (#07090e) -> Indigo (#1e1b4b) -> Cyan (#22d3ee) -> Amber (#f59e0b) -> Warm peak white (#fef3c7)
+ * Builds a 256-entry charcoal-amber-orange scientific colormap LUT:
+ * Deep charcoal (#171a21) -> Warm slate (#383e4e) -> Burnt orange (#c2410c) -> Bright orange (#f97316) -> Warm peak gold (#fef3c7)
  */
 function buildWaterfallLut() {
   const stops = [
-    { pos: 0.0, r: 7, g: 9, b: 14 },
-    { pos: 0.24, r: 30, g: 27, b: 75 },
-    { pos: 0.56, r: 34, g: 211, b: 238 },
-    { pos: 0.84, r: 245, g: 158, b: 11 },
+    { pos: 0.0, r: 23, g: 26, b: 33 },
+    { pos: 0.24, r: 56, g: 62, b: 78 },
+    { pos: 0.56, r: 194, g: 65, b: 12 },
+    { pos: 0.84, r: 249, g: 115, b: 22 },
     { pos: 1.0, r: 254, g: 243, b: 199 },
   ];
 
@@ -86,6 +86,13 @@ export class SpectrumCanvas {
     this.visPoints = 256;
     this.preDb = new Float32Array(this.visPoints).fill(SPEC_DB_MIN);
     this.postDb = new Float32Array(this.visPoints).fill(SPEC_DB_MIN);
+    this.scDb = new Float32Array(this.visPoints).fill(SPEC_DB_MIN);
+    this.memDb = new Float32Array(this.visPoints).fill(SPEC_DB_MIN);
+    this.showSidechainB = true;
+    this.scValid = false;
+    this.scRequired = false;
+    this.memValid = false;
+    this.memSlotId = null;
     this.isAudioActive = false;
 
     // Dedicated offscreen Waterfall spectrogram canvas + 256-color LUT
@@ -153,7 +160,7 @@ export class SpectrumCanvas {
     this.wfCanvas.height = h;
 
     if (this.wfCtx) {
-      this.wfCtx.fillStyle = '#07090e';
+      this.wfCtx.fillStyle = '#171a21';
       this.wfCtx.fillRect(0, 0, w, h);
       if (prevSnapshot) {
         this.wfCtx.drawImage(prevSnapshot, 0, 0, prevSnapshot.width, prevSnapshot.height, 0, 0, w, h);
@@ -201,7 +208,14 @@ export class SpectrumCanvas {
     if (!active) {
       this.preDb.fill(SPEC_DB_MIN);
       this.postDb.fill(SPEC_DB_MIN);
+      this.scDb.fill(SPEC_DB_MIN);
+      this.scValid = false;
     }
+    this.dirty = true;
+  }
+
+  setShowSidechainB(enabled) {
+    this.showSidechainB = Boolean(enabled);
     this.dirty = true;
   }
 
@@ -284,8 +298,13 @@ export class SpectrumCanvas {
    * Maps incoming FFT linear magnitude bins into 256 logarithmic display points.
    */
   pushSpectrumFrame(msg) {
-    const { pre, post, fftSize, sampleRate } = msg;
+    const { pre, post, sc, mem, memSlotId, scValid, scRequired, fftSize, sampleRate } = msg;
     if (!pre || !post || !fftSize || !sampleRate) return;
+
+    this.scValid = Boolean(sc && scValid);
+    this.scRequired = Boolean(scRequired);
+    this.memValid = Boolean(mem);
+    this.memSlotId = memSlotId || null;
 
     const numBins = pre.length;
     const binHz = sampleRate / fftSize;
@@ -302,6 +321,8 @@ export class SpectrumCanvas {
 
       let prePeak = 0;
       let postPeak = 0;
+      let scPeak = 0;
+      let memPeak = 0;
       if (k0 === k1) {
         const exactBin = f0 / binHz;
         const lo = Math.max(0, Math.min(numBins - 1, Math.floor(exactBin)));
@@ -309,10 +330,14 @@ export class SpectrumCanvas {
         const frac = exactBin - lo;
         prePeak = pre[lo] * (1 - frac) + pre[hi] * frac;
         postPeak = post[lo] * (1 - frac) + post[hi] * frac;
+        if (this.scValid) scPeak = sc[lo] * (1 - frac) + sc[hi] * frac;
+        if (this.memValid) memPeak = mem[lo] * (1 - frac) + mem[hi] * frac;
       } else {
         for (let k = k0; k <= k1; k++) {
           if (pre[k] > prePeak) prePeak = pre[k];
           if (post[k] > postPeak) postPeak = post[k];
+          if (this.scValid && sc[k] > scPeak) scPeak = sc[k];
+          if (this.memValid && mem[k] > memPeak) memPeak = mem[k];
         }
       }
 
@@ -329,6 +354,22 @@ export class SpectrumCanvas {
       this.postDb[i] = clampedPost > prevPost
         ? prevPost * 0.42 + clampedPost * 0.58
         : prevPost * 0.76 + clampedPost * 0.24;
+
+      if (this.scValid) {
+        const rawScDb = scPeak > 1e-6 ? 20 * Math.log10(scPeak) : SPEC_DB_MIN;
+        const clampedSc = Math.max(SPEC_DB_MIN, Math.min(SPEC_DB_MAX, rawScDb));
+        const prevSc = this.scDb[i];
+        this.scDb[i] = clampedSc > prevSc
+          ? prevSc * 0.45 + clampedSc * 0.55
+          : prevSc * 0.78 + clampedSc * 0.22;
+      } else {
+        this.scDb[i] = this.scDb[i] * 0.75 + SPEC_DB_MIN * 0.25;
+      }
+
+      if (this.memValid) {
+        const rawMemDb = memPeak > 1e-6 ? 20 * Math.log10(memPeak) : SPEC_DB_MIN;
+        this.memDb[i] = Math.max(SPEC_DB_MIN, Math.min(SPEC_DB_MAX, rawMemDb));
+      }
     }
 
     this.pushWaterfallSlice();
@@ -576,12 +617,12 @@ export class SpectrumCanvas {
     const box = this.getPlotBox();
     const isWaterfall = this.viewMode === 'waterfall';
 
-    // Deep obsidian oscilloscope screen background
-    ctx.fillStyle = '#07090e';
+    // Dark charcoal oscilloscope screen background
+    ctx.fillStyle = '#171a21';
     ctx.fillRect(0, 0, w, h);
 
     // Subtle recessed plot region
-    ctx.fillStyle = '#0a0d14';
+    ctx.fillStyle = '#1b1f27';
     ctx.fillRect(box.x, box.y, box.w, box.h);
 
     // In Waterfall mode, paint the scrolling 2D spectrogram underneath the graticule & curves
@@ -688,10 +729,10 @@ export class SpectrumCanvas {
       const barH = Math.max(40, box.h - 16);
       const grad = ctx.createLinearGradient(0, barY, 0, barY + barH);
       grad.addColorStop(0.0, '#fef3c7');
-      grad.addColorStop(0.18, '#f59e0b');
-      grad.addColorStop(0.46, '#22d3ee');
-      grad.addColorStop(0.76, '#1e1b4b');
-      grad.addColorStop(1.0, '#07090e');
+      grad.addColorStop(0.18, '#f97316');
+      grad.addColorStop(0.46, '#c2410c');
+      grad.addColorStop(0.76, '#383e4e');
+      grad.addColorStop(1.0, '#171a21');
       ctx.fillStyle = grad;
       ctx.fillRect(barX, barY, barW, barH);
       ctx.strokeStyle = 'rgba(148, 163, 184, 0.25)';
@@ -720,9 +761,15 @@ export class SpectrumCanvas {
     ctx.rect(box.x, box.y, box.w, box.h);
     ctx.clip();
 
-    // 2. Draw Pre-FX & Post-FX Traces in Curves mode
+    // 2. Draw Pre-FX, Sidechain B (optional), Memory Slot (optional), & Post-FX Traces in Curves mode
     if (!isWaterfall) {
       this.drawSpectrumTrace(ctx, this.preDb, box, false);
+      if (this.showSidechainB && this.scValid) {
+        this.drawSidechainTrace(ctx, this.scDb, box, 'rgba(251, 191, 36, 0.72)', [4, 3]);
+      }
+      if (this.memValid) {
+        this.drawSidechainTrace(ctx, this.memDb, box, 'rgba(192, 132, 252, 0.82)', [2, 2]);
+      }
       this.drawSpectrumTrace(ctx, this.postDb, box, true);
     }
 
@@ -780,11 +827,11 @@ export class SpectrumCanvas {
       const tw = ctx.measureText(hudText).width;
       const hudX = box.x + box.w - tw - 22;
       const hudY = box.y + 10;
-      ctx.fillStyle = 'rgba(9, 11, 16, 0.9)';
+      ctx.fillStyle = 'rgba(23, 26, 33, 0.94)';
       ctx.fillRect(hudX, hudY, tw + 14, 22);
       ctx.strokeStyle = 'rgba(148, 163, 184, 0.28)';
       ctx.strokeRect(hudX + 0.5, hudY + 0.5, tw + 13, 21);
-      ctx.fillStyle = '#e2e8f0';
+      ctx.fillStyle = '#f4f4f6';
       ctx.textAlign = 'left';
       ctx.textBaseline = 'middle';
       ctx.fillText(hudText, hudX + 7, hudY + 11.5);
@@ -793,9 +840,27 @@ export class SpectrumCanvas {
     ctx.restore();
 
     // Crisp outer plot border
-    ctx.strokeStyle = '#232a3b';
+    ctx.strokeStyle = '#343b49';
     ctx.lineWidth = 1;
     ctx.strokeRect(box.x + 0.5, box.y + 0.5, box.w - 1, box.h - 1);
+  }
+
+  drawSidechainTrace(ctx, dbArray, box, strokeStyle = 'rgba(251, 191, 36, 0.72)', dash = [4, 3]) {
+    const pts = this.visPoints;
+    ctx.save();
+    ctx.beginPath();
+    for (let i = 0; i < pts; i++) {
+      const x = box.x + (i / (pts - 1)) * box.w;
+      const y = this.specDbToY(dbArray[i], box);
+      if (i === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    }
+    ctx.strokeStyle = strokeStyle;
+    ctx.lineWidth = 1.35;
+    ctx.setLineDash(dash);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.restore();
   }
 
   drawSpectrumTrace(ctx, dbArray, box, isPost) {
@@ -814,9 +879,9 @@ export class SpectrumCanvas {
       ctx.lineTo(box.x, box.y + box.h);
       ctx.closePath();
       const grad = ctx.createLinearGradient(0, box.y, 0, box.y + box.h);
-      grad.addColorStop(0, 'rgba(34, 211, 238, 0.26)');
-      grad.addColorStop(0.7, 'rgba(34, 211, 238, 0.06)');
-      grad.addColorStop(1, 'rgba(34, 211, 238, 0.0)');
+      grad.addColorStop(0, 'rgba(249, 115, 22, 0.28)');
+      grad.addColorStop(0.7, 'rgba(249, 115, 22, 0.06)');
+      grad.addColorStop(1, 'rgba(249, 115, 22, 0.0)');
       ctx.fillStyle = grad;
       ctx.fill();
       ctx.restore();
@@ -828,7 +893,7 @@ export class SpectrumCanvas {
         if (i === 0) ctx.moveTo(x, y);
         else ctx.lineTo(x, y);
       }
-      ctx.strokeStyle = '#22d3ee';
+      ctx.strokeStyle = '#f97316';
       ctx.lineWidth = 1.8;
       ctx.stroke();
     } else {

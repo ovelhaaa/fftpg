@@ -10,6 +10,11 @@ export const DEFAULT_RNG_SEEDS = Object.freeze({
   blur: 0x13579bdf,
   phase: 0x2468ace1,
   vocoder: 0x9e3779b9,
+  granulator: 0x4b7f92a3,
+  looper: 0x71d4e8c5,
+  smear: 0x3a6c19f7,
+  scrambler: 0x5c2e8a41,
+  harmonizer: 0x6d93b5e1,
 });
 
 export function stepXorshift32(state) {

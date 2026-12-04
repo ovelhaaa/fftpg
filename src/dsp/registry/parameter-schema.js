@@ -12,8 +12,22 @@
  */
 
 import { NUM_BANDS, clamp } from '../core/math.js';
+import { MUSICAL_DIVISIONS } from '../modulation/transport.js';
+import { MATH_PARAM_SPECS } from '../modules/math.js';
+import { MORPH_PARAM_SPECS } from '../modules/morph.js';
+import { CONTRAST_PARAM_SPECS } from '../modules/contrast.js';
+import { SELECTIVE_FREEZE_PARAM_SPECS } from '../modules/selective-freeze.js';
+import { BLOOM_PARAM_SPECS } from '../modules/bloom.js';
+import { RESONATOR_PARAM_SPECS } from '../modules/resonator.js';
+import { DIFFUSION_REVERB_PARAM_SPECS } from '../modules/diffusion-reverb.js';
+import { FEEDBACK_MATRIX_PARAM_SPECS } from '../modules/feedback-matrix.js';
+import { GRANULATOR_PARAM_SPECS } from '../modules/granulator.js';
+import { LOOPER_PARAM_SPECS } from '../modules/looper.js';
+import { SMEAR_PARAM_SPECS } from '../modules/smear.js';
+import { SCRAMBLER_PARAM_SPECS } from '../modules/scrambler.js';
+import { HARMONIZER_PARAM_SPECS } from '../modules/harmonizer.js';
 
-export const VALID_MODULE_IDS = Object.freeze([
+export const LEGACY_M2_MODULE_IDS = Object.freeze([
   'filter',
   'quantizer',
   'blur',
@@ -27,6 +41,35 @@ export const VALID_MODULE_IDS = Object.freeze([
   'vocoder',
 ]);
 
+export const LEGACY_M3_MODULE_IDS = Object.freeze([
+  ...LEGACY_M2_MODULE_IDS,
+  'math',
+  'morph',
+  'contrast',
+]);
+
+export const LEGACY_M4_MODULE_IDS = Object.freeze([
+  ...LEGACY_M3_MODULE_IDS,
+  'selectiveFreeze',
+  'bloom',
+]);
+
+export const LEGACY_M5_MODULE_IDS = Object.freeze([
+  ...LEGACY_M4_MODULE_IDS,
+  'resonator',
+  'diffusionReverb',
+  'feedbackMatrix',
+]);
+
+export const VALID_MODULE_IDS = Object.freeze([
+  ...LEGACY_M5_MODULE_IDS,
+  'granulator',
+  'looper',
+  'smear',
+  'scrambler',
+  'harmonizer',
+]);
+
 export const STATEFUL_MODULE_IDS = Object.freeze([
   'blur',
   'delay',
@@ -35,6 +78,19 @@ export const STATEFUL_MODULE_IDS = Object.freeze([
   'pan',
   'warp',
   'vocoder',
+  'math',
+  'morph',
+  'contrast',
+  'selectiveFreeze',
+  'bloom',
+  'resonator',
+  'diffusionReverb',
+  'feedbackMatrix',
+  'granulator',
+  'looper',
+  'smear',
+  'scrambler',
+  'harmonizer',
 ]);
 
 export const QUANTIZER_SCALES = Object.freeze({
@@ -304,6 +360,28 @@ export const MODULE_PARAM_SPECS = Object.freeze({
       requiresReset: false,
       isTopological: false,
     }),
+    syncMode: Object.freeze({
+      type: 'enum',
+      values: Object.freeze(['free', 'sync']),
+      default: 'free',
+      unit: null,
+      mutability: PARAM_MUTABILITY.REALTIME,
+      smoothing: null,
+      affectsResources: false,
+      requiresReset: false,
+      isTopological: false,
+    }),
+    syncDivision: Object.freeze({
+      type: 'enum',
+      values: MUSICAL_DIVISIONS,
+      default: '1/8',
+      unit: null,
+      mutability: PARAM_MUTABILITY.REALTIME,
+      smoothing: null,
+      affectsResources: false,
+      requiresReset: false,
+      isTopological: false,
+    }),
   }),
   pitch: Object.freeze({
     bypass: Object.freeze({
@@ -562,6 +640,28 @@ export const MODULE_PARAM_SPECS = Object.freeze({
       requiresReset: false,
       isTopological: false,
     }),
+    syncMode: Object.freeze({
+      type: 'enum',
+      values: Object.freeze(['free', 'sync']),
+      default: 'free',
+      unit: null,
+      mutability: PARAM_MUTABILITY.REALTIME,
+      smoothing: null,
+      affectsResources: false,
+      requiresReset: false,
+      isTopological: false,
+    }),
+    syncDivision: Object.freeze({
+      type: 'enum',
+      values: MUSICAL_DIVISIONS,
+      default: '1/4',
+      unit: null,
+      mutability: PARAM_MUTABILITY.REALTIME,
+      smoothing: null,
+      affectsResources: false,
+      requiresReset: false,
+      isTopological: false,
+    }),
   }),
   warp: Object.freeze({
     bypass: Object.freeze({
@@ -738,6 +838,19 @@ export const MODULE_PARAM_SPECS = Object.freeze({
       isTopological: false,
     }),
   }),
+  math: MATH_PARAM_SPECS,
+  morph: MORPH_PARAM_SPECS,
+  contrast: CONTRAST_PARAM_SPECS,
+  selectiveFreeze: SELECTIVE_FREEZE_PARAM_SPECS,
+  bloom: BLOOM_PARAM_SPECS,
+  resonator: RESONATOR_PARAM_SPECS,
+  diffusionReverb: DIFFUSION_REVERB_PARAM_SPECS,
+  feedbackMatrix: FEEDBACK_MATRIX_PARAM_SPECS,
+  granulator: GRANULATOR_PARAM_SPECS,
+  looper: LOOPER_PARAM_SPECS,
+  smear: SMEAR_PARAM_SPECS,
+  scrambler: SCRAMBLER_PARAM_SPECS,
+  harmonizer: HARMONIZER_PARAM_SPECS,
 });
 
 export const PARAM_SPECS = Object.freeze({
@@ -931,6 +1044,407 @@ export function cloneState(state) {
         dst[key] = v instanceof Float32Array ? Array.from(v) : Array.isArray(v) ? v.slice() : v;
       }
       out.modules[id] = dst;
+    }
+  }
+  if (state.memoryAssets && typeof state.memoryAssets === 'object') {
+    out.memoryAssets = JSON.parse(JSON.stringify(state.memoryAssets));
+  }
+  if (state.modulation && typeof state.modulation === 'object') {
+    out.modulation = JSON.parse(JSON.stringify(state.modulation));
+  }
+  return out;
+}
+
+/**
+ * Parameter Modulation Classification (M6 Sec 46–47, hardened in M6.1 Sec 10).
+ * Explicit conservative qualification derived alongside PARAM_SPECS as single source of truth.
+ */
+export const MODULATION_CLASSES = Object.freeze({
+  CONTINUOUS_SAFE: 'continuousSafe',
+  CONTINUOUS_EXPENSIVE: 'continuousExpensive',
+  CONTINUOUS_QUALIFIED: 'continuousExpensive',
+  DISCRETE_EVENT: 'discreteEvent',
+  EVENT_ONLY: 'discreteEvent',
+  STRUCTURAL: 'structural',
+});
+
+// Category A — Continuous Safe (cheap scalar / smoothed parameters, no expensive table rebuilds)
+const CONTINUOUS_SAFE_DESTS = new Set([
+  'global.dryWet',
+  'blur.attack',
+  'blur.release',
+  'delay.feedback',
+  'delay.mix',
+  'pitch.pitchSemitones',
+  'pitch.freqShiftHz',
+  'tracer.contrast',
+  'decimator.gateThresh',
+  'decimator.gateSmooth',
+  'phase.jitter',
+  'pan.rate',
+  'warp.amount',
+  'warp.pivotHz',
+  'warp.lfoRate',
+  'warp.mix',
+  'vocoder.formantShift',
+  'vocoder.release',
+  'vocoder.sibilance',
+  'vocoder.mix',
+  'math.amount',
+  'math.bGain',
+  'math.floor',
+  'math.maxGain',
+  'math.response',
+  'morph.morph',
+  'morph.bGain',
+  'morph.response',
+  'morph.maxGain',
+  'contrast.amount',
+  'contrast.contrast',
+  'contrast.threshold',
+  'contrast.floor',
+  'contrast.maxGain',
+  'selectiveFreeze.amount',
+  'selectiveFreeze.threshold',
+  'selectiveFreeze.diffusion',
+  'bloom.mix',
+  'bloom.captureGain',
+  'bloom.threshold',
+  'bloom.maxEnergy',
+  'resonator.resonance',
+  'resonator.exciteGain',
+  'resonator.mix',
+  'diffusionReverb.mix',
+  'diffusionReverb.diffusion',
+  'diffusionReverb.attack',
+  'diffusionReverb.modulation',
+  'diffusionReverb.width',
+  'feedbackMatrix.feedback',
+  'feedbackMatrix.transfer',
+  'feedbackMatrix.diffusion',
+  'feedbackMatrix.excitation',
+  'feedbackMatrix.maxEnergy',
+  'feedbackMatrix.mix',
+  'granulator.mix',
+  'granulator.grainSizeMs',
+  'granulator.density',
+  'granulator.position',
+  'granulator.positionJitter',
+  'granulator.rate',
+  'granulator.reverseProb',
+  'granulator.pitchSemitones',
+  'granulator.pitchJitter',
+  'granulator.spread',
+  'granulator.grainGain',
+  'looper.mix',
+  'looper.speed',
+  'looper.seamMs',
+  'looper.overdubGain',
+  'looper.feedback',
+  'looper.loopStart',
+  'looper.loopEnd',
+  'smear.amount',
+  'smear.freqWidth',
+  'smear.lowWidth',
+  'smear.highWidth',
+  'smear.timeWidth',
+  'smear.transientProtection',
+  'smear.mix',
+  'scrambler.amount',
+  'scrambler.rate',
+  'scrambler.transitionMs',
+  'scrambler.mix',
+  'harmonizer.v1Fine',
+  'harmonizer.v2Fine',
+  'harmonizer.v3Fine',
+  'harmonizer.v4Fine',
+  'harmonizer.v1Gain',
+  'harmonizer.v2Gain',
+  'harmonizer.v3Gain',
+  'harmonizer.v4Gain',
+  'harmonizer.v1Pan',
+  'harmonizer.v2Pan',
+  'harmonizer.v3Pan',
+  'harmonizer.v4Pan',
+  'harmonizer.transientProtection',
+  'harmonizer.formantPreserve',
+  'harmonizer.dryLevel',
+  'harmonizer.mix',
+]);
+
+// Category B — Continuous Qualified (requires bounded coefficient updates on supported cadence)
+const CONTINUOUS_QUALIFIED_DESTS = new Set([
+  'quantizer.depth',
+  'quantizer.sharpness',
+  'delay.spread',
+  'pan.width',
+  'math.freqMin',
+  'math.freqMax',
+  'morph.freqMin',
+  'morph.freqMax',
+  'contrast.width',
+  'contrast.response',
+  'contrast.freqMin',
+  'contrast.freqMax',
+  'selectiveFreeze.freqMin',
+  'selectiveFreeze.freqMax',
+  'selectiveFreeze.attack',
+  'selectiveFreeze.release',
+  'selectiveFreeze.decay',
+  'bloom.attack',
+  'bloom.decay',
+  'bloom.damping',
+  'bloom.diffusion',
+  'resonator.decay',
+  'resonator.damping',
+  'resonator.harmonicTilt',
+  'resonator.spread',
+  'resonator.width',
+  'diffusionReverb.decay',
+  'diffusionReverb.damping',
+  'diffusionReverb.density',
+  'feedbackMatrix.damping',
+  'granulator.freqMin',
+  'granulator.freqMax',
+  'smear.freqMin',
+  'smear.freqMax',
+  'scrambler.freqMin',
+  'scrambler.freqMax',
+  'harmonizer.v1Semitones',
+  'harmonizer.v2Semitones',
+  'harmonizer.v3Semitones',
+  'harmonizer.v4Semitones',
+  'harmonizer.glideMs',
+]);
+
+// Category C — Event Only (discrete / retuning / topology-altering numeric params excluded from continuous mod)
+const EVENT_ONLY_DESTS = new Set([
+  'quantizer.root',
+  'tracer.topN',
+  'decimator.binGroup',
+  'decimator.frameHold',
+  'phase.crush',
+  'morph.envSmooth',
+  'bloom.root',
+  'resonator.root',
+  'resonator.octave',
+  'resonator.inharmonicity',
+  'diffusionReverb.size',
+  'diffusionReverb.preDelay',
+  'feedbackMatrix.interval',
+  'feedbackMatrix.center',
+  'granulator.seed',
+  'looper.fixedLengthSec',
+  'looper.musicalLength',
+  'scrambler.groupSize',
+  'scrambler.seed',
+]);
+
+const EXPONENTIAL_DOMAIN_KEYS = new Set([
+  'pivotHz',
+  'center',
+  'freqMin',
+  'freqMax',
+  'attack',
+  'release',
+  'decay',
+  'preDelay',
+  'rate',
+  'lfoRate',
+  'grainSizeMs',
+  'density',
+  'glideMs',
+  'transitionMs',
+]);
+
+const DISCRETE_EVENT_KEYS = new Set([
+  'root',
+  'octave',
+  'chord',
+  'chordPreset',
+  'scale',
+  'memorySlot',
+  'source',
+  'mode',
+  'operation',
+  'phaseMode',
+  'freeze',
+  'hold',
+  'holdHistory',
+  'invert',
+  'zeroPhase',
+  'phaseLock',
+  'timeMode',
+  'syncMode',
+  'syncDivision',
+  'envResolution',
+  'envSmooth',
+  'capacityProfile',
+  'positionMode',
+  'reverse',
+  'envelope',
+  'bandMode',
+  'stereoMode',
+  'voiceSteal',
+  'lengthMode',
+  'quantize',
+  'quantizeDivision',
+  'direction',
+  'overdubMode',
+  'pitchMode',
+  'kernel',
+  'energyMode',
+  'groupingMode',
+  'evolution',
+  'transientMode',
+  'normMode',
+  'v1Enabled',
+  'v2Enabled',
+  'v3Enabled',
+  'v4Enabled',
+]);
+
+/**
+ * Derives explicit modulation metadata for any (moduleId, key) from PARAM_SPECS.
+ */
+export function getParameterModulationSpec(moduleId, key) {
+  const modSpecs = moduleId === 'global' ? GLOBAL_PARAM_SPECS : MODULE_PARAM_SPECS[moduleId];
+  if (!modSpecs || !Object.prototype.hasOwnProperty.call(modSpecs, key)) {
+    return null;
+  }
+  const spec = modSpecs[key];
+  const destId = `${moduleId}.${key}`;
+
+  // Explicit per-param override if defined in module spec
+  if (spec.modulation && typeof spec.modulation === 'object') {
+    return {
+      destinationId: destId,
+      moduleId,
+      key,
+      min: spec.min,
+      max: spec.max,
+      type: spec.type,
+      ...spec.modulation,
+    };
+  }
+
+  // Category D — Structural / non-modulatable parameters
+  if (
+    key === 'bypass' ||
+    spec.mutability === PARAM_MUTABILITY.STRUCTURAL ||
+    spec.affectsResources === true ||
+    spec.requiresReset === true ||
+    spec.type === 'array' ||
+    (moduleId === 'global' && key !== 'dryWet')
+  ) {
+    return {
+      destinationId: destId,
+      moduleId,
+      key,
+      supported: false,
+      discreteEventSupported: false,
+      classification: MODULATION_CLASSES.STRUCTURAL,
+      rate: 'none',
+      domain: 'none',
+      scale: 'linear',
+      combine: 'none',
+      min: spec.min,
+      max: spec.max,
+      type: spec.type,
+      smoothing: 'none',
+    };
+  }
+
+  // Category C — Discrete / Event Only targets (enum, boolean, or explicitly event-only numeric params)
+  if (
+    spec.type === 'boolean' ||
+    spec.type === 'enum' ||
+    DISCRETE_EVENT_KEYS.has(key) ||
+    EVENT_ONLY_DESTS.has(destId)
+  ) {
+    return {
+      destinationId: destId,
+      moduleId,
+      key,
+      supported: false,
+      discreteEventSupported: true,
+      classification: MODULATION_CLASSES.DISCRETE_EVENT,
+      rate: 'event',
+      domain: 'discrete',
+      scale: 'linear',
+      combine: 'none',
+      min: spec.min,
+      max: spec.max,
+      type: spec.type,
+      smoothing: 'none',
+    };
+  }
+
+  // Conservative qualification: only explicitly qualified Safe (A) or Qualified (B) continuous destinations are allowed
+  const isSafe = CONTINUOUS_SAFE_DESTS.has(destId);
+  const isQualified = CONTINUOUS_QUALIFIED_DESTS.has(destId);
+  if (!isSafe && !isQualified) {
+    return {
+      destinationId: destId,
+      moduleId,
+      key,
+      supported: false,
+      discreteEventSupported: false,
+      classification: MODULATION_CLASSES.STRUCTURAL,
+      rate: 'none',
+      domain: 'none',
+      scale: 'linear',
+      combine: 'none',
+      min: spec.min,
+      max: spec.max,
+      type: spec.type,
+      smoothing: 'none',
+    };
+  }
+
+  const isExpensive = isQualified;
+  const isExpScale = EXPONENTIAL_DOMAIN_KEYS.has(key) && typeof spec.min === 'number' && spec.min > 0;
+  const rate = moduleId === 'global' && key === 'dryWet' ? 'sample' : 'frame';
+
+  return {
+    destinationId: destId,
+    moduleId,
+    key,
+    supported: true,
+    discreteEventSupported: false,
+    classification: isExpensive
+      ? MODULATION_CLASSES.CONTINUOUS_QUALIFIED
+      : MODULATION_CLASSES.CONTINUOUS_SAFE,
+    expensive: isExpensive,
+    rate,
+    domain: 'normalized',
+    scale: isExpScale ? 'exponential' : 'linear',
+    combine: 'additive',
+    min: spec.min,
+    max: spec.max,
+    type: spec.type,
+    smoothing: spec.smoothing ? 'destination' : 'none',
+  };
+}
+
+/**
+ * Lists all modulation-capable destinations derived from PARAM_SPECS.
+ */
+export function listModulatableDestinations({ includeExpensive = true } = {}) {
+  const out = [];
+  const dw = getParameterModulationSpec('global', 'dryWet');
+  if (dw && dw.supported) out.push(dw);
+
+  for (let i = 0; i < VALID_MODULE_IDS.length; i++) {
+    const modId = VALID_MODULE_IDS[i];
+    const modSpecs = MODULE_PARAM_SPECS[modId];
+    if (!modSpecs) continue;
+    const keys = Object.keys(modSpecs);
+    for (let k = 0; k < keys.length; k++) {
+      const meta = getParameterModulationSpec(modId, keys[k]);
+      if (meta && meta.supported && (includeExpensive || !meta.expensive)) {
+        out.push(meta);
+      }
     }
   }
   return out;

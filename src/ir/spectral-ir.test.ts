@@ -20,10 +20,11 @@ import {
   runtimeStateToSpectralIR,
   spectralIRToRuntimeState,
 } from './migrations.js';
-import { FACTORY_PRESETS, createDefaultState, cloneState } from '../dsp/presets.js';
+import { FACTORY_PRESETS, LEGACY_M2_PRESET_IDS, createDefaultState, cloneState } from '../dsp/presets.js';
 
-test('M2 IR: Lossless round-trip across all 12 factory presets (preset -> IR -> state -> IR)', () => {
-  assert.equal(FACTORY_PRESETS.length, 12);
+test('M2/M3/M4/M5/M6/M6.1/M7 IR: Lossless round-trip across all factory presets (95 total)', () => {
+  assert.equal(LEGACY_M2_PRESET_IDS.length, 12);
+  assert.equal(FACTORY_PRESETS.length, 95);
 
   for (const preset of FACTORY_PRESETS) {
     const ir1 = legacyPresetToSpectralIR(preset);
@@ -31,7 +32,7 @@ test('M2 IR: Lossless round-trip across all 12 factory presets (preset -> IR -> 
     assert.equal(validation.valid, true, `${preset.id}: IR invalid: ${validation.errors.join('; ')}`);
     assert.equal(ir1.kind, SPECTRAL_IR_KIND);
     assert.equal(ir1.schemaVersion, SPECTRAL_IR_SCHEMA_VERSION);
-    assert.equal(ir1.chain.length, 11);
+    assert.equal(ir1.chain.length, 24);
 
     const restoredState = spectralIRToRuntimeState(ir1);
     assert.deepEqual(restoredState.global, preset.state.global, `${preset.id}: global mismatch`);
@@ -101,14 +102,20 @@ test('M2 IR: Legacy v1 (6-module) and intermediate (10-module) presets migrate c
   const ir = legacyPresetToSpectralIR(JSON.stringify(v1SixModulePreset));
   assert.equal(validateSpectralIR(ir).valid, true);
   assert.equal(ir.stft.fftSize, 1024);
-  assert.equal(ir.chain.length, 11);
-  // Missing v2 modules default to bypassed (enabled: false)
+  assert.equal(ir.chain.length, 24);
+  // Missing v2 & M3 modules default to bypassed (enabled: false)
   const quantNode = ir.chain.find((n) => n.id === 'quantizer');
   const warpNode = ir.chain.find((n) => n.id === 'warp');
   const vocNode = ir.chain.find((n) => n.id === 'vocoder');
+  const mathNode = ir.chain.find((n) => n.id === 'math');
+  const morphNode = ir.chain.find((n) => n.id === 'morph');
+  const contrastNode = ir.chain.find((n) => n.id === 'contrast');
   assert.equal(quantNode?.enabled, false);
   assert.equal(warpNode?.enabled, false);
   assert.equal(vocNode?.enabled, false);
+  assert.equal(mathNode?.enabled, false);
+  assert.equal(morphNode?.enabled, false);
+  assert.equal(contrastNode?.enabled, false);
   assert.equal(ir.routing.usesSidechain, false);
 
   // Active vocoder marks usesSidechain = true
