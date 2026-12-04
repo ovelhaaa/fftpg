@@ -214,12 +214,14 @@ export class EvaluationStore {
     if (manifestMeta.dspCoreSha256 && evalRecord.dspCoreSha256 && evalRecord.dspCoreSha256 !== manifestMeta.dspCoreSha256) {
       return true;
     }
-    if (evalRecord.audioHashes && caseObj.candidates) {
+    if (manifestMeta.manifestVersion != null && evalRecord.manifestVersion !== manifestMeta.manifestVersion) return true;
+    if (caseObj.dryAudioSha256 && evalRecord.audioHashes?.dry !== caseObj.dryAudioSha256) return true;
+    if (caseObj.candidates) {
       for (const cand of caseObj.candidates) {
-        if (cand.audioSha256 && evalRecord.audioHashes[cand.id] && evalRecord.audioHashes[cand.id] !== cand.audioSha256) {
-          return true;
-        }
+        if (cand.audioSha256 && evalRecord.audioHashes?.[cand.id] !== cand.audioSha256) return true;
       }
+      const ids = new Set(caseObj.candidates.map(c => c.id));
+      if (Object.keys(evalRecord.audioHashes || {}).some(id => id !== 'dry' && !ids.has(id))) return true;
     }
     return false;
   }
@@ -253,8 +255,13 @@ export class EvaluationStore {
       effectiveConfig: caseObj.candidates.map((c) => ({
         id: c.id,
         params: c.effectiveParams || c.params || c.modules || {},
+        stft: { ...caseObj.stft, ...c.stft },
+        internalPolicies: c.effectiveInternalPolicies || c.internalPolicies || {},
+        seed: c.seed ?? caseObj.seed,
+        events: c.events ?? caseObj.events ?? [],
       })),
       fixture: caseObj.fixture,
+      customSource: caseObj.customSource ? structuredClone(caseObj.customSource) : null,
       status: data.status || 'evaluated',
       preferenceChoice: data.preferenceChoice || null,
       preferredCandidateId: data.preferredCandidateId || null,

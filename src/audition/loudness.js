@@ -32,6 +32,16 @@ export function dbToLinear(db) {
   return Math.pow(10, db / 20);
 }
 
+// One common PCM export gain preserves relative levels without hard clipping.
+export function commonExportGain(peaks, ceilingDb = -0.5) {
+  let peak = 0;
+  for (const p of peaks) {
+    if (!Number.isFinite(p) || p < 0) throw new Error('Invalid audio peak');
+    peak = Math.max(peak, p);
+  }
+  return peak > 0 ? Math.min(1, dbToLinear(ceilingDb) / peak) : 1;
+}
+
 /**
  * Computes real measured audio metrics over active signal regions (excluding silence/tails).
  */

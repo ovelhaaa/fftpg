@@ -139,13 +139,16 @@ export class SyncAuditionPlayer {
   /**
    * Computes alignment offset in seconds for a wet track based on case alignmentPolicy.
    */
-  computeAlignmentOffsetSec(caseObj, sampleRate) {
+  computeAlignmentOffsetSec(caseObj, sampleRate, candidate = null) {
     if (!caseObj || caseObj.alignmentPolicy !== 'stftLatencyCompensated') {
       return 0;
     }
-    const fftSize = caseObj.stft?.fftSize || 2048;
-    const latencySamples = Math.max(0, fftSize - 1);
-    return latencySamples / Math.max(8000, sampleRate || 48000);
+    const latencyMs = candidate?.metrics?.latencyMs;
+    if (Number.isFinite(latencyMs) && latencyMs >= 0) return latencyMs / 1000;
+    const stft = { ...caseObj.stft, ...candidate?.stft };
+    const latencySamples = candidate?.metrics?.latencySamples ?? Math.max(0, (stft.fftSize || 2048) - 1);
+    // decodeAudioData may resample; latency belongs to the original render rate.
+    return latencySamples / Math.max(8000, stft.sampleRate || sampleRate || 48000);
   }
 
   /**
@@ -157,6 +160,8 @@ export class SyncAuditionPlayer {
     this.pause();
 
     this.currentCase = caseObj;
+    this.currentBundle = null;
+    this.onStateChange(this.getSnapshot());
     const cached = this.caseCache.get(caseObj.caseId);
     if (cached) {
       this._touchLru(caseObj.caseId, cached);
@@ -214,7 +219,8 @@ export class SyncAuditionPlayer {
       const left = buf.getChannelData(0);
       const right = buf.numberOfChannels > 1 ? buf.getChannelData(1) : left;
       const metrics = computeActiveAudioMetrics(left, right, sr);
-      const offsetSec = item.id === 'dry' ? 0 : this.computeAlignmentOffsetSec(caseObj, sr);
+      const candidate = caseObj.candidates.find(c => c.id === item.id);
+      const offsetSec = item.id === 'dry' ? 0 : this.computeAlignmentOffsetSec(caseObj, sr, candidate);
       const effectiveDur = Math.max(0.1, buf.duration - offsetSec);
       if (effectiveDur < minDur) minDur = effectiveDur;
       tracks.set(item.id, { id: item.id, buffer: buf, metrics, latencyOffsetSec: offsetSec });

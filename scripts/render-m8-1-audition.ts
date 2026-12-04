@@ -13,7 +13,7 @@ import { execFileSync } from 'node:child_process';
 
 import { validateAuditionManifest } from '../src/audition/manifest-validator.js';
 import { renderCaseCandidateOffline } from '../src/audition/offline-renderer.js';
-import { computeActiveAudioMetrics } from '../src/audition/loudness.js';
+import { computeActiveAudioMetrics, commonExportGain } from '../src/audition/loudness.js';
 import { generateReferenceSignal, MUSICAL_FIXTURE_METADATA } from '../src/dsp/fixtures.js';
 
 const MANIFEST_SRC = path.resolve('regression/m8-1-audition-manifest.json');
@@ -60,7 +60,7 @@ function tryGitShortSha(): string {
   }
 }
 
-function writeStereoWavPcm16(filePath: string, left: Float32Array, right: Float32Array, sampleRate: number) {
+function writeStereoWavPcm16(filePath: string, left: Float32Array, right: Float32Array, sampleRate: number, gain = 1) {
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
   const numFrames = left.length;
   const numChannels = 2;
@@ -84,8 +84,11 @@ function writeStereoWavPcm16(filePath: string, left: Float32Array, right: Float3
 
   let offset = 44;
   for (let i = 0; i < numFrames; i++) {
-    const l = Math.max(-1, Math.min(1, left[i]));
-    const r = Math.max(-1, Math.min(1, right[i]));
+    const l = left[i] * gain;
+    const r = right[i] * gain;
+    if (!Number.isFinite(l) || !Number.isFinite(r) || Math.abs(l) > 1 || Math.abs(r) > 1) {
+      throw new Error(`Non-finite or clipped PCM export: ${filePath}, sample ${i}`);
+    }
     const il = l < 0 ? Math.round(l * 32768) : Math.round(l * 32767);
     const ir = r < 0 ? Math.round(r * 32768) : Math.round(r * 32767);
     buf.writeInt16LE(Math.max(-32768, Math.min(32767, il)), offset);
@@ -154,7 +157,8 @@ function main() {
   const dspCoreSha256 = computeDspCoreHash();
   const sourceCommit = tryGitShortSha();
 
-  const dryCache = new Map<string, { relPath: string; sha256: string; left: Float32Array; right: Float32Array; metrics: any }>();
+  const dryCache = new Map<string, { left: Float32Array; right: Float32Array; metrics: any }>();
+  const dryExports = new Map<string, { relPath: string; sha256: string }>();
   const scCache = new Map<string, { left: Float32Array; right: Float32Array }>();
 
   let totalBytes = 0;
@@ -168,14 +172,7 @@ function main() {
     let dryEntry = dryCache.get(dryKey);
     if (!dryEntry) {
       const sig = generateReferenceSignal(c.fixture, sr, c.durationSec, c.seed);
-      const dryRel = `${OUT_REL_DIR}/dry/${dryKey}.wav`;
-      const dryAbs = path.join(PUBLIC_ROOT, dryRel);
-      writeStereoWavPcm16(dryAbs, sig.left, sig.right, sr);
-      totalBytes += fs.statSync(dryAbs).size;
-      wavCount++;
       dryEntry = {
-        relPath: dryRel,
-        sha256: sha256File(dryAbs),
         left: sig.left,
         right: sig.right,
         metrics: computeActiveAudioMetrics(sig.left, sig.right, sr),
@@ -195,6 +192,7 @@ function main() {
     }
 
     const genCandidates = [];
+    const rendered = [];
     for (const cand of c.candidates) {
       const res = renderCaseCandidateOffline({
         caseObj: c,
@@ -208,9 +206,25 @@ function main() {
       if (res.cancelled || !res.left || !res.right) {
         throw new Error(`Unexpected cancellation rendering ${c.caseId}/${cand.id}`);
       }
+      rendered.push({ cand, res });
+    }
+    const exportGain = commonExportGain([dryEntry.metrics.peakLinear, ...rendered.map(({ res }) => res.metrics.peakLinear)]);
+    const exportGainDb = 20 * Math.log10(exportGain);
+    const dryExportKey = `${dryKey}_g${exportGain.toPrecision(17)}`;
+    let dryExport = dryExports.get(dryExportKey);
+    if (!dryExport) {
+      const dryRel = `${OUT_REL_DIR}/dry/${dryExportKey}.wav`;
+      const dryAbs = path.join(PUBLIC_ROOT, dryRel);
+      writeStereoWavPcm16(dryAbs, dryEntry.left, dryEntry.right, sr, exportGain);
+      totalBytes += fs.statSync(dryAbs).size;
+      wavCount++;
+      dryExport = { relPath: dryRel, sha256: sha256File(dryAbs) };
+      dryExports.set(dryExportKey, dryExport);
+    }
+    for (const { cand, res } of rendered) {
       const candRel = `${OUT_REL_DIR}/cases/${c.caseId}/${cand.id}.wav`;
       const candAbs = path.join(PUBLIC_ROOT, candRel);
-      writeStereoWavPcm16(candAbs, res.left, res.right, res.sampleRate!);
+      writeStereoWavPcm16(candAbs, res.left, res.right, res.sampleRate!, exportGain);
       totalBytes += fs.statSync(candAbs).size;
       wavCount++;
 
@@ -227,9 +241,12 @@ function main() {
     generatedCases.push({
       ...c,
       fixtureMeta: (MUSICAL_FIXTURE_METADATA as any)[c.fixture] || { id: c.fixture, provenance: 'synthetic', license: 'CC0 / generated' },
-      dryAudioPath: dryEntry.relPath,
-      dryAudioSha256: dryEntry.sha256,
+      dryAudioPath: dryExport.relPath,
+      dryAudioSha256: dryExport.sha256,
       dryMetrics: dryEntry.metrics,
+      pcmExportGain: exportGain,
+      pcmExportGainDb: exportGainDb,
+      metricsLevelReference: 'unattenuated-render-before-pcm-export',
       candidates: genCandidates,
       humanEvaluation: { status: 'pending' },
     });

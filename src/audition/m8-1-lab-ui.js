@@ -528,10 +528,7 @@ export class M81CreativeLabUI {
     });
     this.rootEl.querySelector('#m81-btn-custom-render')?.addEventListener('click', () => this.runCustomRender());
     this.rootEl.querySelector('#m81-btn-custom-cancel')?.addEventListener('click', () => {
-      this.customCtrl.cancelRender();
-      this.customRenderActive = false;
-      this.rootEl.querySelector('#m81-btn-custom-cancel').disabled = true;
-      this.rootEl.querySelector('#m81-btn-custom-render').disabled = false;
+      this.customCtrl.cancelRender(); // finally restores controls after the Promise settles
     });
 
     // Keyboard shortcuts (strictly ignored inside INPUT/TEXTAREA/SELECT)
@@ -1075,7 +1072,7 @@ export class M81CreativeLabUI {
             </thead>
             <tbody>${rows}</tbody>
           </table>
-          <div class="m81-hint mono">Nota: True Peak = N/D (não calculado); valores de RMS/Peak/CPU/Memória são medidos offline durante a renderização.</div>
+          <div class="m81-hint mono">Nota: True Peak = N/D (não calculado); métricas do render original. Atenuação PCM comum: ${Number.isFinite(c.pcmExportGainDb) ? c.pcmExportGainDb.toFixed(2) + ' dB' : 'N/D'}.</div>
         `;
       }
     }
@@ -1207,6 +1204,7 @@ export class M81CreativeLabUI {
   }
 
   async runCustomRender() {
+    if (this.customRenderActive) return;
     const cid = this.rootEl.querySelector('#m81-custom-case')?.value;
     const c = this.cases.find((x) => x.caseId === cid);
     const selectedIds = Array.from(this.rootEl.querySelectorAll('#m81-custom-cands input:checked')).map((i) => i.value);
@@ -1292,6 +1290,9 @@ export class M81CreativeLabUI {
     if (c.sidechainFixture) {
       prepNotes.push(`Este caso utiliza Entrada B / Sidechain (${c.sidechainFixture}). Conecte um áudio ou sintetizador na Entrada B do Playground.`);
     }
+    if ((cand.events ?? c.events ?? []).length) {
+      prepNotes.push('Eventos temporais do caso não são disparados automaticamente; reproduza-os manualmente.');
+    }
     if (c.module === 'looper' || c.chain?.includes('looper')) {
       prepNotes.push('Acione REC no módulo Looper para capturar uma frase antes de comparar a reprodução.');
     }
@@ -1302,7 +1303,8 @@ export class M81CreativeLabUI {
       caseId: c.caseId,
       candidateId: cand.id,
       label: cand.label,
-      stft: c.stft,
+      stft: { ...c.stft, ...cand.stft },
+      internalPolicies: cand.effectiveInternalPolicies || cand.internalPolicies || {},
       chainOrder: Array.isArray(c.chain) && c.chain.length > 0 ? [...c.chain, ...VALID_MODULE_IDS.filter((id) => !c.chain.includes(id))] : VALID_MODULE_IDS.slice(),
       modules,
       seed: cand.seed ?? c.seed,

@@ -291,6 +291,7 @@ export class SpectralAudioEngine {
     if (cloned.memoryAssets && typeof cloned.memoryAssets === 'object') {
       base.memoryAssets = cloned.memoryAssets;
     }
+    if (cloned.auditionSettings) base.auditionSettings = cloned.auditionSettings;
     if (cloned.modulation && typeof cloned.modulation === 'object') {
       base.modulation = cloneModulationState(cloned.modulation);
     }

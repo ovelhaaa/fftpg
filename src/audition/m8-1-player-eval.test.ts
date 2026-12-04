@@ -338,3 +338,12 @@ test('M8.1 EvaluationStore & Blind: persistence, stale detection, quota fallback
   assert.equal(qStore.storageStatus, 'quota-or-write-error');
   assert.equal(qStore.getEvaluation('c-harm')?.preferredCandidateId, 'peak-on');
 });
+
+
+test('M8.1.1: per-candidate latency is measured at render rate, not decode rate', () => {
+  const p = new SyncAuditionPlayer();
+  const c = { alignmentPolicy: 'stftLatencyCompensated', stft: { fftSize: 2048, sampleRate: 48000 } };
+  assert.ok(Math.abs(p.computeAlignmentOffsetSec(c, 44100, { metrics: { latencyMs: 511 / 48 } }) - 511 / 48000) < 1e-9);
+  assert.ok(Math.abs(p.computeAlignmentOffsetSec(c, 44100, { stft: { fftSize: 4096 } }) - 4095 / 48000) < 1e-9);
+  assert.equal(p.computeAlignmentOffsetSec({ ...c, alignmentPolicy: 'preserveCreativeDelay' }, 44100, { metrics: { latencyMs: 99 } }), 0);
+});

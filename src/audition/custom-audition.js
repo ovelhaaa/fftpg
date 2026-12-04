@@ -9,6 +9,21 @@
 import { MAX_CUSTOM_RENDER_SEC } from './offline-renderer.js';
 import { generateReferenceSignal } from '../dsp/fixtures.js';
 
+// Hash only local decoded samples and metadata; no network or file upload.
+export async function hashAuditionContent(metadata, arrays = []) {
+  const header = new TextEncoder().encode(JSON.stringify(metadata));
+  const bytes = new Uint8Array(4 + header.length + arrays.reduce((n, a) => n + a.byteLength, 0));
+  new DataView(bytes.buffer).setUint32(0, header.length, true);
+  bytes.set(header, 4);
+  let offset = 4 + header.length;
+  for (const a of arrays) {
+    bytes.set(new Uint8Array(a.buffer, a.byteOffset, a.byteLength), offset);
+    offset += a.byteLength;
+  }
+  const digest = await globalThis.crypto.subtle.digest('SHA-256', bytes);
+  return Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, '0')).join('');
+}
+
 export class CustomAuditionController {
   constructor(options = {}) {
     this.getAudioContext = options.getAudioContext;
@@ -22,6 +37,8 @@ export class CustomAuditionController {
 
     this.activeWorker = null;
     this.activeJobId = 0;
+    this.activeJobFinish = null;
+    this.createWorker = options.createWorker || (() => new Worker(new URL('./offline-render-worker.js', import.meta.url), { type: 'module' }));
   }
 
   async decodeLocalFile(file) {
@@ -106,14 +123,8 @@ export class CustomAuditionController {
   }
 
   cancelRender() {
-    if (this.activeWorker) {
-      try {
-        this.activeWorker.postMessage({ type: 'cancel', jobId: this.activeJobId });
-      } catch {
-        // ignore
-      }
-      this.activeWorker.terminate();
-      this.activeWorker = null;
+    if (this.activeJobFinish) {
+      this.activeJobFinish(new Error('Renderização cancelada pelo usuário.'));
       this.onStatus('Renderização cancelada pelo usuário.');
       return true;
     }
@@ -130,6 +141,7 @@ export class CustomAuditionController {
 
     this.cancelRender();
     const jobId = ++this.activeJobId;
+    const sourceFileName = this.sourceFileName;
     const excerpt = this.extractExcerpt(this.sourceBuffer, startSec, endSec);
     const selectedCandidates = caseObj.candidates.filter((c) => candidateIds.includes(c.id));
     if (selectedCandidates.length === 0) {
@@ -153,27 +165,33 @@ export class CustomAuditionController {
     }
 
     return new Promise((resolve, reject) => {
-      const worker = new Worker(new URL('./offline-render-worker.js', import.meta.url), { type: 'module' });
+      const worker = this.createWorker();
       this.activeWorker = worker;
-
-      worker.addEventListener('message', (ev) => {
+      let settled = false;
+      const finish = (error, value = undefined) => {
+        if (settled) return;
+        settled = true;
+        worker.terminate();
+        if (this.activeWorker === worker) {
+          this.activeWorker = null;
+          this.activeJobFinish = null;
+        }
+        if (error) reject(error);
+        else resolve(value);
+      };
+      this.activeJobFinish = finish;
+      worker.addEventListener('message', async (ev) => {
         const msg = ev.data;
-        if (!msg || msg.jobId !== jobId) return;
+        if (settled || !msg || msg.jobId !== jobId) return;
+        try {
 
         if (msg.type === 'progress') {
           this.onProgress(msg);
         } else if (msg.type === 'cancelled') {
-          worker.terminate();
-          if (this.activeWorker === worker) this.activeWorker = null;
-          reject(new Error('Renderização cancelada.'));
+          finish(new Error('Renderização cancelada.'));
         } else if (msg.type === 'error') {
-          worker.terminate();
-          if (this.activeWorker === worker) this.activeWorker = null;
-          reject(new Error(msg.error || 'Erro no Web Worker'));
+          finish(new Error(msg.error || 'Erro no Web Worker'));
         } else if (msg.type === 'done') {
-          worker.terminate();
-          if (this.activeWorker === worker) this.activeWorker = null;
-
           const ctx = this.getAudioContext();
           const makeAudioBuffer = (l, r, sr) => {
             const ab = ctx.createBuffer(2, l.length, sr);
@@ -193,24 +211,49 @@ export class CustomAuditionController {
             })),
           ];
 
-          resolve({
+          const excerptMeta = { sampleRate: excerpt.sampleRate, startSec: excerpt.startSec, endSec: excerpt.endSec };
+          const dryHash = await hashAuditionContent(excerptMeta, [excerpt.left, excerpt.right]);
+          const sidechainHash = scLeft && scRight
+            ? await hashAuditionContent({ sampleRate: excerpt.sampleRate }, [scLeft, scRight]) : null;
+          const actualCandidates = await Promise.all(msg.results.map(async r => {
+            const original = selectedCandidates.find(c => c.id === r.candidateId);
+            const { audioPath, audioSha256, metrics, effectiveParams, effectiveInternalPolicies, ...candidate } = original;
+            return {
+              ...candidate, stft: r.stft, effectiveParams: r.effectiveParams,
+              effectiveInternalPolicies: r.effectiveInternalPolicies, metrics: r.metrics,
+              audioSha256: await hashAuditionContent({ sampleRate: r.sampleRate }, [r.left, r.right]),
+            };
+          }));
+          const sessionHash = await hashAuditionContent({
+            caseId: caseObj.caseId, dryHash, sidechainHash, excerptMeta,
+            candidates: actualCandidates.map(c => ({
+              id: c.id, stft: c.stft, effectiveParams: c.effectiveParams,
+              effectiveInternalPolicies: c.effectiveInternalPolicies, audioSha256: c.audioSha256,
+              seed: c.seed ?? caseObj.seed, events: c.events ?? caseObj.events ?? [],
+            })),
+          });
+          if (settled) return;
+          const { dryAudioPath, dryAudioSha256, dryMetrics, ...caseMetadata } = caseObj;
+          finish(null, {
             caseObj: {
-              ...caseObj,
-              caseId: `custom::${caseObj.caseId}`,
-              fixture: `custom:${this.sourceFileName || 'audio'}`,
-              durationSec: excerpt.durationSec,
-              candidates: selectedCandidates,
+              ...caseMetadata, caseId: `custom::${caseObj.caseId}::${sessionHash}`,
+              fixture: `custom:${sourceFileName || 'audio'}`,
+              stft: { ...caseObj.stft, sampleRate: excerpt.sampleRate },
+              durationSec: excerpt.durationSec, dryAudioSha256: dryHash,
+              customSource: { ...excerptMeta, dryHash, sidechainHash, sessionHash },
+              candidates: actualCandidates,
             },
             decodedEntries,
             results: msg.results,
           });
         }
+        } catch (err) {
+          finish(err instanceof Error ? err : new Error(String(err)));
+        }
       });
 
       worker.addEventListener('error', (err) => {
-        worker.terminate();
-        if (this.activeWorker === worker) this.activeWorker = null;
-        reject(new Error(err.message || 'Falha no Web Worker de renderização'));
+        finish(new Error(err.message || 'Falha no Web Worker de renderização'));
       });
 
       const leftCopy = excerpt.left.slice();
@@ -224,6 +267,7 @@ export class CustomAuditionController {
         transfer.push(scLCopy.buffer, scRCopy.buffer);
       }
 
+      try {
       worker.postMessage(
         {
           type: 'render',
@@ -238,6 +282,9 @@ export class CustomAuditionController {
         },
         transfer
       );
+      } catch (err) {
+        finish(err instanceof Error ? err : new Error(String(err)));
+      }
     });
   }
 }
