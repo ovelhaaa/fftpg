@@ -7,4 +7,5 @@ coverage/
 .env*
 !.env.example
 public/regression-audio/
+public/audition-m8-1/
 

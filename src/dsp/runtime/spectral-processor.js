@@ -13,6 +13,7 @@
  */
 
 import { clamp, softClip } from '../core/math.js';
+import { applyAuditionSettings } from '../core/audition-settings.js';
 import { DEFAULT_RNG_SEEDS, stepXorshift32 } from '../core/prng.js';
 import {
   createStftCore,
@@ -1303,6 +1304,7 @@ export class SpectralProcessor {
       });
     }
 
+    applyAuditionSettings(this, state.auditionSettings);
     this.snapSmoothers();
     return true;
   }

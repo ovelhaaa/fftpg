@@ -32,18 +32,26 @@ function runWithSignal(
   return { outL, outR };
 }
 
-function measureAlignedFidelity(ref: Float32Array, testSig: Float32Array, start: number, end: number, maxLag = 128) {
+function measurePlaybackFidelity(
+  ref: Float32Array,
+  playbackOut: Float32Array,
+  refStart: number,
+  playbackStart: number,
+  length: number,
+  maxLag = 128
+) {
   let bestLag = 0;
   let bestCorr = -Infinity;
   for (let lag = -maxLag; lag <= maxLag; lag++) {
     let dot = 0;
     let r2 = 0;
     let t2 = 0;
-    for (let i = start; i < end; i++) {
-      const ti = i + lag;
-      if (ti < 0 || ti >= testSig.length) continue;
-      const r = ref[i];
-      const t = testSig[ti];
+    for (let i = 0; i < length; i++) {
+      const ri = refStart + i;
+      const ti = playbackStart + i + lag;
+      if (ri < 0 || ri >= ref.length || ti < 0 || ti >= playbackOut.length) continue;
+      const r = ref[ri];
+      const t = playbackOut[ti];
       dot += r * t;
       r2 += r * r;
       t2 += t * t;
@@ -58,29 +66,39 @@ function measureAlignedFidelity(ref: Float32Array, testSig: Float32Array, start:
   let maxAbsErr = 0;
   let sqErr = 0;
   let sqRef = 0;
+  let sqOut = 0;
   let count = 0;
-  for (let i = start; i < end; i++) {
-    const ti = i + bestLag;
-    if (ti < 0 || ti >= testSig.length) continue;
-    const r = ref[i];
-    const t = testSig[ti];
+  for (let i = 0; i < length; i++) {
+    const ri = refStart + i;
+    const ti = playbackStart + i + bestLag;
+    if (ri < 0 || ri >= ref.length || ti < 0 || ti >= playbackOut.length) continue;
+    const r = ref[ri];
+    const t = playbackOut[ti];
     const err = Math.abs(t - r);
     if (err > maxAbsErr) maxAbsErr = err;
     sqErr += err * err;
     sqRef += r * r;
+    sqOut += t * t;
     count++;
   }
   const rmsErr = Math.sqrt(sqErr / Math.max(1, count));
+  const rmsRef = Math.sqrt(sqRef / Math.max(1, count));
+  const rmsOut = Math.sqrt(sqOut / Math.max(1, count));
+  const rmsDiffDb = 20 * Math.log10(Math.max(1e-12, rmsOut) / Math.max(1e-12, rmsRef));
   const snrDb = 10 * Math.log10(Math.max(1e-12, sqRef) / Math.max(1e-12, sqErr));
-  return { bestLag, corr: bestCorr, maxAbsErr, rmsErr, snrDb };
+  return { bestLag, corr: bestCorr, maxAbsErr, rmsErr, rmsRef, rmsOut, rmsDiffDb, snrDb };
 }
 
-test('M8.0 Looper: independent aligned 1x reconstruction fidelity across deterministic fixtures', () => {
+test('M8.0 Looper: independent aligned 1x playback fidelity across deterministic fixtures (true silent-input playback)', () => {
   const sr = 48000;
   const fftSize = 1024;
   const overlap = 4;
+  const hopSize = fftSize / overlap;
   const loopSec = 0.5;
-  const loopSamples = Math.round(loopSec * sr);
+  const targetFramesFloat = (loopSec * sr) / hopSize;
+  const recHops = Math.ceil(targetFramesFloat);
+  const recSamples = recHops * hopSize;
+  const latency = fftSize - 1;
 
   const fixtures = ['binAlignedSine', 'multitone', 'whiteNoise', 'harmonicChords', 'musicalArpStrings'] as const;
 
@@ -97,24 +115,97 @@ test('M8.0 Looper: independent aligned 1x reconstruction fidelity across determi
     proc.setModuleParam('looper', 'mix', 1.0);
 
     const sig = generateReferenceSignal(sigId, sr, 1.5);
-    const total = Math.round(1.4 * sr);
-    const inL = new Float32Array(total);
-    const inR = new Float32Array(total);
-    inL.set(sig.left.subarray(0, loopSamples + fftSize));
-    inR.set(sig.right.subarray(0, loopSamples + fftSize));
 
+    // Phase 1: Record strictly `recSamples` so recordedFrames === recHops and state transitions to PLAYING
     proc.sendLooperCommand('record');
-    const { outL } = runWithSignal(proc, inL, inR);
+    runWithSignal(proc, sig.left.subarray(0, recSamples), sig.right.subarray(0, recSamples));
     assert.equal((proc.moduleStates.looper as any).persistent.looperState, LOOPER_STATES.PLAYING);
 
-    // Compare steady-state middle region of playback (excluding STFT latency & seam boundaries)
-    const latency = fftSize - 1;
-    const playStart = loopSamples + latency + 2048;
-    const playEnd = loopSamples * 2 - 2048;
-    const fid = measureAlignedFidelity(sig.left, outL, playStart - loopSamples, playEnd - loopSamples, fftSize);
+    // Phase 2: Silence input completely during playback so recorded output is isolated from input passthrough
+    const playTotal = recSamples + fftSize * 2;
+    const silentIn = new Float32Array(playTotal);
+    const { outL: playOutL } = runWithSignal(proc, silentIn, silentIn);
+    assert.equal((proc.moduleStates.looper as any).persistent.looperState, LOOPER_STATES.PLAYING);
+
+    // Exclude WOLA startup/tail transition margins (2*fftSize at edges) within the first playback cycle.
+    // Recording hop h captured input centered around (h+1)*hop - fftSize/2; playback outputs with +latency relative to ref.
+    const margin = fftSize * 2;
+    const refStart = margin;
+    const playbackStart = margin + latency;
+    const compareLen = recSamples - margin * 2;
+    assert.ok(compareLen > 4096, 'Comparison window must span steady-state playback');
+
+    const fid = measurePlaybackFidelity(sig.left, playOutL, refStart, playbackStart, compareLen, 16);
     assert.ok(fid.corr > 0.995, `${sigId}: expected corr > 0.995, got ${fid.corr.toFixed(5)}`);
     assert.ok(fid.snrDb > 25, `${sigId}: expected SNR > 25 dB, got ${fid.snrDb.toFixed(2)} dB`);
+    assert.ok(fid.rmsErr < 0.02, `${sigId}: expected rmsErr < 0.02, got ${fid.rmsErr.toFixed(5)}`);
     assert.ok(fid.maxAbsErr < 0.08, `${sigId}: expected maxAbsErr < 0.08, got ${fid.maxAbsErr.toFixed(4)}`);
+    assert.ok(Math.abs(fid.rmsDiffDb) < 0.25, `${sigId}: expected |rmsDiffDb| < 0.25 dB, got ${fid.rmsDiffDb.toFixed(3)} dB`);
+  }
+});
+
+test('M8.0 Looper: negative controls prove fidelity check rejects non-playing, silence, misaligned, and altered playback', () => {
+  const sr = 48000;
+  const fftSize = 1024;
+  const overlap = 4;
+  const hopSize = fftSize / overlap;
+  const loopSec = 0.5;
+  const recSamples = Math.ceil((loopSec * sr) / hopSize) * hopSize;
+  const latency = fftSize - 1;
+  const margin = fftSize * 2;
+  const compareLen = recSamples - margin * 2;
+
+  const sig = generateReferenceSignal('harmonicChords', sr, 1.5);
+  const setupAndRecord = () => {
+    const proc = new SpectralProcessor(sr, { fftSize, overlap, masterLimiterEnabled: false });
+    proc.setModuleParam('looper', 'bypass', false);
+    proc.setModuleParam('looper', 'capacityProfile', 'standard');
+    proc.setModuleParam('looper', 'lengthMode', 'fixedSec');
+    proc.setModuleParam('looper', 'fixedLengthSec', loopSec);
+    proc.setModuleParam('looper', 'quantize', 'immediate');
+    proc.setModuleParam('looper', 'seamMs', 0);
+    proc.setModuleParam('looper', 'speed', 1.0);
+    proc.setModuleParam('looper', 'direction', 'forward');
+    proc.setModuleParam('looper', 'mix', 1.0);
+    proc.sendLooperCommand('record');
+    runWithSignal(proc, sig.left.subarray(0, recSamples), sig.right.subarray(0, recSamples));
+    return proc;
+  };
+
+  const silentIn = new Float32Array(recSamples + fftSize * 2);
+
+  // Negative Control 1: Looper stopped (not playing) -> silent output fails fidelity
+  {
+    const proc = setupAndRecord();
+    proc.sendLooperCommand('stop');
+    assert.equal((proc.moduleStates.looper as any).persistent.looperState, LOOPER_STATES.STOPPED);
+    const { outL } = runWithSignal(proc, silentIn, silentIn);
+    const fid = measurePlaybackFidelity(sig.left, outL, margin, margin + latency, compareLen, 16);
+    assert.ok(fid.corr < 0.1 && fid.snrDb < 5, `Stopped looper must fail fidelity, got corr=${fid.corr}, snr=${fid.snrDb}`);
+  }
+
+  // Negative Control 2: Playback buffer replaced with silence
+  {
+    const zeroOut = new Float32Array(recSamples + fftSize * 2);
+    const fid = measurePlaybackFidelity(sig.left, zeroOut, margin, margin + latency, compareLen, 16);
+    assert.ok(fid.corr === 0 && fid.snrDb < 1, `Silence must fail fidelity, got corr=${fid.corr}, snr=${fid.snrDb}`);
+  }
+
+  // Negative Control 3: Deliberate misalignment (> maxLag) fails fidelity
+  {
+    const proc = setupAndRecord();
+    const { outL } = runWithSignal(proc, silentIn, silentIn);
+    const fid = measurePlaybackFidelity(sig.left, outL, margin, margin + latency + 600, compareLen, 16);
+    assert.ok(fid.corr < 0.9 || fid.snrDb < 15, `Misaligned playback must fail fidelity, got corr=${fid.corr}, snr=${fid.snrDb}`);
+  }
+
+  // Negative Control 4: Deliberately altered playback content (polarity inversion / 0.5x gain corruption) fails fidelity
+  {
+    const proc = setupAndRecord();
+    const { outL } = runWithSignal(proc, silentIn, silentIn);
+    for (let i = 0; i < outL.length; i++) outL[i] *= -0.5;
+    const fid = measurePlaybackFidelity(sig.left, outL, margin, margin + latency, compareLen, 16);
+    assert.ok(fid.corr < 0 || fid.snrDb < 5, `Altered playback must fail fidelity, got corr=${fid.corr}, snr=${fid.snrDb}`);
   }
 });
 

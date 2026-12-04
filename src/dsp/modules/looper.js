@@ -51,6 +51,7 @@ export const LOOPER_QUANTIZE_MODES = Object.freeze(['immediate', 'subdivision', 
 export const LOOPER_DIRECTIONS = Object.freeze(['forward', 'reverse', 'pingPong']);
 export const LOOPER_OVERDUB_MODES = Object.freeze(['replace', 'magMix', 'energy', 'complex', 'max']);
 export const LOOPER_PITCH_MODES = Object.freeze(['phasePropagate', 'sourcePhase', 'diffuse']);
+export const LOOPER_SEAM_MODES = Object.freeze(['fixedDuration', 'overlappingHeads', 'legacy']);
 
 export const LOOPER_PARAM_SPECS = Object.freeze({
   bypass: Object.freeze({
@@ -159,6 +160,17 @@ export const LOOPER_PARAM_SPECS = Object.freeze({
     max: 250,
     default: 35,
     unit: 'ms',
+    mutability: 'realtime',
+    smoothing: null,
+    affectsResources: false,
+    requiresReset: false,
+    isTopological: false,
+  }),
+  seamMode: Object.freeze({
+    type: 'enum',
+    values: LOOPER_SEAM_MODES,
+    default: 'fixedDuration',
+    unit: null,
     mutability: 'realtime',
     smoothing: null,
     affectsResources: false,
@@ -311,6 +323,12 @@ function allocateLooperResources(state, profileName) {
     state.persistent.outPhaseR = new Float32Array(numBins);
     state.persistent.outIfL = new Float32Array(numBins);
     state.persistent.outIfR = new Float32Array(numBins);
+    state.persistent.seamTailMagL = new Float32Array(numBins);
+    state.persistent.seamTailMagR = new Float32Array(numBins);
+    state.persistent.seamTailPhaseL = new Float32Array(numBins);
+    state.persistent.seamTailPhaseR = new Float32Array(numBins);
+    state.persistent.seamTailIfL = new Float32Array(numBins);
+    state.persistent.seamTailIfR = new Float32Array(numBins);
 
     state.scratch = {
       tmpMagL: new Float32Array(numBins),
@@ -406,6 +424,22 @@ export function prepareLooper(config, _shared, parameters) {
       outPhaseR: null,
       outIfL: null,
       outIfR: null,
+      seamTailMagL: null,
+      seamTailMagR: null,
+      seamTailPhaseL: null,
+      seamTailPhaseR: null,
+      seamTailIfL: null,
+      seamTailIfR: null,
+      seamFadeRemaining: 0,
+      seamFadeTotal: 0,
+      seamTailHead: 0,
+      seamTailDir: 1,
+      overlapActive: false,
+      overlapHead: 0,
+      overlapDir: 1,
+      effectiveLoopFrames: 0,
+      lastSeamDir: 'forward',
+      lastSeamMode: (parameters && parameters.seamMode) || 'fixedDuration',
       outputRevision: 0,
       contentRevision: 0,
       outputDescriptor: createEmptyOutputDescriptor(),
@@ -456,6 +490,14 @@ export function resetLooper(state, policy = STATE_POLICIES.RESET, parameters = n
   p.prevPhasePolicy = 'source';
   p.phasePolicyBlend = 1.0;
   p.lastOverdubSeq = -1;
+  p.seamFadeRemaining = 0;
+  p.seamFadeTotal = 0;
+  p.seamTailHead = 0;
+  p.seamTailDir = 1;
+  p.overlapActive = false;
+  p.overlapHead = 0;
+  p.overlapDir = 1;
+  p.effectiveLoopFrames = 0;
   p.pendingCommand = null;
   p.pendingTargetBeat = -1;
   p.capacityWarning = false;
@@ -490,6 +532,14 @@ export function releaseLooperResources(state) {
   p.pingPongDir = 1;
   p.phaseInitialized = false;
   p.lastOverdubSeq = -1;
+  p.seamFadeRemaining = 0;
+  p.seamFadeTotal = 0;
+  p.seamTailHead = 0;
+  p.seamTailDir = 1;
+  p.overlapActive = false;
+  p.overlapHead = 0;
+  p.overlapDir = 1;
+  p.effectiveLoopFrames = 0;
   p.pendingCommand = null;
   p.pendingTargetBeat = -1;
   p.synthPhaseL = null;
@@ -500,6 +550,17 @@ export function releaseLooperResources(state) {
   p.outPhaseR = null;
   p.outIfL = null;
   p.outIfR = null;
+  p.seamTailMagL = null;
+  p.seamTailMagR = null;
+  p.seamTailPhaseL = null;
+  p.seamTailPhaseR = null;
+  p.seamTailIfL = null;
+  p.seamTailIfR = null;
+  p.seamFadeRemaining = 0;
+  p.seamFadeTotal = 0;
+  p.overlapActive = false;
+  p.overlapHead = 0;
+  p.effectiveLoopFrames = 0;
   state.scratch = {};
   p.contentRevision++;
   clearOutputDescriptor(p);
@@ -587,6 +648,11 @@ function applyLooperStateTransition(state, action, parameters, transport) {
       p.pingPongDir = 1;
       p.phaseInitialized = false;
       p.lastOverdubSeq = -1;
+      p.seamFadeRemaining = 0;
+      p.seamFadeTotal = 0;
+      p.overlapActive = false;
+      p.overlapHead = 0;
+      p.effectiveLoopFrames = 0;
       p.capacityWarning = false;
       p.capacityWarningReason = null;
       p.contentRevision++;
@@ -597,6 +663,9 @@ function applyLooperStateTransition(state, action, parameters, transport) {
       if (p.looperState === LOOPER_STATES.RECORDING) return false;
       p.looperState = LOOPER_STATES.ARMED;
       p.lastOverdubSeq = -1;
+      p.seamFadeRemaining = 0;
+      p.seamFadeTotal = 0;
+      p.overlapActive = false;
       clearOutputDescriptor(p);
       return true;
     }
@@ -616,6 +685,10 @@ function applyLooperStateTransition(state, action, parameters, transport) {
       p.pingPongDir = 1;
       p.phaseInitialized = false;
       p.lastOverdubSeq = -1;
+      p.seamFadeRemaining = 0;
+      p.seamFadeTotal = 0;
+      p.overlapActive = false;
+      p.overlapHead = 0;
       p.looperState = LOOPER_STATES.RECORDING;
       p.contentRevision++;
       clearOutputDescriptor(p);
@@ -665,6 +738,9 @@ function applyLooperStateTransition(state, action, parameters, transport) {
         }
       }
       p.lastOverdubSeq = -1;
+      p.seamFadeRemaining = 0;
+      p.seamFadeTotal = 0;
+      p.overlapActive = false;
       clearOutputDescriptor(p);
       return true;
     }
@@ -692,6 +768,9 @@ function applyLooperStateTransition(state, action, parameters, transport) {
       p.pingPongDir = parameters.direction === 'reverse' ? -1 : 1;
       p.phaseInitialized = false;
       p.lastOverdubSeq = -1;
+      p.seamFadeRemaining = 0;
+      p.seamFadeTotal = 0;
+      p.overlapActive = false;
       if (p.looperState === LOOPER_STATES.STOPPED) {
         p.looperState = LOOPER_STATES.PLAYING;
       }
@@ -975,6 +1054,15 @@ export function processLooper(frame, state, parameters, context) {
   const speed = clamp(finiteOr(parameters.speed, 1.0), 0.25, 4.0);
   const dir = parameters.direction || 'forward';
   const pitchMode = parameters.pitchMode || 'phasePropagate';
+  const seamMode = LOOPER_SEAM_MODES.includes(parameters.seamMode) ? parameters.seamMode : 'fixedDuration';
+
+  if (dir !== p.lastSeamDir || seamMode !== p.lastSeamMode) {
+    p.seamFadeRemaining = 0;
+    p.seamFadeTotal = 0;
+    p.overlapActive = false;
+    p.lastSeamDir = dir;
+    p.lastSeamMode = seamMode;
+  }
 
   // Clamp playHead into active loop region
   if (p.playHead < regStart || p.playHead >= regEnd) {
@@ -1013,13 +1101,130 @@ export function processLooper(frame, state, parameters, context) {
     return;
   }
 
-  // Direction-aware seam crossfade at wrap/turnaround boundaries (preserves exact regLen)
-  const seamFrames = Math.min(
-    regLen * 0.35,
-    clamp(finiteOr(parameters.seamMs, 35), 0, 250) / (state.meta.hopSec * 1000)
-  );
+  // Seam crossfade preparation across the three strategies:
+  // - 'fixedDuration' (Candidate A): post-wrap tail crossfade preserving exact regLen with zero post-wrap jump
+  // - 'overlappingHeads' (Candidate B): dual coherent read heads promoting headB at boundary (period = regLen - overlapSpan)
+  // - 'legacy': historical pre-wrap advance (retained offline only)
+  const rawSeamHops = clamp(finiteOr(parameters.seamMs, 35), 0, 250) / (state.meta.hopSec * 1000);
+  const seamFrames = seamMode === 'legacy'
+    ? Math.min(regLen * 0.35, rawSeamHops)
+    : Math.min(regLen * 0.45, rawSeamHops);
+  const overlapFrameSpan = seamMode === 'overlappingHeads' && seamFrames >= 1.0 && regLen > 2.0
+    ? Math.min(regLen * 0.45, seamFrames * speed)
+    : 0;
+  p.effectiveLoopFrames = seamMode === 'overlappingHeads'
+    ? Math.max(1.0, regLen - overlapFrameSpan)
+    : regLen;
+
   let seamAlpha = 0;
-  if (seamFrames >= 1.0 && regLen > 2.0) {
+  if (seamMode === 'fixedDuration') {
+    if (p.seamFadeRemaining > 0 && seamFrames >= 1.0 && regLen > 2.0) {
+      const stepIdx = p.seamFadeTotal - p.seamFadeRemaining + 1;
+      const u = clamp(stepIdx / (p.seamFadeTotal + 1), 0, 1);
+      // Outgoing tail weight goes 1 -> 0 as new head ramps 0 -> 1
+      seamAlpha = 1.0 - 0.5 * (1.0 - Math.cos(Math.PI * u));
+      p.seamTailHead += p.seamTailDir * speed;
+      let readFromTl = false;
+      if (p.seamTailHead >= 0 && p.seamTailHead <= maxRelIdx) {
+        const tailSeq = clamp(oldest + p.seamTailHead, oldest, maxReadableSeq);
+        if (
+          tl.readFractionalBySeq(
+            tailSeq,
+            sc.seamMagL,
+            sc.seamPhaseL,
+            sc.seamMagR,
+            sc.seamPhaseR,
+            sc.seamIfL,
+            sc.seamIfR
+          ) === TIMELINE_READ_OK
+        ) {
+          readFromTl = true;
+          p.seamTailMagL.set(sc.seamMagL);
+          p.seamTailMagR.set(sc.seamMagR);
+          p.seamTailPhaseL.set(sc.seamPhaseL);
+          p.seamTailPhaseR.set(sc.seamPhaseR);
+          p.seamTailIfL.set(sc.seamIfL);
+          p.seamTailIfR.set(sc.seamIfR);
+        }
+      }
+      if (!readFromTl) {
+        for (let k = 0; k < numBins; k++) {
+          const wL = resolveValidIf(p.seamTailIfL[k], frame.shared.omega[k]);
+          const wR = resolveValidIf(p.seamTailIfR[k], frame.shared.omega[k]);
+          p.seamTailPhaseL[k] = wrapPhase(p.seamTailPhaseL[k] + wL);
+          p.seamTailPhaseR[k] = wrapPhase(p.seamTailPhaseR[k] + wR);
+          sc.seamMagL[k] = p.seamTailMagL[k];
+          sc.seamMagR[k] = p.seamTailMagR[k];
+          sc.seamPhaseL[k] = p.seamTailPhaseL[k];
+          sc.seamPhaseR[k] = p.seamTailPhaseR[k];
+          sc.seamIfL[k] = wL;
+          sc.seamIfR[k] = wR;
+        }
+      }
+      p.seamFadeRemaining = Math.max(0, p.seamFadeRemaining - 1);
+    } else {
+      p.seamFadeRemaining = 0;
+    }
+  } else if (seamMode === 'overlappingHeads') {
+    if (overlapFrameSpan >= 0.5 && regLen > 2.0) {
+      if (!p.overlapActive) {
+        if (dir === 'reverse') {
+          if (p.playHead <= regStart + overlapFrameSpan) {
+            p.overlapActive = true;
+            p.overlapDir = -1;
+            p.overlapHead = regEnd - ((regStart + overlapFrameSpan) - p.playHead);
+          }
+        } else if (dir === 'pingPong') {
+          if (p.pingPongDir >= 0 && p.playHead >= regEnd - overlapFrameSpan) {
+            p.overlapActive = true;
+            p.overlapDir = -1;
+            p.overlapHead = regEnd - (p.playHead - (regEnd - overlapFrameSpan));
+          } else if (p.pingPongDir < 0 && p.playHead <= regStart + overlapFrameSpan) {
+            p.overlapActive = true;
+            p.overlapDir = 1;
+            p.overlapHead = regStart + ((regStart + overlapFrameSpan) - p.playHead);
+          }
+        } else if (p.playHead >= regEnd - overlapFrameSpan) {
+          p.overlapActive = true;
+          p.overlapDir = 1;
+          p.overlapHead = regStart + (p.playHead - (regEnd - overlapFrameSpan));
+        }
+      }
+
+      if (p.overlapActive) {
+        p.overlapHead = clamp(p.overlapHead, regStart, Math.max(regStart, regEnd - 1e-4));
+        let u = 0;
+        if (dir === 'reverse') {
+          u = clamp((regStart + overlapFrameSpan - p.playHead) / overlapFrameSpan, 0, 1);
+        } else if (dir === 'pingPong') {
+          u = p.pingPongDir >= 0
+            ? clamp((p.playHead - (regEnd - overlapFrameSpan)) / overlapFrameSpan, 0, 1)
+            : clamp((regStart + overlapFrameSpan - p.playHead) / overlapFrameSpan, 0, 1);
+        } else {
+          u = clamp((p.playHead - (regEnd - overlapFrameSpan)) / overlapFrameSpan, 0, 1);
+        }
+        const ovSeq = clamp(oldest + p.overlapHead, oldest, maxReadableSeq);
+        if (
+          tl.readFractionalBySeq(
+            ovSeq,
+            sc.seamMagL,
+            sc.seamPhaseL,
+            sc.seamMagR,
+            sc.seamPhaseR,
+            sc.seamIfL,
+            sc.seamIfR
+          ) === TIMELINE_READ_OK
+        ) {
+          seamAlpha = 0.5 * (1.0 - Math.cos(Math.PI * u));
+        } else {
+          p.overlapActive = false;
+        }
+      }
+    } else {
+      p.overlapActive = false;
+    }
+  } else if (seamFrames >= 1.0 && regLen > 2.0) {
+    // 'legacy' offline historical reference
     let wrapRel = -1;
     let u = 0;
     if (dir === 'reverse') {
@@ -1044,7 +1249,6 @@ export function processLooper(frame, state, parameters, context) {
         }
       }
     } else {
-      // 'forward'
       const distFromEnd = regEnd - p.playHead;
       if (distFromEnd >= 0 && distFromEnd < seamFrames) {
         const intoWrap = (seamFrames - distFromEnd) % regLen;
@@ -1197,16 +1401,29 @@ export function processLooper(frame, state, parameters, context) {
   desc.instantaneousFrequency = outIfL;
   desc.instantaneousFrequencyR = tl.channels === 2 ? outIfR : outIfL;
 
-  // 6. Advance playHead cleanly with fractional wrap & overshoot-preserving Ping-Pong reflection
+  // 6. Advance playHead cleanly with fractional wrap, seam boundary trigger & Ping-Pong reflection
+  const prevPlayHead = p.playHead;
+  const prevDirSign = dir === 'pingPong' ? p.pingPongDir : (dir === 'reverse' ? -1 : 1);
+  let wrappedOrBounced = false;
+
+  if (seamMode === 'overlappingHeads' && p.overlapActive) {
+    p.overlapHead += p.overlapDir * speed;
+  }
+
   if (dir === 'pingPong') {
     if (regLen <= 1e-4) {
       p.playHead = regStart;
     } else {
       p.playHead += p.pingPongDir * speed;
       let guard = 0;
-      let bounced = false;
       while ((p.playHead >= regEnd || p.playHead < regStart) && guard++ < 16) {
-        bounced = true;
+        wrappedOrBounced = true;
+        if (seamMode === 'overlappingHeads' && p.overlapActive) {
+          p.playHead = regStart + (((p.overlapHead - regStart) % regLen) + regLen) % regLen;
+          p.pingPongDir = p.overlapDir;
+          p.overlapActive = false;
+          break;
+        }
         if (p.playHead >= regEnd) {
           p.playHead = regEnd - (p.playHead - regEnd);
           p.pingPongDir = -1;
@@ -1215,21 +1432,48 @@ export function processLooper(frame, state, parameters, context) {
           p.pingPongDir = 1;
         }
       }
-      if (bounced) p.lastOverdubSeq = -1;
+      if (wrappedOrBounced) p.lastOverdubSeq = -1;
       p.playHead = clamp(p.playHead, regStart, Math.max(regStart, regEnd - 1e-6));
     }
   } else if (dir === 'reverse') {
     p.playHead -= speed;
     if (p.playHead < regStart) {
-      p.playHead = regStart + (((p.playHead - regStart) % regLen) + regLen) % regLen;
+      wrappedOrBounced = true;
+      if (seamMode === 'overlappingHeads' && p.overlapActive) {
+        p.playHead = regStart + (((p.overlapHead - regStart) % regLen) + regLen) % regLen;
+        p.overlapActive = false;
+      } else {
+        p.playHead = regStart + (((p.playHead - regStart) % regLen) + regLen) % regLen;
+      }
       p.lastOverdubSeq = -1;
     }
   } else {
     p.playHead += speed;
     if (p.playHead >= regEnd) {
-      p.playHead = regStart + ((p.playHead - regStart) % regLen);
+      wrappedOrBounced = true;
+      if (seamMode === 'overlappingHeads' && p.overlapActive) {
+        p.playHead = regStart + ((p.overlapHead - regStart) % regLen);
+        p.overlapActive = false;
+      } else {
+        p.playHead = regStart + ((p.playHead - regStart) % regLen);
+      }
       p.lastOverdubSeq = -1;
     }
+  }
+
+  if (wrappedOrBounced && seamMode === 'fixedDuration' && seamFrames >= 1.0 && regLen > 2.0) {
+    const maxFadeHops = Math.max(1, Math.floor((regLen / speed) * 0.45));
+    const fadeHops = Math.max(1, Math.min(maxFadeHops, Math.round(seamFrames)));
+    p.seamTailMagL.set(sc.tmpMagL);
+    p.seamTailMagR.set(sc.tmpMagR);
+    p.seamTailPhaseL.set(sc.tmpPhaseL);
+    p.seamTailPhaseR.set(sc.tmpPhaseR);
+    p.seamTailIfL.set(sc.tmpIfL);
+    p.seamTailIfR.set(sc.tmpIfR);
+    p.seamTailHead = prevPlayHead;
+    p.seamTailDir = prevDirSign;
+    p.seamFadeTotal = fadeHops;
+    p.seamFadeRemaining = fadeHops;
   }
 
   // 7. Blend with Dry/Wet mix
@@ -1384,8 +1628,8 @@ export function estimateLooperResources(config, parameters = null, runtimeState 
     channels: prof.channels,
   });
 
-  // synthPhaseL/R + outMag/Phase/If L/R (8 buffers) + scratch (18 buffers)
-  const persistentExtraBytes = 8 * numBins * F32;
+  // synthPhaseL/R + outMag/Phase/If L/R (8 buffers) + seamTailMag/Phase/If L/R (6 buffers) + scratch (18 buffers)
+  const persistentExtraBytes = 14 * numBins * F32;
   const moduleScratchBytes = 18 * numBins * F32;
   const projectedPersistentBytes = tlEst.totalBytes + persistentExtraBytes;
   const projectedTotalBytes = projectedPersistentBytes + moduleScratchBytes;

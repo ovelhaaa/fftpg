@@ -4023,6 +4023,9 @@ export const M7_PRESET_IDS = Object.freeze(
 
 export function cloneState(state) {
   const cloned = schemaCloneState(state);
+  if (state?.auditionSettings && typeof state.auditionSettings === 'object') {
+    cloned.auditionSettings = structuredClone(state.auditionSettings);
+  }
   if (state && typeof state === 'object' && state.version !== undefined) {
     cloned.version = state.version;
   }

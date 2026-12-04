@@ -10,7 +10,7 @@ on:
       source_ref:
         description: 'Branch, tag or commit to publish (from this repository)'
         required: true
-        default: 'm8-0-technical-closure'
+        default: 'main'
         type: string
 
 permissions:
@@ -46,8 +46,15 @@ jobs:
           npm run lint
           npm test
 
+      - name: Record published commit
+        run: |
+          echo "Publishing commit: $(git rev-parse HEAD) ($(git rev-parse --short HEAD))"
+
       - name: Generate audition audio and comparison manifest
         run: npm run regression:all
+
+      - name: Generate M8.1 Creative Qualification Lab audio assets
+        run: npm run render:m8-1
 
       - name: Build Vite production site
         run: npm run build
@@ -58,6 +65,7 @@ jobs:
           test -s dist/audition.html
           test -s dist/assets/spectral-lab-worklet.js
           test -s dist/regression-audio/comparison.json
+          test -s dist/audition-m8-1/manifest.generated.json
           node --input-type=module <<'NODE'
           import fs from 'node:fs';
           import path from 'node:path';
@@ -75,7 +83,41 @@ jobs:
             }
           }
           if (!count) throw new Error('No audition WAV references found');
-          console.log('Verified ' + count + ' WAV references');
+          console.log('Verified ' + count + ' M1-M7 WAV references');
+
+          const m81 = JSON.parse(fs.readFileSync('dist/audition-m8-1/manifest.generated.json', 'utf8'));
+          const mods = new Set();
+          const rounds = new Set();
+          let m81Count = 0;
+          const checkWav = (rel) => {
+            if (!rel || typeof rel !== 'string' || rel.startsWith('/') || rel.includes('..')) {
+              throw new Error('Invalid non-relative M8.1 path: ' + rel);
+            }
+            const full = path.join('dist', rel);
+            if (!fs.existsSync(full) || fs.statSync(full).size <= 44) {
+              throw new Error('Missing or empty M8.1 WAV: ' + rel);
+            }
+            const fd = fs.openSync(full, 'r');
+            const hdr = Buffer.allocUnsafe(12);
+            fs.readSync(fd, hdr, 0, 12, 0);
+            fs.closeSync(fd);
+            if (hdr.toString('ascii', 0, 4) !== 'RIFF' || hdr.toString('ascii', 8, 12) !== 'WAVE') {
+              throw new Error('Invalid RIFF/WAVE header: ' + rel);
+            }
+            m81Count++;
+          };
+          for (const c of m81.cases || []) {
+            rounds.add(c.roundId);
+            if (c.module) mods.add(c.module);
+            if (Array.isArray(c.chain)) c.chain.forEach((m) => mods.add(m));
+            checkWav(c.dryAudioPath);
+            for (const cand of c.candidates || []) {
+              checkWav(cand.audioPath);
+            }
+          }
+          if (rounds.size !== 8) throw new Error('Expected 8 rounds in M8.1 deploy manifest, got ' + rounds.size);
+          if (mods.size !== 24) throw new Error('Expected 24 modules in M8.1 deploy manifest, got ' + mods.size);
+          console.log('Verified ' + m81Count + ' M8.1 WAV references across 8 rounds & 24 modules');
           NODE
           touch dist/.nojekyll
           du -sh dist

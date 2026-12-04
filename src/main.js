@@ -547,8 +547,54 @@ class SpectralLabApp {
 
     this.populatePresetSelect();
     this.bindControls();
+    this.applyAuditionHandoffIfPresent();
     this.syncUiFromState();
     this.startFileProgressLoop();
+  }
+
+  applyAuditionHandoffIfPresent() {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      if (params.get('handoff') !== 'm81') return false;
+      const raw = localStorage.getItem('fftpg-playground-handoff-v1');
+      if (!raw) return false;
+      const handoff = JSON.parse(raw);
+      if (!handoff || handoff.schema !== 'fftpg.playground-handoff') return false;
+
+      const nextState = createDefaultState();
+      if (handoff.stft) {
+        if (handoff.stft.fftSize) nextState.global.fftSize = handoff.stft.fftSize;
+        if (handoff.stft.overlap) nextState.global.overlap = handoff.stft.overlap;
+        if (handoff.stft.windowType) nextState.global.windowType = handoff.stft.windowType;
+      }
+      for (const id of Object.keys(nextState.modules)) {
+        nextState.modules[id].bypass = true;
+      }
+      if (Array.isArray(handoff.chainOrder) && handoff.chainOrder.length === nextState.chainOrder.length) {
+        nextState.chainOrder = handoff.chainOrder.slice();
+      }
+      if (handoff.modules && typeof handoff.modules === 'object') {
+        for (const [modId, modParams] of Object.entries(handoff.modules)) {
+          if (nextState.modules[modId] && modParams && typeof modParams === 'object') {
+            nextState.modules[modId] = { ...nextState.modules[modId], ...modParams };
+          }
+        }
+      }
+      nextState.presetName = `M8.1: ${handoff.caseId} (${handoff.candidateId})`;
+      nextState.auditionSettings = {
+        seed: handoff.seed,
+        internalPolicies: handoff.internalPolicies,
+        explicitSeeds: handoff.explicitSeeds || null,
+      };
+      this.loadState(nextState);
+      const prep = Array.isArray(handoff.prepNotes) && handoff.prepNotes.length > 0
+        ? ` · Preparação: ${handoff.prepNotes.join(' ')}`
+        : '';
+      this.showBanner(`Candidato M8.1 carregado: ${handoff.label || handoff.candidateId}${prep}`, false, { persistent: true });
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   populatePresetSelect() {
