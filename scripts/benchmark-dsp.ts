@@ -377,9 +377,8 @@ function measureCriticalOperations(runs: number) {
   // Scrambler reseed & phase mode change & Harmonizer voice activation
   proc.setModuleParam('granulator', 'bypass', true);
   proc.setModuleParam('scrambler', 'bypass', false);
-  let seedCtr = 10;
   const scramblerReseed = timeOp(() => {
-    proc.reseedScrambler(seedCtr++);
+    proc.reseedScrambler();
     proc.processBlock([inL, inR], [outL, outR]);
   }, iters);
 

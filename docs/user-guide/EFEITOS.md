@@ -33,12 +33,30 @@ Todos os nomes e controles abaixo correspondem exatamente aos cartões do **Rack
 - **Spectral Diffusion Reverb (`diffusionReverb`)**: Reverb espectral Compact/MultiLayer (`Modo`, `Arquitetura`, `Freeze`, `Limpar Reverb`, `Mix`, `Decay (T60)`, `Size`, `Density`, `Diffusion`, `Damping (HF)`).
 - **Spectral Feedback Matrix (`feedbackMatrix`)**: Matriz de realimentação com migração tonal entre bins normalizada no tempo (`Modo de Matriz`, `Modo Temporal`, `Política de Fase`, `Limpar Matriz`, `Mix`, `Feedback`, `Transfer`, `Interval`).
 
-## Tempo & Transformação Espectral (M7)
-- **Spectral Granulator (`granulator`)**: Granulação temporal sobre Spectral Timeline com até 8 vozes, 6 envoltórias, pitch por grão, modo de sub-bandas e políticas de fase (`Fonte Timeline`, `Capacidade Timeline`, `Mix`, `Grain Size`, `Density`, `Position (Idade)`, `Pitch Shift`, `Playback Rate`, `Spawn Grain`, `Hold History`, `Clear`).
-- **Spectral Looper (`looper`)**: Looper espectral sincronizado com timeline independente, velocidade 0.25x–2.0x, reverso, ping-pong, overdub limitado e saída `loopOut` (`REC`, `PLAY`, `STOP`, `OVD`, `CLR`, `→ M1`, `Mix`, `Speed`, `Direção`, `Modo Duração`, `Quantização`, `Seam Crossfade`).
-- **Spectral Smear (`smear`)**: Borramento O(K) em frequência (`Box`, `Triangle`, `Gaussian`) e tempo (8 taps causais) com proteção de transientes por Spectral Flux (`Smear Amount`, `Freq Width`, `Time Width`, `Direção Espectral`, `Kernel O(K)`, `Transient Prot`, `Mix`).
-- **Spectral Scrambler (`scrambler`)**: Permutação bijetiva determinística com PRNG isolado e evolução sincronizável (`Modo de Permutação`, `Amount`, `Group Size`, `Agrupamento`, `Mix`, `Reseed Permutation`, `Evolução`, `Transition`).
-- **Spectral Harmonizer (`harmonizer`)**: Harmonizador Phase Vocoder de análise única compartilhada por canal e até 4 vozes (`Modo`, `Acorde`, `V1..V4 On/Semi/Fine/Gain/Pan`, `Dry Level`, `Mix`, `Phase Lock`, `Formant Pres.`, `Pitch Glide`, `Transientes`).
+## Tempo & Transformação Espectral (M7 — Consolidado M8.0)
+- **Spectral Granulator (`granulator`)**: Granulação temporal sobre Spectral Timeline própria (`0` bytes até primeira ativação; retida sob política *Bypass Suspend* após alocação). Até 8 vozes simultâneas + pool de 2 vozes de *release* suave, 6 PRNGs isolados, planejamento de trajetória sem freeze silencioso em underrun e *downmix* mono RMS automático no perfil `Compact` (preservando áudio exclusivo do canal R). Transposição de pitch é mais fiel até ±12 st (extremos até +24 st deslocam harmônicos sem envoltória de formantes).
+  - *Configuração inicial recomendada*: Profile `Standard` (2s, 4,47 MB timeline), `Grain Size` 120 ms, `Density` 8 g/s, `Envelope` Hann, `Phase Mode` Phase Locked, `Norm Strategy` Energy, `Mix` 50%.
+- **Spectral Looper (`looper`)**: Looper espectral sincronizado com Timeline independente, velocidade `0.25x–2.0x`, `Forward` / `Reverse` / `Ping-Pong` (com reflexão exata de *overshoot*), *Seam Crossfade* direcional, *Overdub* limitado indexado por sequência lógica (com recálculo de IF e proteção em velocidades fracionárias) e saída causal `loopOut` (invalidada automaticamente em `STOP`/`CLR`/bypass/reordenação).
+  - *Configuração inicial recomendada*: Profile `Standard` (4s, 8,86 MB timeline), `Speed` 1.00x, `Direção` Forward, `Modo Duração` Musical 1 comp., `Quantização` Beat, `Overdub Mode` Mag Mix (`Feedback` 0.85, `Ovd Gain` 0.55), `Seam Crossfade` 35 ms, `Mix` 100%.
+- **Spectral Smear (`smear`)**: Borramento O(K) em frequência (`Box`, `Triangle`, `Gaussian` com transição contínua C0 próximo de `Freq Width = 0`) e tempo (`Time Width`, ring causal de 8 taps), assimetria direcional, conservação global de energia por banda (`Energy Mode`), aquecimento seguro em `Coherent Spread` e proteção de transientes por Spectral Flux.
+  - *Configuração inicial recomendada*: `Kernel` Gaussian, `Direção` Symmetric, `Smear Amount` 55%, `Freq Width` 0.35, `Time Width` 0.25, `Transient Prot` 0.60, `Phase Mode` Coherent Spread, `Energy` Energy (Bounded), `Mix` 75%.
+- **Spectral Scrambler (`scrambler`)**: Permutação bijetiva determinística (cobrindo toda a banda em `linearBins` inclusive em FFT 4096) com PRNG de mapeamento isolado do RNG de fase, evolução temporal coalescida e crossfade protegido contra interrupção precoce. Phase Modes: `Bin Lock`, `Continuous`, `Diffuse`.
+  - *Configuração inicial recomendada*: `Modo` Band Shuffle, `Agrupamento` Log Bands, `Group Size` 12, `Amount` 70%, `Evolução` Sync (`1/4`), `Transition` 45 ms, `Phase Mode` Bin Lock, `Mix` 80%.
+- **Spectral Harmonizer (`harmonizer`)**: Harmonizador Phase Vocoder de análise única compartilhada por canal e até 4 vozes (`Vozes Fixas` por intervalo cromático em semitons + cents — não diatônico adaptativo — ou `Chord Stack`). Conta com `Peak Phase Locking` com resolução de colisão por pico dominante, fast-path idêntico em `0 st`, `Formant Preserve` com guarda de silêncio e pan funcional nos modos `Linked` e `True Stereo`. Em registros graves (< 150 Hz), prefira `FFT Size >= 2048`.
+  - *Configuração inicial recomendada*: `Modo` Vozes Fixas (`V1 +7 st Gain 0.70 Pan -0.35`; `V2 +12 st Gain 0.55 Pan +0.35`), `Dry Level` 0.85, `Phase Lock` Peak Lock, `Formant Pres.` 0.75, `Pitch Glide` 25 ms, `Mix` 80%.
+
+### Tabela de Memória da Spectral Timeline (`48 kHz`, `N = 2048`, `Overlap = 4x`, `K = 1025` bins)
+
+| Módulo / Perfil | Duração / Canais | Representação | Frames | Timeline Bytes (MB) |
+| :--- | :--- | :--- | :--- | :--- |
+| `Granulator Compact` | 0,5 s / 1 ch (downmix RMS L+R) | `magnitude` | 47 | 217.676 B (~0,21 MB) |
+| `Granulator Standard` | 2,0 s / 2 ch estéreo | `magPhaseIf` | 188 | 4.691.904 B (~4,47 MB) |
+| `Granulator Extended` | 4,0 s / 2 ch estéreo | `magPhaseIf` | 375 | 9.293.600 B (~8,86 MB) |
+| `Looper Compact` | 1,0 s / 1 ch mono | `magPhaseIf` | 94 | 1.189.752 B (~1,13 MB) |
+| `Looper Standard` | 4,0 s / 2 ch estéreo | `magPhaseIf` | 375 | 9.293.600 B (~8,86 MB) |
+| `Looper Extended` | 8,0 s / 2 ch estéreo | `magPhaseIf` | 750 | 18.521.600 B (~17,66 MB) |
+
+> **Hold History & Bypass Suspend**: `Hold History` pausa a gravação na Timeline sem zerar o histórico e invalida a continuidade de diferença de fase ao retomar para não gerar desvios artificiais de IF. Sob *Bypass Suspend*, desligar o módulo mantém a Timeline já alocada retida até troca de perfil ou reset explícito (`Clear` lógico invalida os índices em O(1)/O(frames) sem bloquear o callback de áudio zerando megabytes).
 
 ---
 
