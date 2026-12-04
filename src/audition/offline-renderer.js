@@ -68,6 +68,18 @@ function computePercentile(sorted, p) {
   return sorted[idx];
 }
 
+/**
+ * @param {object} opts
+ * @param {any} opts.caseObj
+ * @param {any} opts.candidate
+ * @param {Float32Array} opts.left
+ * @param {Float32Array} opts.right
+ * @param {Float32Array|null} [opts.sidechainLeft]
+ * @param {Float32Array|null} [opts.sidechainRight]
+ * @param {number} [opts.sampleRate]
+ * @param {((pct: number) => void)|null} [opts.onProgress]
+ * @param {(() => boolean)|null} [opts.shouldCancel]
+ */
 export function renderCaseCandidateOffline({
   caseObj,
   candidate,

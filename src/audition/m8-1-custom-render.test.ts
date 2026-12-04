@@ -16,14 +16,14 @@ test('M8.1 OfflineRenderer: bit-identical determinism, explicit seeds, effective
   assert.ok(granCase);
   const sig = generateReferenceSignal(granCase.fixture, 48000, 1.5, granCase.seed);
 
-  const run1 = renderCaseCandidateOffline({
+  const run1: any = renderCaseCandidateOffline({
     caseObj: granCase,
     candidate: granCase.candidates[0],
     left: sig.left,
     right: sig.right,
     sampleRate: 48000,
   });
-  const run2 = renderCaseCandidateOffline({
+  const run2: any = renderCaseCandidateOffline({
     caseObj: granCase,
     candidate: granCase.candidates[0],
     left: sig.left,
@@ -38,7 +38,7 @@ test('M8.1 OfflineRenderer: bit-identical determinism, explicit seeds, effective
   assert.equal(run1.effectiveInternalPolicies?.granulator?.normStrategy, 'energy');
 
   // Verify legacy normStrategy applies distinctly
-  const runLegacy = renderCaseCandidateOffline({
+  const runLegacy: any = renderCaseCandidateOffline({
     caseObj: granCase,
     candidate: granCase.candidates[1],
     left: sig.left,

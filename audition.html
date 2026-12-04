@@ -17,14 +17,21 @@
     <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><rect width='16' height='16' rx='3' fill='%231e222a'/><path d='M2 11 L6 4 L10 9 L14 3' stroke='%23f97316' stroke-width='2' fill='none'/></svg>" />
     <link rel="stylesheet" href="./src/audition.css" />
   </head>
-  <body>
+  <body class="mode-m81">
     <header class="aud-topbar">
       <div class="aud-brand">
-        <h1 class="aud-title">Spectral Lab · M1.1 Audition Lab</h1>
-        <span class="aud-subtitle">Qualificação Auditiva A/B (Pré-M1 vs M1.1)</span>
+        <h1 class="aud-title">FFTPG · Creative Qualification Lab</h1>
+        <div class="m81-mode-switch" role="tablist" aria-label="Modo do Laboratório">
+          <button type="button" id="btn-mode-m81" class="aud-btn m81-mode-btn is-active" aria-selected="true">
+            M8 — Creative Qualification
+          </button>
+          <button type="button" id="btn-mode-m17" class="aud-btn m81-mode-btn" aria-selected="false">
+            M1–M7 — Regression &amp; Demos
+          </button>
+        </div>
       </div>
 
-      <div id="aud-meta-strip" class="aud-meta-strip mono">
+      <div id="aud-meta-strip" class="aud-meta-strip mono" hidden>
         <span class="aud-meta-pair">
           <span class="aud-meta-key">Baseline:</span>
           <span id="meta-base-sha">—</span>
@@ -44,13 +51,16 @@
       </div>
 
       <div class="aud-topbar-actions">
-        <button type="button" id="btn-export-review" class="aud-btn">
-          Exportar Revisão JSON
+        <button type="button" id="btn-export-review" class="aud-btn" hidden>
+          Exportar Revisão M1–M7
         </button>
         <a href="./index.html" class="aud-btn">Voltar ao Spectral Lab</a>
       </div>
     </header>
 
+    <main id="m81-workspace" class="m81-workspace"></main>
+
+    <div id="m1-m7-workspace" hidden>
     <section id="aud-mismatch-banner" class="aud-mismatch-banner" role="status" hidden></section>
 
     <section id="aud-empty-state" class="aud-alert" hidden>
@@ -349,6 +359,7 @@
         </div>
       </section>
     </main>
+    </div>
 
     <script type="module" src="./src/audition.js"></script>
   </body>

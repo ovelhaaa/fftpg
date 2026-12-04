@@ -8,6 +8,8 @@
  *   - 6-option manual human evaluation taxonomy (never auto-assigned)
  */
 
+import { M81CreativeLabUI } from './audition/m8-1-lab-ui.js';
+
 const STORAGE_KEY = 'spectral-lab-m1-1-audition-notes-v2';
 
 export const PRIORITY_CASE_IDS = new Set([
@@ -218,6 +220,7 @@ class AuditionApp {
     this.elBtnExport.addEventListener('click', () => this.exportReviewJson());
 
     window.addEventListener('keydown', (e) => {
+      if (document.body.classList.contains('mode-m81')) return;
       const tag = document.activeElement?.tagName;
       if (tag === 'TEXTAREA' || tag === 'INPUT' || tag === 'SELECT') return;
       if (e.key === '1') {
@@ -1105,3 +1108,42 @@ class AuditionApp {
 }
 
 window.__auditionApp = new AuditionApp();
+
+const m81Workspace = document.getElementById('m81-workspace');
+const m17Workspace = document.getElementById('m1-m7-workspace');
+const btnModeM81 = document.getElementById('btn-mode-m81');
+const btnModeM17 = document.getElementById('btn-mode-m17');
+const metaStrip = document.getElementById('aud-meta-strip');
+const btnExportReview = document.getElementById('btn-export-review');
+
+function setLabMode(mode) {
+  const isM8 = mode === 'm81';
+  document.body.classList.toggle('mode-m81', isM8);
+  document.body.classList.toggle('mode-legacy', !isM8);
+  if (m81Workspace) m81Workspace.hidden = !isM8;
+  if (m17Workspace) m17Workspace.hidden = isM8;
+  if (metaStrip) metaStrip.hidden = isM8;
+  if (btnExportReview) btnExportReview.hidden = isM8;
+  if (btnModeM81) {
+    btnModeM81.classList.toggle('is-active', isM8);
+    btnModeM81.setAttribute('aria-selected', String(isM8));
+  }
+  if (btnModeM17) {
+    btnModeM17.classList.toggle('is-active', !isM8);
+    btnModeM17.setAttribute('aria-selected', String(!isM8));
+  }
+  if (isM8) {
+    window.__auditionApp?.stopPlayback?.(true);
+  } else {
+    window.__m81Lab?.player?.pause?.();
+  }
+}
+
+if (m81Workspace) {
+  window.__m81Lab = new M81CreativeLabUI(m81Workspace, {
+    isM8Active: () => document.body.classList.contains('mode-m81'),
+  });
+}
+btnModeM81?.addEventListener('click', () => setLabMode('m81'));
+btnModeM17?.addEventListener('click', () => setLabMode('legacy'));
+setLabMode('m81');

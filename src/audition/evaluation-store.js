@@ -205,6 +205,9 @@ export class EvaluationStore {
 
   /**
    * Checks whether an existing evaluation was made against a different DSP revision or audio hash.
+   * @param {any} evalRecord
+   * @param {any} caseObj
+   * @param {{ manifestVersion?: number, dspCoreSha256?: string|null }} [manifestMeta]
    */
   isEvaluationStale(evalRecord, caseObj, manifestMeta = {}) {
     if (!evalRecord || !caseObj) return false;
@@ -221,6 +224,11 @@ export class EvaluationStore {
     return false;
   }
 
+  /**
+   * @param {any} caseObj
+   * @param {any} data
+   * @param {{ manifestVersion?: number, dspCoreSha256?: string|null }} [manifestMeta]
+   */
   saveEvaluation(caseObj, data, manifestMeta = {}) {
     const prev = this.records.get(caseObj.caseId);
     if (prev && this.isEvaluationStale(prev, caseObj, manifestMeta)) {
@@ -267,6 +275,9 @@ export class EvaluationStore {
     return record;
   }
 
+  /**
+   * @param {{ roundId?: string|null, caseIds?: string[]|null }} [opts]
+   */
   exportJson({ roundId = null, caseIds = null } = {}) {
     let evals = Array.from(this.records.values());
     if (roundId) evals = evals.filter((e) => e.roundId === roundId);
@@ -376,6 +387,10 @@ export class EvaluationStore {
     }
   }
 
+  /**
+   * @param {any[]} [cases]
+   * @param {{ manifestVersion?: number, dspCoreSha256?: string|null }} [manifestMeta]
+   */
   exportMarkdownSummary(cases = [], manifestMeta = {}) {
     const lines = [
       '# FFTPG — M8.1 Musical Audition Summary',

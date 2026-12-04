@@ -255,7 +255,7 @@ test('M8.1 EvaluationStore & Blind: persistence, stale detection, quota fallback
   const blind = new BlindSessionMapper(4242);
   const slots1 = blind.getSlots(case1);
   const slots2 = blind.getSlots(case1);
-  assert.deepEqual(slots1.map((s) => s.candidateId), slots2.map((s) => s.candidateId));
+  assert.deepEqual(slots1.map((s: any) => s.candidateId), slots2.map((s: any) => s.candidateId));
   const chosenRealId = blind.resolveRealCandidateId(case1, 'A');
   assert.ok(['energy', 'legacy', 'coherent'].includes(chosenRealId));
   assert.equal(blind.isRevealed('c-gran'), false);
