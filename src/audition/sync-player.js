@@ -138,6 +138,9 @@ export class SyncAuditionPlayer {
 
   /**
    * Computes alignment offset in seconds for a wet track based on case alignmentPolicy.
+   * @param {any} caseObj
+   * @param {number} sampleRate
+   * @param {{stft?: {fftSize?: number, sampleRate?: number}, metrics?: {latencyMs?: number, latencySamples?: number}} | null} [candidate]
    */
   computeAlignmentOffsetSec(caseObj, sampleRate, candidate = null) {
     if (!caseObj || caseObj.alignmentPolicy !== 'stftLatencyCompensated') {
@@ -381,8 +384,19 @@ export class SyncAuditionPlayer {
   }
 
   setLooping(enabled) {
+    const next = Boolean(enabled);
+    if (next === this.isLooping) return;
     const pos = this.getCurrentPositionSec();
-    this.isLooping = Boolean(enabled);
+    const now = this.ctx?.currentTime ?? 0;
+    this.isLooping = next;
+    // A position outside the selected loop must start inside it, otherwise
+    // the clock would wrap while AudioBufferSourceNode still plays outside.
+    if (next && (pos < this.loopStartSec || pos >= this.loopEndSec)) {
+      this.playOffsetSec = this.loopStartSec;
+      if (this.isPlaying) this.play();
+      else this.onStateChange(this.getSnapshot());
+      return;
+    }
     for (const [id, src] of this.activeSourceNodes.entries()) {
       src.loop = this.isLooping;
       const track = this.currentBundle?.tracks.get(id);
@@ -392,16 +406,18 @@ export class SyncAuditionPlayer {
       }
     }
     this.playOffsetSec = pos;
+    if (this.isPlaying) this.playStartCtxTime = Math.max(now, this.playStartCtxTime);
     this.onStateChange(this.getSnapshot());
   }
 
   setLoopRegion(startSec, endSec) {
+    const pos = this.getCurrentPositionSec();
     const s = Math.max(0, Math.min(this.durationSec - 0.1, startSec));
     const e = Math.max(s + 0.1, Math.min(this.durationSec, endSec));
     this.loopStartSec = s;
     this.loopEndSec = e;
     if (this.isPlaying) {
-      this.playOffsetSec = Math.max(s, Math.min(e - 0.01, this.getCurrentPositionSec()));
+      this.playOffsetSec = Math.max(s, Math.min(e - 0.01, pos));
       this.play();
     } else {
       this.onStateChange(this.getSnapshot());

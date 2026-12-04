@@ -199,7 +199,16 @@ test('M8.1 Player: synchronized switching preserves position, avoids duplicate p
   assert.equal(dryNode.disconnected, true);
   assert.equal(player.activeSourceNodes.size, 3);
 
-  // Loop toggle & loop region
+  // Loop toggle must rebase the clock without restarting nodes or jumping.
+  const beforeToggle = player.getCurrentPositionSec();
+  const nodesBeforeToggle = mockCtx._createdSources.length;
+  player.setLooping(false);
+  assert.ok(Math.abs(player.getCurrentPositionSec() - beforeToggle) < 1e-6);
+  assert.equal(mockCtx._createdSources.length, nodesBeforeToggle);
+  mockCtx.advanceTime(0.25);
+  const beforeEnable = player.getCurrentPositionSec();
+  player.setLooping(true);
+  assert.ok(Math.abs(player.getCurrentPositionSec() - beforeEnable) < 1e-6);
   player.setLooping(false);
   assert.equal(player.activeSourceNodes.get('dry').loop, false);
   player.setLoopRegion(1.0, 3.0);

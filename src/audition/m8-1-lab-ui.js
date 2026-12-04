@@ -383,9 +383,14 @@ export class M81CreativeLabUI {
       this.toggleBlindMode();
     });
     this.rootEl.querySelector('#m81-btn-reveal')?.addEventListener('click', () => {
-      if (!this.selectedCaseId) return;
-      this.blindMapper.reveal(this.selectedCaseId);
+      const c = this.getCurrentCase();
+      if (!c) return;
+      this.blindMapper.reveal(c.caseId);
       this.renderCaseDeck();
+      this.renderCaseList();
+      this.renderEvaluationForm();
+      this.renderDeepDetails();
+      this.renderProgressDashboard();
     });
     this.rootEl.querySelector('#m81-master-vol')?.addEventListener('input', (e) => {
       this.player.setMasterVolume(Number(e.target.value) || 0);
@@ -646,6 +651,16 @@ export class M81CreativeLabUI {
     }
   }
 
+  isBlindUnrevealed(caseObj) {
+    return Boolean(caseObj && this.blindMode && !this.blindMapper.isRevealed(caseObj.caseId));
+  }
+
+  preferenceLabel(caseObj, evaluation, fallback = 'Avaliado') {
+    if (!evaluation?.preferredCandidateId) return fallback;
+    if (this.isBlindUnrevealed(caseObj)) return fallback;
+    return evaluation.preferredCandidateId;
+  }
+
   renderCaseList() {
     const listEl = this.rootEl.querySelector('#m81-case-list');
     if (!listEl) return;
@@ -664,7 +679,7 @@ export class M81CreativeLabUI {
           ? 'Revisão alterada'
           : ev.status === 'review_later'
             ? 'Depois'
-            : (ev.preferredCandidateId || 'Avaliado');
+            : this.preferenceLabel(c, ev);
       const badgeCls = !ev || ev.status === 'pending' ? 'is-pending' : stale ? 'is-stale' : 'is-done';
       const target = c.module || (Array.isArray(c.chain) ? c.chain.join('→') : '');
       return `
@@ -738,12 +753,11 @@ export class M81CreativeLabUI {
       btn.setAttribute('aria-pressed', String(this.blindMode));
       btn.classList.toggle('is-active', this.blindMode);
     }
-    if (this.waveformView) {
-      this.waveformView.setBlindMaskVisuals(this.blindMode && !this.blindMapper.isRevealed(this.selectedCaseId));
-    }
     this.renderCaseDeck();
+    this.renderCaseList();
     this.renderEvaluationForm();
     this.renderDeepDetails();
+    this.renderProgressDashboard();
   }
 
   renderCaseDeck() {
@@ -773,7 +787,8 @@ export class M81CreativeLabUI {
       alignEl.textContent = `${policyLabel} · FFT ${c.stft.fftSize} · ov=${c.stft.overlap}`;
     }
 
-    const revealed = !this.blindMode || this.blindMapper.isRevealed(c.caseId);
+    const revealed = !this.isBlindUnrevealed(c);
+    this.waveformView?.setBlindMaskVisuals(!revealed);
     const revealBtn = this.rootEl.querySelector('#m81-btn-reveal');
     if (revealBtn) {
       revealBtn.hidden = !(this.blindMode && !revealed && Boolean(this.draft?.preferenceChoice));
@@ -835,7 +850,10 @@ export class M81CreativeLabUI {
     });
 
     if (readEl && snap.rmsMatch) {
-      if (snap.loudnessMatchEnabled) {
+      if (this.isBlindUnrevealed(this.getCurrentCase())) {
+        readEl.textContent = snap.loudnessMatchEnabled ? 'RMS Matching ativo · detalhes ocultos' : 'RMS Matching desativado · detalhes ocultos';
+        if (warnEl) warnEl.hidden = true;
+      } else if (snap.loudnessMatchEnabled) {
         const parts = Object.values(snap.rmsMatch.tracks).map((t) => {
           const sign = t.appliedGainDb >= 0 ? '+' : '';
           return `${t.id === 'dry' ? 'DRY' : t.id}: ${sign}${t.appliedGainDb.toFixed(1)} dB`;
@@ -889,15 +907,20 @@ export class M81CreativeLabUI {
     const c = this.getCurrentCase();
     if (!c || !this.draft) return;
     this.draft.status = status;
-    this.store.saveEvaluation(
+    // Monotonic even when several controls save within the same millisecond.
+    const previousTime = Date.parse(this.store.getEvaluation(c.caseId)?.evaluatedAt || '') || 0;
+    const evaluatedAt = new Date(Math.max(Date.now(), previousTime + 1)).toISOString();
+    const saved = this.store.saveEvaluation(
       c,
       {
         ...this.draft,
+        evaluatedAt,
         loudnessMatching: this.player.loudnessMatchEnabled,
         blindModeUsed: this.blindMode,
       },
       this.manifest || {}
     );
+    this.draft.evaluatedAt = saved.evaluatedAt;
     this.renderCaseList();
     this.renderProgressSummaryPill();
     this.renderEvaluationStatusBadge();
@@ -912,7 +935,7 @@ export class M81CreativeLabUI {
     badge.textContent = stale
       ? 'Revisão alterada (reavaliar)'
       : this.draft.status === 'evaluated'
-        ? `Avaliado${this.draft.preferredCandidateId ? `: ${this.draft.preferredCandidateId}` : ''}`
+        ? `Avaliado${this.draft.preferredCandidateId && !this.isBlindUnrevealed(c) ? `: ${this.draft.preferredCandidateId}` : ''}`
         : this.draft.status === 'review_later'
           ? 'Avaliar depois'
           : 'Pendente';
@@ -1146,7 +1169,7 @@ export class M81CreativeLabUI {
             <td class="mono">${escapeHtml(c.caseId)}</td>
             <td>${escapeHtml(c.module || c.chain?.join(' → ') || '')}</td>
             <td>${escapeHtml(ev?.status || 'pending')}</td>
-            <td class="mono">${escapeHtml(ev?.preferredCandidateId || ev?.preferenceChoice || '—')}</td>
+            <td class="mono">${escapeHtml(this.isBlindUnrevealed(c) ? (ev?.preferredCandidateId ? 'Avaliado' : '—') : (ev?.preferredCandidateId || ev?.preferenceChoice || '—'))}</td>
             <td>${escapeHtml(ev?.quickRating || '—')}</td>
             <td>${escapeHtml((ev?.tags || []).join(', ') || '—')}</td>
           </tr>
