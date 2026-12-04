@@ -1,0 +1,100 @@
+name: Deploy FFTPG to GitHub Pages
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - '.github/workflows/deploy-pages.yml'
+  workflow_dispatch:
+    inputs:
+      source_ref:
+        description: 'Branch, tag or commit to publish (from this repository)'
+        required: true
+        default: 'm8-0-technical-closure'
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fftpg-pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout selected source
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.source_ref || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci --legacy-peer-deps
+
+      - name: Validate DSP and application
+        run: |
+          npm run lint
+          npm test
+
+      - name: Generate audition audio and comparison manifest
+        run: npm run regression:all
+
+      - name: Build Vite production site
+        run: npm run build
+
+      - name: Verify Pages artifacts
+        run: |
+          test -s dist/index.html
+          test -s dist/audition.html
+          test -s dist/assets/spectral-lab-worklet.js
+          test -s dist/regression-audio/comparison.json
+          node --input-type=module <<'NODE'
+          import fs from 'node:fs';
+          import path from 'node:path';
+          const manifest = JSON.parse(fs.readFileSync('dist/regression-audio/comparison.json', 'utf8'));
+          let count = 0;
+          for (const entries of Object.values(manifest)) {
+            if (!Array.isArray(entries)) continue;
+            for (const entry of entries) {
+              if (!entry || typeof entry !== 'object') continue;
+              for (const value of Object.values(entry)) {
+                if (typeof value !== 'string' || !value.startsWith('regression-audio/') || !value.endsWith('.wav')) continue;
+                if (!fs.existsSync(path.join('dist', value))) throw new Error('Missing audition WAV: ' + value);
+                count++;
+              }
+            }
+          }
+          if (!count) throw new Error('No audition WAV references found');
+          console.log('Verified ' + count + ' WAV references');
+          NODE
+          touch dist/.nojekyll
+          du -sh dist
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: dist
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
