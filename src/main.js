@@ -581,7 +581,11 @@ class SpectralLabApp {
         }
       }
       nextState.presetName = `M8.1: ${handoff.caseId} (${handoff.candidateId})`;
-      nextState.auditionSettings = { seed: handoff.seed, internalPolicies: handoff.internalPolicies };
+      nextState.auditionSettings = {
+        seed: handoff.seed,
+        internalPolicies: handoff.internalPolicies,
+        explicitSeeds: handoff.explicitSeeds || null,
+      };
       this.loadState(nextState);
       const prep = Array.isArray(handoff.prepNotes) && handoff.prepNotes.length > 0
         ? ` · Preparação: ${handoff.prepNotes.join(' ')}`

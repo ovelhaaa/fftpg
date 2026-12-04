@@ -70,6 +70,12 @@ export const INTERNAL_AUDITION_POLICIES = Object.freeze({
   }),
 });
 
+const hasOwn = Object.prototype.hasOwnProperty;
+
+export function isSafePathComponent(id) {
+  return typeof id === 'string' && /^[A-Za-z0-9._-]+$/.test(id) && id !== '.' && id !== '..';
+}
+
 function validateParamValue(moduleId, key, value, spec) {
   if (!spec) {
     return `Unknown parameter "${moduleId}.${key}"`;
@@ -128,7 +134,7 @@ export function validateStftConfig(stft, label = 'stft') {
   if (!GLOBAL_PARAM_SPECS.overlap.values.includes(stft.overlap)) {
     errors.push(`${label}.overlap=${String(stft.overlap)} invalid; allowed: [${GLOBAL_PARAM_SPECS.overlap.values.join(', ')}]`);
   }
-  const win = stft.windowType ?? 'hann';
+  const win = stft.windowType === undefined ? 'hann' : stft.windowType;
   if (!GLOBAL_PARAM_SPECS.windowType.values.includes(win)) {
     errors.push(`${label}.windowType="${String(win)}" invalid; allowed: [${GLOBAL_PARAM_SPECS.windowType.values.join(', ')}]`);
   }
@@ -195,22 +201,28 @@ export function resolveCandidateModuleOverrides(caseObj, cand) {
     ? caseObj.chain
     : [caseObj.module];
 
-  if (cand.modules && typeof cand.modules === 'object') {
-    for (const [modId, params] of Object.entries(cand.modules)) {
-      if (!MODULE_REGISTRY.has(modId)) {
-        errors.push(`Unknown module "${modId}" in candidate "${cand.id}"`);
-        continue;
+  if (cand.modules !== undefined) {
+    if (!cand.modules || typeof cand.modules !== 'object' || Array.isArray(cand.modules)) {
+      errors.push(`Candidate "${cand.id}" modules must be a plain object`);
+    } else {
+      for (const [modId, params] of Object.entries(cand.modules)) {
+        if (!MODULE_REGISTRY.has(modId)) {
+          errors.push(`Unknown module "${modId}" in candidate "${cand.id}"`);
+          continue;
+        }
+        if (!params || typeof params !== 'object' || Array.isArray(params)) {
+          errors.push(`Candidate "${cand.id}" modules.${modId} must be an object`);
+          continue;
+        }
+        overrides[modId] = { ...params };
       }
-      if (!params || typeof params !== 'object' || Array.isArray(params)) {
-        errors.push(`Candidate "${cand.id}" modules.${modId} must be an object`);
-        continue;
-      }
-      overrides[modId] = { ...params };
     }
   }
 
-  if (cand.params && typeof cand.params === 'object') {
-    if (Array.isArray(caseObj.chain) && caseObj.chain.length > 1) {
+  if (cand.params !== undefined) {
+    if (!cand.params || typeof cand.params !== 'object' || Array.isArray(cand.params)) {
+      errors.push(`Candidate "${cand.id}" params must be a plain object`);
+    } else if (Array.isArray(caseObj.chain) && caseObj.chain.length > 1) {
       errors.push(`Multi-module chain case "${caseObj.caseId}" candidate "${cand.id}" must use "modules" map instead of flat "params"`);
     } else {
       const targetMod = caseObj.module;
@@ -244,18 +256,18 @@ export function resolveCandidateModuleOverrides(caseObj, cand) {
       errors.push(`${caseObj.caseId}/${cand.id}: internalPolicies must be an object`);
     } else {
       for (const [modId, polObj] of Object.entries(cand.internalPolicies)) {
-        const modPolSpecs = INTERNAL_AUDITION_POLICIES[modId];
+        const modPolSpecs = hasOwn.call(INTERNAL_AUDITION_POLICIES, modId) ? INTERNAL_AUDITION_POLICIES[modId] : null;
         if (!modPolSpecs) {
           errors.push(`${caseObj.caseId}/${cand.id}: module "${modId}" has no supported internalPolicies`);
           continue;
         }
-        if (!polObj || typeof polObj !== 'object') {
+        if (!polObj || typeof polObj !== 'object' || Array.isArray(polObj)) {
           errors.push(`${caseObj.caseId}/${cand.id}: internalPolicies.${modId} must be an object`);
           continue;
         }
         internalPolicies[modId] = {};
         for (const [pk, pv] of Object.entries(polObj)) {
-          const allowed = modPolSpecs[pk];
+          const allowed = hasOwn.call(modPolSpecs, pk) ? modPolSpecs[pk] : null;
           if (!allowed) {
             errors.push(`${caseObj.caseId}/${cand.id}: unknown internal policy "${modId}.${pk}"`);
           } else if (!allowed.includes(pv)) {
@@ -280,7 +292,7 @@ export function resolveEffectiveDspConfig(caseObj, cand) {
   const proc = new SpectralProcessor(stft.sampleRate, {
     fftSize: stft.fftSize,
     overlap: stft.overlap,
-    windowType: stft.windowType || 'hann',
+    windowType: stft.windowType ?? 'hann',
     masterLimiterEnabled: false,
     paramSmoothingEnabled: false,
   });
@@ -297,6 +309,13 @@ export function resolveEffectiveDspConfig(caseObj, cand) {
   }
 
   const { overrides, internalPolicies, activeModuleIds } = resolveCandidateModuleOverrides(caseObj, cand);
+  const resolvedSeed = (Number.isInteger(cand.seed ?? caseObj.seed) && (cand.seed ?? caseObj.seed) > 0)
+    ? ((cand.seed ?? caseObj.seed) >>> 0)
+    : 1337;
+  const fallbackParamSeed = (resolvedSeed % 65534) + 1;
+  proc.setModuleParam('scrambler', 'seed', fallbackParamSeed);
+  proc.setModuleParam('granulator', 'seed', fallbackParamSeed);
+
   for (const [modId, modParams] of Object.entries(overrides)) {
     for (const [key, val] of Object.entries(modParams)) {
       const ok = proc.setModuleParam(modId, key, val);
@@ -340,6 +359,7 @@ export function resolveEffectiveDspConfig(caseObj, cand) {
       overlap: proc.overlap,
       windowType: proc.windowType,
     },
+    seed: resolvedSeed,
     chainOrder: proc.chainOrder.slice(),
     activeModules: activeModuleIds.slice(),
     requestedParams: overrides,
@@ -348,6 +368,19 @@ export function resolveEffectiveDspConfig(caseObj, cand) {
     effectiveInternalPolicies: appliedPolicies,
     events: cand.events ?? caseObj.events ?? [],
   };
+}
+
+function normalizeEventsForSignature(events, sampleRate) {
+  if (!Array.isArray(events) || events.length === 0) return [];
+  const sr = Number.isFinite(sampleRate) && sampleRate > 0 ? sampleRate : 48000;
+  return events
+    .map((ev, idx) => ({
+      ev,
+      idx,
+      samplePos: Math.max(0, Math.round((ev?.timeSec || 0) * sr)),
+    }))
+    .sort((a, b) => (a.samplePos - b.samplePos) || (a.idx - b.idx))
+    .map((x) => x.ev);
 }
 
 function canonicalSignature(obj) {
@@ -408,8 +441,8 @@ export function validateAuditionManifest(manifest, options = {}) {
       continue;
     }
     const cid = c.caseId;
-    if (typeof cid !== 'string' || !cid.trim()) {
-      errors.push(`cases[${i}].caseId must be a non-empty string`);
+    if (!isSafePathComponent(cid)) {
+      errors.push(`cases[${i}].caseId="${String(cid)}" must be a single safe path component [A-Za-z0-9._-]`);
       continue;
     }
     if (seenCaseIds.has(cid)) {
@@ -451,7 +484,6 @@ export function validateAuditionManifest(manifest, options = {}) {
           errors.push(`Case "${cid}": unknown module "${String(m)}" in chain`);
         } else {
           caseModules.push(m);
-          coveredModules.add(m);
         }
       }
     } else if (typeof c.module === 'string') {
@@ -459,7 +491,6 @@ export function validateAuditionManifest(manifest, options = {}) {
         errors.push(`Case "${cid}": unknown module "${c.module}"`);
       } else {
         caseModules.push(c.module);
-        coveredModules.add(c.module);
       }
     } else {
       errors.push(`Case "${cid}": must specify "module" or non-empty "chain"`);
@@ -498,8 +529,8 @@ export function validateAuditionManifest(manifest, options = {}) {
 
     for (let j = 0; j < c.candidates.length; j++) {
       const cand = c.candidates[j];
-      if (!cand || typeof cand !== 'object' || typeof cand.id !== 'string' || !cand.id.trim()) {
-        errors.push(`Case "${cid}" candidate[${j}] missing valid id`);
+      if (!cand || typeof cand !== 'object' || Array.isArray(cand) || !isSafePathComponent(cand.id)) {
+        errors.push(`Case "${cid}" candidate[${j}] id="${String(cand?.id)}" must be a single safe path component [A-Za-z0-9._-]`);
         continue;
       }
       if (seenCandIds.has(cand.id)) {
@@ -512,7 +543,16 @@ export function validateAuditionManifest(manifest, options = {}) {
         errors.push(`Case "${cid}" candidate "${cand.id}": seed must be positive integer`);
       }
       if (cand.stft !== undefined) {
-        errors.push(...validateStftConfig({ ...c.stft, ...cand.stft }, `case "${cid}" candidate "${cand.id}".stft`));
+        if (!cand.stft || typeof cand.stft !== 'object' || Array.isArray(cand.stft)) {
+          errors.push(`case "${cid}" candidate "${cand.id}".stft must be an object`);
+        } else {
+          if (cand.stft.sampleRate !== undefined && cand.stft.sampleRate !== c.stft?.sampleRate) {
+            errors.push(
+              `Case "${cid}" candidate "${cand.id}": sampleRate override (${String(cand.stft.sampleRate)}) differs from case sampleRate (${String(c.stft?.sampleRate)}); resampling is unsupported`
+            );
+          }
+          errors.push(...validateStftConfig({ ...c.stft, ...cand.stft }, `case "${cid}" candidate "${cand.id}".stft`));
+        }
       }
       if (cand.events !== undefined) {
         errors.push(...validateEventsList(cand.events, c.durationSec || 60, `case "${cid}" candidate "${cand.id}"`));
@@ -524,23 +564,29 @@ export function validateAuditionManifest(manifest, options = {}) {
         }
       }
 
-      if (caseModules.length > 0 && errors.length === 0 || caseModules.every((m) => MODULE_REGISTRY.has(m))) {
+      if (caseModules.length > 0 && caseModules.every((m) => MODULE_REGISTRY.has(m))) {
         const { errors: paramErrs } = resolveCandidateModuleOverrides(c, cand);
         if (paramErrs.length > 0) {
           errors.push(...paramErrs);
           continue;
         }
-        // Validate STFT before calling SpectralProcessor
-        const candStftErrs = validateStftConfig({ ...c.stft, ...(cand.stft || {}) }, `${cid}/${cand.id}.stft`);
+        const candStftObj = cand.stft && typeof cand.stft === 'object' && !Array.isArray(cand.stft) ? cand.stft : {};
+        const candStftErrs = validateStftConfig({ ...c.stft, ...candStftObj }, `${cid}/${cand.id}.stft`);
         if (candStftErrs.length === 0) {
           try {
             const eff = resolveEffectiveDspConfig(c, cand);
+            for (const modId of Object.keys(eff.effectiveParams)) {
+              if (eff.effectiveParams[modId]?.bypass === false) {
+                coveredModules.add(modId);
+              }
+            }
             const sig = canonicalSignature({
               stft: eff.stft,
+              seed: eff.seed,
               chainOrder: eff.chainOrder,
               effectiveParams: eff.effectiveParams,
               effectiveInternalPolicies: eff.effectiveInternalPolicies,
-              events: eff.events,
+              events: normalizeEventsForSignature(eff.events, eff.stft.sampleRate),
             });
             if (seenSigs.has(sig)) {
               errors.push(

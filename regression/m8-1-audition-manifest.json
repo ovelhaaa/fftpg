@@ -319,7 +319,7 @@
       "events": [
         { "type": "looperCommand", "timeSec": 0.2, "command": "record" }
       ],
-      "criteria": ["Suavidade da emenda sem click/salto secundário", "Preservação rítmica do comprimento do loop", "Naturalidade em velocidade 1x e 0.5x"],
+      "criteria": ["Suavidade da emenda sem click/salto secundário", "Preservação rítmica do comprimento do loop", "Naturalidade em velocidade 1x (velocidades fracionárias e reversas qualificadas em r4-looper-reverse-speed)"],
       "limitations": ["Overlapping Heads reduz a duração efetiva do ciclo pelo tempo de sobreposição (seamMs)"],
       "refinementHypotheses": ["Escolher Candidate A ou Candidate B como padrão definitivo pós-audição"],
       "candidates": [
@@ -560,6 +560,7 @@
       "candidates": [
         { "id": "voc-16", "label": "16 Bandas Classic", "params": { "mode": "classic", "routing": "sidechainMod", "bands": 16, "sibilance": 0.45, "mix": 1.0 } },
         { "id": "voc-32", "label": "32 Bandas Classic", "params": { "mode": "classic", "routing": "sidechainMod", "bands": 32, "sibilance": 0.45, "mix": 1.0 } },
+        { "id": "voc-48", "label": "48 Bandas Classic", "params": { "mode": "classic", "routing": "sidechainMod", "bands": 48, "sibilance": 0.45, "mix": 1.0 } },
         { "id": "voc-48-shift", "label": "48 Bandas + Formant Shift +3 st", "params": { "mode": "classic", "routing": "sidechainMod", "bands": 48, "formantShift": 3.0, "sibilance": 0.45, "mix": 1.0 } }
       ],
       "humanEvaluation": { "status": "pending" }

@@ -1,20 +1,14 @@
 /**
  * Web Worker for Local Custom Audio Offline Rendering (M8.1 Part F).
  * Reuses SpectralProcessor via offline-renderer.js with zero duplicate DSP code.
+ * Cancellation terminates the worker directly from CustomAuditionController.
  */
 
 import { renderCaseCandidateOffline } from './offline-renderer.js';
 
-const cancelledJobs = new Set();
-
 self.addEventListener('message', (event) => {
   const msg = event.data;
   if (!msg || typeof msg !== 'object') return;
-
-  if (msg.type === 'cancel') {
-    if (msg.jobId) cancelledJobs.add(msg.jobId);
-    return;
-  }
 
   if (msg.type === 'render') {
     const { jobId, caseObj, candidates, left, right, sidechainLeft, sidechainRight, sampleRate } = msg;
@@ -24,11 +18,6 @@ self.addEventListener('message', (event) => {
     try {
       const totalCands = candidates.length;
       for (let i = 0; i < totalCands; i++) {
-        if (cancelledJobs.has(jobId)) {
-          self.postMessage({ type: 'cancelled', jobId });
-          cancelledJobs.delete(jobId);
-          return;
-        }
         const cand = candidates[i];
         const rendered = renderCaseCandidateOffline({
           caseObj,
@@ -38,7 +27,6 @@ self.addEventListener('message', (event) => {
           sidechainLeft: sidechainLeft || null,
           sidechainRight: sidechainRight || null,
           sampleRate,
-          shouldCancel: () => cancelledJobs.has(jobId),
           onProgress: (candPct) => {
             const overall = Math.min(100, Math.round(((i + candPct / 100) / totalCands) * 100));
             self.postMessage({
@@ -53,18 +41,14 @@ self.addEventListener('message', (event) => {
           },
         });
 
-        if (rendered.cancelled) {
-          self.postMessage({ type: 'cancelled', jobId });
-          cancelledJobs.delete(jobId);
-          return;
-        }
-
         results.push({
           candidateId: rendered.candidateId,
           left: rendered.left,
           right: rendered.right,
           sampleRate: rendered.sampleRate,
           stft: rendered.stft,
+          initialEffectiveParams: rendered.initialEffectiveParams,
+          initialEffectiveInternalPolicies: rendered.initialEffectiveInternalPolicies,
           effectiveParams: rendered.effectiveParams,
           effectiveInternalPolicies: rendered.effectiveInternalPolicies,
           metrics: rendered.metrics,
@@ -79,8 +63,6 @@ self.addEventListener('message', (event) => {
         jobId,
         error: err instanceof Error ? err.message : String(err),
       });
-    } finally {
-      cancelledJobs.delete(jobId);
     }
   }
 });

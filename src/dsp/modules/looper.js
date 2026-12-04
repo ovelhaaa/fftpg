@@ -1139,6 +1139,12 @@ export function processLooper(frame, state, parameters, context) {
           ) === TIMELINE_READ_OK
         ) {
           readFromTl = true;
+          p.seamTailMagL.set(sc.seamMagL);
+          p.seamTailMagR.set(sc.seamMagR);
+          p.seamTailPhaseL.set(sc.seamPhaseL);
+          p.seamTailPhaseR.set(sc.seamPhaseR);
+          p.seamTailIfL.set(sc.seamIfL);
+          p.seamTailIfR.set(sc.seamIfR);
         }
       }
       if (!readFromTl) {

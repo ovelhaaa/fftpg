@@ -137,3 +137,48 @@ test('M8.1.1: audition policies are allowlisted and normal recall restores defau
   assert.equal(proc.moduleStates.granulator.persistent.normStrategy, 'energy');
   assert.equal(proc.moduleStates.smear.persistent.energyPolicy, 'bounded');
 });
+
+test('M8.1 Review: explicit scrambler seed preserved and sub-block events + memoryCapture + initialEffectiveParams verified', async () => {
+  const { SpectralProcessor } = await import('../dsp/runtime/spectral-processor.js');
+  const { VALID_MODULE_IDS } = await import('../dsp/registry/parameter-schema.js');
+
+  // 1. Explicit scrambler seed precedence vs audition fallback seed
+  const procExplicit = new SpectralProcessor(48000, { fftSize: 1024, overlap: 4 });
+  procExplicit.setModuleParam('scrambler', 'bypass', false);
+  procExplicit.setModuleParam('scrambler', 'seed', 7101);
+  procExplicit.resetModuleState('scrambler');
+  const expectedMap = (procExplicit.moduleStates.scrambler as any).persistent.mappingRng;
+  applyAuditionSettings(procExplicit, { seed: 9999, explicitSeeds: { scrambler: true } });
+  assert.equal((procExplicit.moduleStates.scrambler as any).persistent.mappingRng, expectedMap, 'Explicit scrambler seed must not be overwritten');
+
+  // Fallback seed matches offline-renderer when no explicit scrambler seed is set
+  const procFallback = new SpectralProcessor(48000, { fftSize: 1024, overlap: 4 });
+  procFallback.setModuleParam('scrambler', 'bypass', false);
+  procFallback.resetModuleState('scrambler');
+  applyAuditionSettings(procFallback, { seed: 4242, explicitSeeds: { scrambler: false } });
+  assert.equal(procFallback.effectiveParams.scrambler.seed, 4243);
+
+  // 2. Sub-block event in final block + memoryCapture + initialEffectiveParams
+  const sig = generateReferenceSignal('synthGuitarArp', 48000, 0.2, 55);
+  const testCase = {
+    caseId: 'subblock-test',
+    module: 'pitch',
+    stft: { sampleRate: 48000, fftSize: 1024, overlap: 4, windowType: 'hann' },
+    seed: 55,
+    events: [
+      { type: 'memoryCapture', timeSec: 0.05, slotId: 'M2', source: 'inputA' },
+      { type: 'paramChange', timeSec: (sig.left.length - 10) / 48000, moduleId: 'pitch', key: 'pitchSemitones', value: 12 },
+    ],
+  };
+  const cand = { id: 'c1', params: { pitchSemitones: 5 } };
+  const res: any = renderCaseCandidateOffline({
+    caseObj: testCase,
+    candidate: cand,
+    left: sig.left,
+    right: sig.right,
+    sampleRate: 48000,
+  });
+  assert.equal(res.initialEffectiveParams.pitch.pitchSemitones, 5, 'initialEffectiveParams must reflect starting param');
+  assert.equal(res.effectiveParams.pitch.pitchSemitones, 12, 'Final block sub-sample event must dispatch before render end');
+  assert.ok(VALID_MODULE_IDS.length === 24);
+});

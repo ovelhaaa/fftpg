@@ -418,19 +418,19 @@ export class M81CreativeLabUI {
     this.rootEl.querySelector('#m81-flag-fav')?.addEventListener('click', () => {
       if (!this.draft) return;
       this.draft.favorite = !this.draft.favorite;
-      this.persistDraft('evaluated');
+      this.persistDraft(this.draft.status === 'review_later' ? 'review_later' : 'evaluated');
       this.renderEvaluationForm();
     });
     this.rootEl.querySelector('#m81-flag-ref')?.addEventListener('click', () => {
       if (!this.draft) return;
       this.draft.needsRefinement = !this.draft.needsRefinement;
-      this.persistDraft('evaluated');
+      this.persistDraft(this.draft.status === 'review_later' ? 'review_later' : 'evaluated');
       this.renderEvaluationForm();
     });
     this.rootEl.querySelector('#m81-flag-exp')?.addEventListener('click', () => {
       if (!this.draft) return;
       this.draft.experimentalFlag = !this.draft.experimentalFlag;
-      this.persistDraft('evaluated');
+      this.persistDraft(this.draft.status === 'review_later' ? 'review_later' : 'evaluated');
       this.renderEvaluationForm();
     });
     this.rootEl.querySelector('#m81-notes')?.addEventListener('input', (e) => {
@@ -489,7 +489,13 @@ export class M81CreativeLabUI {
       }
       this.renderProgressDashboard();
       this.renderCaseList();
-      if (this.selectedCaseId) this.loadDraftForCase(this.getCurrentCase());
+      if (this.selectedCaseId) {
+        const cur = this.getCurrentCase();
+        this.loadDraftForCase(cur);
+        this.renderCaseDeck();
+        this.renderEvaluationForm();
+        if (this.subTab === 'deep') this.renderDeepDetails();
+      }
       e.target.value = '';
     });
 
@@ -506,6 +512,7 @@ export class M81CreativeLabUI {
       if (!file) return;
       try {
         const info = await this.customCtrl.loadMainAudioFile(file);
+        if (!info || info.superseded) return;
         this.rootEl.querySelector('#m81-custom-file-info').textContent =
           `${info.fileName} · ${info.durationSec.toFixed(2)} s · ${info.sampleRate} Hz · ${info.channels}ch`;
         const endInput = this.rootEl.querySelector('#m81-custom-end');
@@ -520,6 +527,7 @@ export class M81CreativeLabUI {
       if (!file) return;
       try {
         const info = await this.customCtrl.loadSidechainAudioFile(file);
+        if (!info || info.superseded) return;
         this.rootEl.querySelector('#m81-custom-sc-info').textContent =
           `${info.fileName} · ${info.durationSec.toFixed(2)} s · ${info.sampleRate} Hz`;
         this.updateCustomPrepWarnings();
@@ -711,6 +719,7 @@ export class M81CreativeLabUI {
 
     this.renderCaseList();
     this.loadDraftForCase(caseObj);
+    this.waveformView?.setBlindMaskVisuals(this.isBlindUnrevealed(caseObj));
     this.renderCaseDeck();
     this.renderEvaluationForm();
     if (this.subTab === 'deep') this.renderDeepDetails();
@@ -887,20 +896,26 @@ export class M81CreativeLabUI {
   loadDraftForCase(caseObj) {
     if (!caseObj) return;
     const existing = this.store.getEvaluation(caseObj.caseId);
-    this.draft = existing
-      ? structuredClone(existing)
-      : {
-          status: 'pending',
-          preferenceChoice: null,
-          preferredCandidateId: null,
-          quickRating: null,
-          scores: {},
-          tags: [],
-          notes: '',
-          favorite: false,
-          needsRefinement: false,
-          experimentalFlag: false,
-        };
+    const stale = this.store.isEvaluationStale(existing, caseObj, this.manifest || {});
+    const candIds = new Set((caseObj.candidates || []).map((c) => c.id));
+    const missingPreferred = Boolean(existing?.preferredCandidateId && !candIds.has(existing.preferredCandidateId));
+
+    if (existing && !stale && !missingPreferred) {
+      this.draft = structuredClone(existing);
+    } else {
+      this.draft = {
+        status: 'pending',
+        preferenceChoice: null,
+        preferredCandidateId: null,
+        quickRating: null,
+        scores: {},
+        tags: [],
+        notes: '',
+        favorite: false,
+        needsRefinement: false,
+        experimentalFlag: false,
+      };
+    }
   }
 
   persistDraft(status = 'evaluated') {
@@ -1302,12 +1317,18 @@ export class M81CreativeLabUI {
     const cand = c.candidates.find((x) => x.id === activeId) || c.candidates[0];
     if (!cand) return;
 
-    const modules = cand.effectiveParams
-      ? structuredClone(cand.effectiveParams)
+    const baseParams = cand.initialEffectiveParams || cand.effectiveParams;
+    const modules = baseParams
+      ? structuredClone(baseParams)
       : (cand.modules ? structuredClone(cand.modules) : { [c.module]: { bypass: false, ...(cand.params || {}) } });
     for (const modId of Object.keys(modules)) {
       if (modules[modId].bypass === undefined) modules[modId].bypass = false;
     }
+
+    const explicitSeeds = {
+      scrambler: (cand.modules?.scrambler?.seed !== undefined) || (c.module === 'scrambler' && cand.params?.seed !== undefined),
+      granulator: (cand.modules?.granulator?.seed !== undefined) || (c.module === 'granulator' && cand.params?.seed !== undefined),
+    };
 
     const prepNotes = [];
     if (c.sidechainFixture) {
@@ -1327,7 +1348,8 @@ export class M81CreativeLabUI {
       candidateId: cand.id,
       label: cand.label,
       stft: { ...c.stft, ...cand.stft },
-      internalPolicies: cand.effectiveInternalPolicies || cand.internalPolicies || {},
+      internalPolicies: cand.initialEffectiveInternalPolicies || cand.effectiveInternalPolicies || cand.internalPolicies || {},
+      explicitSeeds,
       chainOrder: Array.isArray(c.chain) && c.chain.length > 0 ? [...c.chain, ...VALID_MODULE_IDS.filter((id) => !c.chain.includes(id))] : VALID_MODULE_IDS.slice(),
       modules,
       seed: cand.seed ?? c.seed,

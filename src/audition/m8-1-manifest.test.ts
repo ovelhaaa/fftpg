@@ -117,6 +117,84 @@ test('M8.1 Manifest: validator strictly rejects invalid params, enums, modules, 
     assert.equal(res.valid, false);
     assert.ok(res.errors.some((e) => e.includes('out of range')));
   }
+
+  // 9. Unsafe caseId or candidate id path traversal
+  {
+    const m = structuredClone(base);
+    m.cases[0].caseId = '../escape';
+    const res1 = validateAuditionManifest(m);
+    assert.equal(res1.valid, false);
+    assert.ok(res1.errors.some((e) => e.includes('safe path component')));
+
+    const m2 = structuredClone(base);
+    m2.cases[0].candidates[0].id = 'bad/id';
+    const res2 = validateAuditionManifest(m2);
+    assert.equal(res2.valid, false);
+    assert.ok(res2.errors.some((e) => e.includes('safe path component')));
+  }
+
+  // 10. Malformed params / modules shape rejected instead of silently ignored
+  {
+    const m = structuredClone(base);
+    m.cases[0].candidates[0].params = 'invalid';
+    const res = validateAuditionManifest(m);
+    assert.equal(res.valid, false);
+    assert.ok(res.errors.some((e) => e.includes('params must be a plain object')));
+  }
+
+  // 11. Object.prototype keys in internalPolicies rejected cleanly
+  {
+    const m = structuredClone(base);
+    m.cases[0].candidates[0].internalPolicies = JSON.parse('{"toString":{"constructor":"energy"}}');
+    const res = validateAuditionManifest(m);
+    assert.equal(res.valid, false);
+    assert.ok(res.errors.some((e) => e.includes('has no supported internalPolicies')));
+  }
+
+  // 12. Explicit null windowType & candidate sampleRate override rejected
+  {
+    const m = structuredClone(base);
+    m.cases[0].stft.windowType = null;
+    const res1 = validateAuditionManifest(m);
+    assert.equal(res1.valid, false);
+    assert.ok(res1.errors.some((e) => e.includes('windowType')));
+
+    const m2 = structuredClone(base);
+    m2.cases[0].candidates[0].stft = { sampleRate: 44100 };
+    const res2 = validateAuditionManifest(m2);
+    assert.equal(res2.valid, false);
+    assert.ok(res2.errors.some((e) => e.includes('sampleRate override')));
+  }
+
+  // 13. Event ordering normalization & distinct candidate seeds
+  {
+    const m = structuredClone(base);
+    const evCase = m.cases.find((c: any) => Array.isArray(c.events) && c.events.length >= 2);
+    evCase.candidates[0].events = evCase.events.slice();
+    evCase.candidates[1].events = evCase.events.slice().reverse();
+    evCase.candidates[1].params = structuredClone(evCase.candidates[0].params);
+    const resDupEv = validateAuditionManifest(m);
+    assert.equal(resDupEv.valid, false);
+    assert.ok(resDupEv.errors.some((e) => e.includes('identical effective DSP configuration')));
+
+    const mSeed = structuredClone(base);
+    const granCase = mSeed.cases.find((c: any) => c.module === 'granulator');
+    granCase.candidates[1].params = structuredClone(granCase.candidates[0].params);
+    granCase.candidates[1].internalPolicies = structuredClone(granCase.candidates[0].internalPolicies);
+    granCase.candidates[1].seed = 9999;
+    const resSeedDiff = validateAuditionManifest(mSeed);
+    assert.equal(resSeedDiff.valid, true, `Distinct candidate seeds must not be flagged duplicate: ${resSeedDiff.errors.join('; ')}`);
+  }
+
+  // 14. All candidates bypassed excludes module from coveredModules
+  {
+    const m = structuredClone(base);
+    const pitchCase = m.cases.find((c: any) => c.module === 'pitch');
+    for (const cand of pitchCase.candidates) cand.params.bypass = true;
+    const res = validateAuditionManifest(m);
+    assert.equal(res.valid, false);
+    assert.ok(res.coverage?.missingModules.includes('pitch'));
+  }
 });
 
 test('M8.1 Fixtures: all audition fixtures generate finite non-silent deterministic stereo buffers', () => {
@@ -124,7 +202,9 @@ test('M8.1 Fixtures: all audition fixtures generate finite non-silent determinis
     const a = generateReferenceSignal(id, 48000, 0.5, 12345);
     const b = generateReferenceSignal(id, 48000, 0.5, 12345);
     assert.equal(a.left.length, 24000);
-    assert.deepEqual(a.left, b.left, `Fixture ${id} must be bit-deterministic`);
+    assert.equal(a.right.length, 24000);
+    assert.deepEqual(a.left, b.left, `Fixture ${id} left must be bit-deterministic`);
+    assert.deepEqual(a.right, b.right, `Fixture ${id} right must be bit-deterministic`);
     let energy = 0;
     for (let i = 0; i < a.left.length; i++) {
       assert.ok(Number.isFinite(a.left[i]) && Number.isFinite(a.right[i]));

@@ -17,18 +17,20 @@ export const OFFLINE_BLOCK_SIZE = 128;
 
 function applyDeterministicSeed(proc, seed) {
   const s = (Number.isInteger(seed) && seed > 0 ? seed : 1337) >>> 0;
+  const paramSeed = (s % 65534) + 1;
   for (const modId of VALID_MODULE_IDS) {
+    if (modId === 'scrambler' || modId === 'granulator') continue;
     const st = proc.moduleStates[modId];
     if (!st || !st.persistent) continue;
     if ('rngState' in st.persistent) {
       st.persistent.rngState = (s ^ (modId.length * 2654435761)) >>> 0 || 1;
     }
-    if (modId === 'scrambler' && proc.effectiveParams.scrambler) {
-      proc.setModuleParam('scrambler', 'seed', ((s % 65534) + 1));
-    }
-    if (modId === 'granulator' && proc.effectiveParams.granulator) {
-      proc.setModuleParam('granulator', 'seed', ((s % 65534) + 1));
-    }
+  }
+  if (proc.effectiveParams.scrambler) {
+    proc.setModuleParam('scrambler', 'seed', paramSeed);
+  }
+  if (proc.effectiveParams.granulator) {
+    proc.setModuleParam('granulator', 'seed', paramSeed);
   }
 }
 
@@ -52,8 +54,16 @@ function dispatchTemporalEvent(proc, ev) {
       break;
     case 'memoryCapture': {
       const slotId = ev.slotId || 'M1';
-      if (typeof proc.captureFrameToMemory === 'function') {
-        proc.captureFrameToMemory(slotId, ev.source || 'inputA');
+      const capturePoint = ev.source ?? 'inputA';
+      if (!['inputA', 'inputB', 'output'].includes(capturePoint)) {
+        throw new Error(`Unsupported memoryCapture source "${String(capturePoint)}"`);
+      }
+      if (typeof proc.requestMemoryCapture !== 'function') {
+        throw new Error('SpectralProcessor.requestMemoryCapture is unavailable for memoryCapture event');
+      }
+      const ok = proc.requestMemoryCapture(slotId, { capturePoint });
+      if (!ok) {
+        throw new Error(`memoryCapture failed for slot "${slotId}" (source="${capturePoint}")`);
       }
       break;
     }
@@ -95,7 +105,7 @@ export function renderCaseCandidateOffline({
     sampleRate,
     fftSize: candidate.stft?.fftSize || caseObj.stft?.fftSize || 2048,
     overlap: candidate.stft?.overlap || caseObj.stft?.overlap || 4,
-    windowType: candidate.stft?.windowType || caseObj.stft?.windowType || 'hann',
+    windowType: candidate.stft?.windowType ?? caseObj.stft?.windowType ?? 'hann',
   };
 
   const proc = new SpectralProcessor(stft.sampleRate, {
@@ -140,6 +150,28 @@ export function renderCaseCandidateOffline({
       }
     }
   }
+  if (overrides.scrambler || proc.effectiveParams.scrambler) {
+    proc.resetModuleState?.('scrambler');
+  }
+  if (overrides.granulator || proc.effectiveParams.granulator) {
+    proc.resetModuleState?.('granulator');
+  }
+
+  const snapshotEffective = () => {
+    const params = {};
+    const policies = {};
+    for (const modId of new Set([...activeModuleIds, ...Object.keys(overrides)])) {
+      params[modId] = structuredClone(proc.effectiveParams[modId]);
+      if (modId === 'granulator' && proc.moduleStates.granulator?.persistent) {
+        policies.granulator = { normStrategy: proc.moduleStates.granulator.persistent.normStrategy };
+      }
+      if (modId === 'smear' && proc.moduleStates.smear?.persistent) {
+        policies.smear = { energyPolicy: proc.moduleStates.smear.persistent.energyPolicy };
+      }
+    }
+    return { params, policies };
+  };
+  const initialSnapshot = snapshotEffective();
 
   proc.transport.setBpm(120);
   proc.transport.start();
@@ -151,11 +183,12 @@ export function renderCaseCandidateOffline({
   const bOutR = new Float32Array(OFFLINE_BLOCK_SIZE);
 
   const rawEvents = (candidate.events ?? caseObj.events ?? [])
-    .map((ev) => ({
+    .map((ev, idx) => ({
       ...ev,
+      idx,
       samplePos: Math.max(0, Math.min(totalSamples - 1, Math.round((ev.timeSec || 0) * stft.sampleRate))),
     }))
-    .sort((a, b) => a.samplePos - b.samplePos);
+    .sort((a, b) => (a.samplePos - b.samplePos) || (a.idx - b.idx));
 
   let evIdx = 0;
   const blockTimesMs = [];
@@ -167,43 +200,44 @@ export function renderCaseCandidateOffline({
       return { cancelled: true, candidateId: candidate.id };
     }
 
-    while (evIdx < rawEvents.length && rawEvents[evIdx].samplePos <= pos) {
-      dispatchTemporalEvent(proc, rawEvents[evIdx]);
-      evIdx++;
+    const blockEnd = Math.min(totalSamples, pos + OFFLINE_BLOCK_SIZE);
+    let cursor = pos;
+    while (cursor < blockEnd) {
+      while (evIdx < rawEvents.length && rawEvents[evIdx].samplePos <= cursor) {
+        dispatchTemporalEvent(proc, rawEvents[evIdx]);
+        evIdx++;
+      }
+      const nextEvSample = evIdx < rawEvents.length ? rawEvents[evIdx].samplePos : blockEnd;
+      const segEnd = Math.min(blockEnd, nextEvSample);
+      const segLen = segEnd - cursor;
+      const inPair = [left.subarray(cursor, segEnd), right.subarray(cursor, segEnd)];
+      const scPair = sidechainLeft
+        ? [sidechainLeft.subarray(cursor, segEnd), (sidechainRight || sidechainLeft).subarray(cursor, segEnd)]
+        : null;
+
+      const t0 = performance.now();
+      proc.processBlock(inPair, [bOutL.subarray(0, segLen), bOutR.subarray(0, segLen)], scPair);
+      const dt = performance.now() - t0;
+      blockTimesMs.push(dt);
+
+      outL.set(bOutL.subarray(0, segLen), cursor);
+      outR.set(bOutR.subarray(0, segLen), cursor);
+      cursor = segEnd;
     }
 
-    const n = Math.min(OFFLINE_BLOCK_SIZE, totalSamples - pos);
-    const inPair = [left.subarray(pos, pos + n), right.subarray(pos, pos + n)];
-    const scPair = sidechainLeft
-      ? [sidechainLeft.subarray(pos, pos + n), (sidechainRight || sidechainLeft).subarray(pos, pos + n)]
-      : null;
-
-    const t0 = performance.now();
-    proc.processBlock(inPair, [bOutL.subarray(0, n), bOutR.subarray(0, n)], scPair);
-    const dt = performance.now() - t0;
-    blockTimesMs.push(dt);
-
-    outL.set(bOutL.subarray(0, n), pos);
-    outR.set(bOutR.subarray(0, n), pos);
-
     blockIndex++;
-    if (onProgress && (blockIndex % 48 === 0 || pos + n >= totalSamples)) {
+    if (onProgress && (blockIndex % 48 === 0 || blockEnd >= totalSamples)) {
       onProgress(Math.min(100, Math.round((blockIndex / totalBlocks) * 100)));
     }
   }
 
-  // Extract actual applied parameters & policies from DSP
-  const effectiveParams = {};
-  const effectiveInternalPolicies = {};
-  for (const modId of new Set([...activeModuleIds, ...Object.keys(overrides)])) {
-    effectiveParams[modId] = structuredClone(proc.effectiveParams[modId]);
-    if (modId === 'granulator' && proc.moduleStates.granulator?.persistent) {
-      effectiveInternalPolicies.granulator = { normStrategy: proc.moduleStates.granulator.persistent.normStrategy };
-    }
-    if (modId === 'smear' && proc.moduleStates.smear?.persistent) {
-      effectiveInternalPolicies.smear = { energyPolicy: proc.moduleStates.smear.persistent.energyPolicy };
-    }
+  if (evIdx < rawEvents.length) {
+    throw new Error(`Undispatched temporal events remaining (${rawEvents.length - evIdx})`);
   }
+
+  const finalSnapshot = snapshotEffective();
+  const effectiveParams = finalSnapshot.params;
+  const effectiveInternalPolicies = finalSnapshot.policies;
 
   const audioMetrics = computeActiveAudioMetrics(outL, outR, stft.sampleRate);
   const resReport = analyzeChainResources(
@@ -224,6 +258,8 @@ export function renderCaseCandidateOffline({
     right: outR,
     sampleRate: stft.sampleRate,
     stft,
+    initialEffectiveParams: initialSnapshot.params,
+    initialEffectiveInternalPolicies: initialSnapshot.policies,
     effectiveParams,
     effectiveInternalPolicies,
     metrics: {

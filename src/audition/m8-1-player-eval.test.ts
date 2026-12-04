@@ -325,6 +325,23 @@ test('M8.1 EvaluationStore & Blind: persistence, stale detection, quota fallback
   assert.equal(badJson.ok, false);
   assert.equal(reloaded.records.size, 2);
 
+  // Reject invalid downstream fields (notes, scores, tags, status) before mutating store
+  const badNotes = reloaded.importJson({
+    schema: EVALUATION_SCHEMA,
+    version: EVALUATION_SCHEMA_VERSION,
+    evaluations: [{ caseId: 'c-new', notes: 12345 }],
+  });
+  assert.equal(badNotes.ok, false);
+  assert.equal(reloaded.records.size, 2);
+
+  const badScores = reloaded.importJson({
+    schema: EVALUATION_SCHEMA,
+    version: EVALUATION_SCHEMA_VERSION,
+    evaluations: [{ caseId: 'c-new', scores: { musicality: 99 } }],
+  });
+  assert.equal(badScores.ok, false);
+  assert.equal(reloaded.records.size, 2);
+
   // Merge without duplication
   const dupMerge = reloaded.importJson(fullExp);
   assert.equal(dupMerge.ok, true);
@@ -355,4 +372,35 @@ test('M8.1.1: per-candidate latency is measured at render rate, not decode rate'
   assert.ok(Math.abs(p.computeAlignmentOffsetSec(c, 44100, { metrics: { latencyMs: 511 / 48 } }) - 511 / 48000) < 1e-9);
   assert.ok(Math.abs(p.computeAlignmentOffsetSec(c, 44100, { stft: { fftSize: 4096 } }) - 4095 / 48000) < 1e-9);
   assert.equal(p.computeAlignmentOffsetSec({ ...c, alignmentPolicy: 'preserveCreativeDelay' }, 44100, { metrics: { latencyMs: 99 } }), 0);
+});
+
+test('M8.1 Review: CustomAuditionController ignores superseded file decodes per slot', async () => {
+  const { CustomAuditionController } = await import('./custom-audition.js');
+  let resolveSlow: any;
+  let call = 0;
+  const ctrl = new CustomAuditionController({
+    getAudioContext: () => ({
+      decodeAudioData: async () => {
+        const cur = ++call;
+        if (cur === 1) {
+          return new Promise((r) => {
+            resolveSlow = () => r({ duration: 5, sampleRate: 48000, numberOfChannels: 1 });
+          });
+        }
+        return { duration: 2, sampleRate: 48000, numberOfChannels: 1 };
+      },
+    }),
+  });
+
+  const slowFile: any = { name: 'slow.wav', arrayBuffer: async () => new ArrayBuffer(8) };
+  const fastFile: any = { name: 'fast.wav', arrayBuffer: async () => new ArrayBuffer(8) };
+  const p1 = ctrl.loadMainAudioFile(slowFile);
+  const p2 = ctrl.loadMainAudioFile(fastFile);
+  const r2: any = await p2;
+  resolveSlow();
+  const r1: any = await p1;
+
+  assert.equal(r2.superseded, false);
+  assert.equal(r1.superseded, true);
+  assert.equal(ctrl.sourceFileName, 'fast.wav');
 });

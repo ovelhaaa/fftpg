@@ -52,6 +52,27 @@ function computeDspCoreHash(): string {
   return h.digest('hex').slice(0, 16);
 }
 
+function computeInputFingerprint(): string {
+  const trackedInputs = [
+    'regression/m8-1-audition-manifest.json',
+    'src/dsp/fixtures.js',
+    'src/dsp/core/audition-settings.js',
+    'src/audition/manifest-validator.js',
+    'src/audition/offline-renderer.js',
+    'src/audition/loudness.js',
+    'scripts/render-m8-1-audition.ts',
+  ];
+  const h = crypto.createHash('sha256');
+  h.update(`dspCore:${computeDspCoreHash()}\0`);
+  for (const rel of trackedInputs) {
+    h.update(rel);
+    h.update('\0');
+    h.update(fs.readFileSync(path.resolve(rel)));
+    h.update('\0');
+  }
+  return h.digest('hex').slice(0, 16);
+}
+
 function tryGitShortSha(): string {
   try {
     return execFileSync('git', ['rev-parse', '--short', 'HEAD'], { stdio: ['ignore', 'pipe', 'pipe'] }).toString('utf8').trim();
@@ -99,18 +120,53 @@ function writeStereoWavPcm16(filePath: string, left: Float32Array, right: Float3
   fs.writeFileSync(filePath, buf);
 }
 
-function verifyWavHeader(filePath: string): boolean {
+function verifyWavFile(filePath: string, expectedSha256?: string | null): boolean {
   if (!fs.existsSync(filePath)) return false;
   const stat = fs.statSync(filePath);
-  if (stat.size <= 44) return false;
-  const fd = fs.openSync(filePath, 'r');
-  try {
-    const hdr = Buffer.allocUnsafe(12);
-    fs.readSync(fd, hdr, 0, 12, 0);
-    return hdr.toString('ascii', 0, 4) === 'RIFF' && hdr.toString('ascii', 8, 12) === 'WAVE';
-  } finally {
-    fs.closeSync(fd);
+  if (stat.size < 44) return false;
+  const buf = fs.readFileSync(filePath);
+  if (buf.length < 44) return false;
+  if (buf.toString('ascii', 0, 4) !== 'RIFF' || buf.toString('ascii', 8, 12) !== 'WAVE') {
+    return false;
   }
+
+  let hasFmt = false;
+  let hasData = false;
+  let offset = 12;
+  while (offset + 8 <= buf.length) {
+    const chunkId = buf.toString('ascii', offset, offset + 4);
+    const chunkSize = buf.readUInt32LE(offset + 4);
+    const payloadStart = offset + 8;
+    const payloadEnd = payloadStart + chunkSize;
+    if (payloadEnd > buf.length) return false;
+
+    if (chunkId === 'fmt ') {
+      if (chunkSize < 16) return false;
+      const audioFormat = buf.readUInt16LE(payloadStart);
+      const numChannels = buf.readUInt16LE(payloadStart + 2);
+      const sampleRate = buf.readUInt32LE(payloadStart + 4);
+      const byteRate = buf.readUInt32LE(payloadStart + 8);
+      const blockAlign = buf.readUInt16LE(payloadStart + 12);
+      const bitsPerSample = buf.readUInt16LE(payloadStart + 14);
+      if (audioFormat !== 1 || numChannels !== 2 || bitsPerSample !== 16 || sampleRate < 8000) {
+        return false;
+      }
+      if (blockAlign !== 4 || byteRate !== sampleRate * 4) return false;
+      hasFmt = true;
+    } else if (chunkId === 'data') {
+      if (chunkSize === 0 || chunkSize % 4 !== 0) return false;
+      hasData = true;
+    }
+
+    offset = payloadEnd + (chunkSize & 1);
+  }
+
+  if (!hasFmt || !hasData) return false;
+  if (expectedSha256) {
+    const actualSha = crypto.createHash('sha256').update(buf).digest('hex').slice(0, 16);
+    if (actualSha !== expectedSha256) return false;
+  }
+  return true;
 }
 
 function verifyGeneratedManifest(baseDir = PUBLIC_ROOT) {
@@ -119,10 +175,64 @@ function verifyGeneratedManifest(baseDir = PUBLIC_ROOT) {
     throw new Error(`Missing generated manifest: ${manifestPath}`);
   }
   const gen = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+
+  const currentDspSha = computeDspCoreHash();
+  if (gen.dspCoreSha256 !== currentDspSha) {
+    throw new Error(
+      `Generated manifest dspCoreSha256 mismatch (expected ${currentDspSha}, got ${gen.dspCoreSha256}); run npm run render:m8-1`
+    );
+  }
+  const currentFingerprint = computeInputFingerprint();
+  if (gen.inputFingerprint !== currentFingerprint) {
+    throw new Error(
+      `Generated manifest inputFingerprint mismatch (expected ${currentFingerprint}, got ${gen.inputFingerprint}); run npm run render:m8-1`
+    );
+  }
+
+  const expectedShaByRel = new Map<string, string>();
+  const digestErrors: string[] = [];
+  if (Array.isArray(gen.cases)) {
+    for (const c of gen.cases) {
+      if (!c || typeof c !== 'object') continue;
+      if (typeof c.dryAudioPath === 'string') {
+        if (typeof c.dryAudioSha256 !== 'string' || !c.dryAudioSha256) {
+          digestErrors.push(`${c.caseId ?? 'unknown'}: missing dryAudioSha256`);
+        } else {
+          const prev = expectedShaByRel.get(c.dryAudioPath);
+          if (prev && prev !== c.dryAudioSha256) {
+            digestErrors.push(`${c.dryAudioPath}: conflicting dryAudioSha256 digests`);
+          }
+          expectedShaByRel.set(c.dryAudioPath, c.dryAudioSha256);
+        }
+      }
+      if (Array.isArray(c.candidates)) {
+        for (const cand of c.candidates) {
+          if (!cand || typeof cand !== 'object') continue;
+          if (typeof cand.audioPath === 'string') {
+            if (typeof cand.audioSha256 !== 'string' || !cand.audioSha256) {
+              digestErrors.push(`${c.caseId ?? 'unknown'}/${cand.id ?? 'unknown'}: missing audioSha256`);
+            } else {
+              const prev = expectedShaByRel.get(cand.audioPath);
+              if (prev && prev !== cand.audioSha256) {
+                digestErrors.push(`${cand.audioPath}: conflicting audioSha256 digests`);
+              }
+              expectedShaByRel.set(cand.audioPath, cand.audioSha256);
+            }
+          }
+        }
+      }
+    }
+  }
+  if (digestErrors.length > 0) {
+    throw new Error(`Generated manifest digest validation failed:\n${digestErrors.join('\n')}`);
+  }
+
   const val = validateAuditionManifest(gen, {
     assetExists: (rel: string) => {
       if (rel.startsWith('/') || rel.includes('..')) return false;
-      return verifyWavHeader(path.join(baseDir, rel));
+      const expectedSha = expectedShaByRel.get(rel);
+      if (!expectedSha) return false;
+      return verifyWavFile(path.join(baseDir, rel), expectedSha);
     },
   });
   if (!val.valid) {
@@ -155,6 +265,7 @@ function main() {
   fs.mkdirSync(OUT_DIR, { recursive: true });
 
   const dspCoreSha256 = computeDspCoreHash();
+  const inputFingerprint = computeInputFingerprint();
   const sourceCommit = tryGitShortSha();
 
   const dryCache = new Map<string, { left: Float32Array; right: Float32Array; metrics: any }>();
@@ -194,6 +305,9 @@ function main() {
     const genCandidates = [];
     const rendered = [];
     for (const cand of c.candidates) {
+      if (cand.stft?.sampleRate !== undefined && cand.stft.sampleRate !== sr) {
+        throw new Error(`Candidate ${c.caseId}/${cand.id} sampleRate (${cand.stft.sampleRate}) does not match case sampleRate (${sr})`);
+      }
       const res = renderCaseCandidateOffline({
         caseObj: c,
         candidate: cand,
@@ -232,6 +346,8 @@ function main() {
         ...cand,
         audioPath: candRel,
         audioSha256: sha256File(candAbs),
+        initialEffectiveParams: res.initialEffectiveParams,
+        initialEffectiveInternalPolicies: res.initialEffectiveInternalPolicies,
         effectiveParams: res.effectiveParams,
         effectiveInternalPolicies: res.effectiveInternalPolicies,
         metrics: res.metrics,
@@ -258,6 +374,7 @@ function main() {
     generatedAt: new Date().toISOString(),
     sourceCommit,
     dspCoreSha256,
+    inputFingerprint,
     algorithmRevision: srcManifest.algorithmRevision,
     note: srcManifest.note,
     humanEvaluation: { status: 'pending', listener: null, sessionDate: null, notes: null },

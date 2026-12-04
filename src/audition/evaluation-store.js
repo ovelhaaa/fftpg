@@ -327,10 +327,68 @@ export class EvaluationStore {
       return { ok: false, error: 'Campo "evaluations" deve ser um array' };
     }
 
+    const allowedRatings = new Set(QUICK_RATINGS.map((r) => r.id));
+    const allowedStatuses = new Set(['evaluated', 'review_later', 'pending']);
+    const validateEvalEntry = (ev, label) => {
+      if (!ev || typeof ev !== 'object' || Array.isArray(ev)) {
+        return `${label} inválido (objeto esperado)`;
+      }
+      if (typeof ev.caseId !== 'string' || !ev.caseId.trim()) {
+        return `${label} inválido (caseId ausente)`;
+      }
+      if (ev.status !== undefined && !allowedStatuses.has(ev.status)) {
+        return `${label}.status inválido: ${String(ev.status)}`;
+      }
+      if (ev.roundId !== undefined && ev.roundId !== null && typeof ev.roundId !== 'string') {
+        return `${label}.roundId inválido`;
+      }
+      if (ev.preferenceChoice !== undefined && ev.preferenceChoice !== null && typeof ev.preferenceChoice !== 'string') {
+        return `${label}.preferenceChoice inválido`;
+      }
+      if (ev.preferredCandidateId !== undefined && ev.preferredCandidateId !== null && typeof ev.preferredCandidateId !== 'string') {
+        return `${label}.preferredCandidateId inválido`;
+      }
+      if (ev.quickRating !== undefined && ev.quickRating !== null && !allowedRatings.has(ev.quickRating)) {
+        return `${label}.quickRating inválido: ${String(ev.quickRating)}`;
+      }
+      if (ev.notes !== undefined && typeof ev.notes !== 'string') {
+        return `${label}.notes deve ser string`;
+      }
+      if (ev.tags !== undefined && (!Array.isArray(ev.tags) || ev.tags.some((t) => typeof t !== 'string'))) {
+        return `${label}.tags deve ser um array de strings`;
+      }
+      if (ev.scores !== undefined) {
+        if (!ev.scores || typeof ev.scores !== 'object' || Array.isArray(ev.scores)) {
+          return `${label}.scores deve ser um objeto`;
+        }
+        for (const [sk, sv] of Object.entries(ev.scores)) {
+          if (sv !== 'na' && (!Number.isInteger(sv) || sv < 1 || sv > 5)) {
+            return `${label}.scores.${sk} inválido (esperado 1..5 ou 'na')`;
+          }
+        }
+      }
+      for (const bKey of ['favorite', 'needsRefinement', 'experimentalFlag', 'loudnessMatching', 'blindModeUsed']) {
+        if (ev[bKey] !== undefined && typeof ev[bKey] !== 'boolean') {
+          return `${label}.${bKey} deve ser boolean`;
+        }
+      }
+      if (ev.evaluatedAt !== undefined && (typeof ev.evaluatedAt !== 'string' || Number.isNaN(Date.parse(ev.evaluatedAt)))) {
+        return `${label}.evaluatedAt deve ser data ISO válida`;
+      }
+      return null;
+    };
+
     for (let i = 0; i < parsed.evaluations.length; i++) {
-      const ev = parsed.evaluations[i];
-      if (!ev || typeof ev.caseId !== 'string' || !ev.caseId.trim()) {
-        return { ok: false, error: `evaluations[${i}] inválido (caseId ausente)` };
+      const err = validateEvalEntry(parsed.evaluations[i], `evaluations[${i}]`);
+      if (err) return { ok: false, error: err };
+    }
+    if (parsed.history !== undefined) {
+      if (!Array.isArray(parsed.history)) {
+        return { ok: false, error: 'Campo "history" deve ser um array' };
+      }
+      for (let i = 0; i < parsed.history.length; i++) {
+        const err = validateEvalEntry(parsed.history[i], `history[${i}]`);
+        if (err) return { ok: false, error: err };
       }
     }
 

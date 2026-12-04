@@ -38,6 +38,8 @@ export class CustomAuditionController {
     this.activeWorker = null;
     this.activeJobId = 0;
     this.activeJobFinish = null;
+    this.mainLoadGen = 0;
+    this.sidechainLoadGen = 0;
     this.createWorker = options.createWorker || (() => new Worker(new URL('./offline-render-worker.js', import.meta.url), { type: 'module' }));
   }
 
@@ -50,10 +52,15 @@ export class CustomAuditionController {
   }
 
   async loadMainAudioFile(file) {
+    const gen = ++this.mainLoadGen;
     const audioBuffer = await this.decodeLocalFile(file);
+    if (gen !== this.mainLoadGen) {
+      return { superseded: true };
+    }
     this.sourceFileName = file.name;
     this.sourceBuffer = audioBuffer;
     return {
+      superseded: false,
       fileName: file.name,
       durationSec: audioBuffer.duration,
       sampleRate: audioBuffer.sampleRate,
@@ -62,10 +69,15 @@ export class CustomAuditionController {
   }
 
   async loadSidechainAudioFile(file) {
+    const gen = ++this.sidechainLoadGen;
     const audioBuffer = await this.decodeLocalFile(file);
+    if (gen !== this.sidechainLoadGen) {
+      return { superseded: true };
+    }
     this.sidechainFileName = file.name;
     this.sidechainBuffer = audioBuffer;
     return {
+      superseded: false,
       fileName: file.name,
       durationSec: audioBuffer.duration,
       sampleRate: audioBuffer.sampleRate,
@@ -207,6 +219,8 @@ export class CustomAuditionController {
               id: r.candidateId,
               audioBuffer: makeAudioBuffer(r.left, r.right, r.sampleRate),
               metrics: r.metrics,
+              initialEffectiveParams: r.initialEffectiveParams,
+              initialEffectiveInternalPolicies: r.initialEffectiveInternalPolicies,
               effectiveParams: r.effectiveParams,
             })),
           ];

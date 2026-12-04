@@ -9,7 +9,7 @@
 - **Veredito Técnico**: **PASS WITH LIMITATIONS**
 - **Objetivo entregue**: O laboratório de audição (`audition.html`) foi transformado no **Creative Qualification Lab**, mantendo integralmente o modo legado `M1–M7 — Regression & Demos`, preservando os **24 módulos espectrais**, os **95 factory presets**, a arquitetura 100% JavaScript puro (sem backend, sem WASM, sem CMSIS-DSP, sem Spectral Compiler).
 - **Cobertura completa**: **33 casos** organizados em **8 rodadas**, cobrindo todos os **24 módulos**, comparações de **FFT (512–4096)**, **Overlap (2/4/8)**, comparação cruzada atmosférica (`Blur` vs `Smear` vs `Diffusion Reverb`) e **4 cadeias completas**.
-- **Qualidade de código e build**: `npm run lint` (`0` erros), `npm test` (**161/161** aprovados), `npm run build` (**PASS**), `npm run render:m8-1` (**133 WAVs / 216.80 MB** em `165.04 s`), E2E M8.1 (**15/15 fluxos** com `0` erros) e E2E M8.0 (**PASS** com `0` erros).
+- **Qualidade de código e build**: `npm run lint` (`0` erros), `npm test` (**168/168** aprovados), `npm run build` (**PASS**), `npm run render:m8-1` (**134 WAVs / 218.27 MB** em `69.95 s`), `npm run verify:m8-1` (**PASS**), E2E M8.1 (**15/15 fluxos** com `0` erros) e E2E M8.0 (**PASS** com `0` erros).
 
 ---
 
@@ -17,7 +17,7 @@
 
 - **HEAD de partida (`origin/main`)**: `62deea3` (`Merge pull request #2 from ovelhaaa/m8-0-technical-closure`, contendo as correções do PR #2 e `.github/workflows/deploy-pages.yml`).
 - **Branch de trabalho**: `m8-1-musical-audition-lab`, ramificada diretamente de `origin/main` (`62deea3`).
-- **DSP Core SHA-256 (M8.1)**: `53e36c459746bbc5`.
+- **DSP Core SHA-256 (M8.1)**: `ae7fb37dafb8fdf9`.
 
 ---
 
@@ -174,10 +174,10 @@ Todos os 24 IDs em `VALID_MODULE_IDS` possuem cobertura validada automaticamente
 | Comando | Escopo | Resultado |
 |---|---|---|
 | `npm run lint` | `tsc --noEmit` | **PASS** (0 erros) |
-| `npm test` | 28 suítes (DSP M1–M8.0 + `m8-1-looper-seam`, `m8-1-manifest`, `m8-1-player-eval`, `m8-1-custom-render`) | **161 / 161 PASS** (0 falhas, 0 ignorados) |
-| `npm run render:m8-1` | Validação estrita + geração de 133 WAVs | **PASS** (165.04 s) |
-| `npm run verify:m8-1` | Verificação de headers RIFF e cobertura 24/8 | **PASS** |
-| `npm run build` | Bundle Vite multipágina + Worklet + Worker | **PASS** (2.08 s) |
+| `npm test` | 28 suítes (DSP M1–M8.0 + `m8-1-looper-seam`, `m8-1-manifest`, `m8-1-player-eval`, `m8-1-custom-render`) | **168 / 168 PASS** (0 falhas, 0 ignorados) |
+| `npm run render:m8-1` | Validação estrita + geração de 134 WAVs | **PASS** (69.95 s) |
+| `npm run verify:m8-1` | Verificação de formato PCM, SHA-256 dos WAVs, fingerprint de entrada e cobertura 24/8 | **PASS** |
+| `npm run build` | Bundle Vite multipágina + Worklet + Worker | **PASS** (1.26 s) |
 
 ---
 
@@ -199,9 +199,9 @@ Todos os 24 IDs em `VALID_MODULE_IDS` possuem cobertura validada automaticamente
 
 ## 21. Tamanho dos Assets
 
-- **`dist/audition-m8-1/`**: **134 arquivos** (133 WAVs PCM16 estéreo + `manifest.generated.json`), **`217.12 MB`**.
-- **Tempo de renderização M8.1**: **`165.04 s`**.
-- **`dist/` completo local** (incluindo diretórios locais acumulados de `regression-audio` e assets Vite): **384 arquivos**, **`513.46 MB`**.
+- **`dist/audition-m8-1/`**: **135 arquivos** (134 WAVs PCM16 estéreo + `manifest.generated.json`), **`218.69 MB`**.
+- **Tempo de renderização M8.1**: **`69.95 s`**.
+- **`dist/` completo local** (incluindo diretórios locais acumulados de `regression-audio` e assets Vite): **385 arquivos**, **`515.04 MB`**.
 
 ---
 

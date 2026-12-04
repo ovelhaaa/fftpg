@@ -69,20 +69,33 @@ export class AuditionWaveformView {
     this.render();
   }
 
-  _computeWaveformPeaks(audioBuffer, numCols) {
-    const key = `${this._bundle?.caseId}:${this._activeTrackId}:${numCols}`;
+  _getAlignedSampleWindow(audioBuffer, offsetSec = 0) {
+    const sr = audioBuffer.sampleRate || 48000;
+    const totalLen = audioBuffer.length;
+    const startSample = offsetSec > 0
+      ? Math.max(0, Math.min(totalLen - 1, Math.floor(offsetSec * sr)))
+      : 0;
+    const spanSamples = this._durationSec > 0
+      ? Math.max(1, Math.min(totalLen - startSample, Math.floor(this._durationSec * sr)))
+      : totalLen - startSample;
+    const endSample = Math.min(totalLen, startSample + spanSamples);
+    return { startSample, endSample, spanLen: Math.max(1, endSample - startSample) };
+  }
+
+  _computeWaveformPeaks(audioBuffer, numCols, offsetSec = 0) {
+    const { startSample, spanLen } = this._getAlignedSampleWindow(audioBuffer, offsetSec);
+    const key = `${this._bundle?.caseId}:${this._activeTrackId}:${numCols}:${startSample}:${spanLen}`;
     if (this._peaks && this._peaksTrackKey === key) return this._peaks;
 
     const ch0 = audioBuffer.getChannelData(0);
     const ch1 = audioBuffer.numberOfChannels > 1 ? audioBuffer.getChannelData(1) : ch0;
-    const len = ch0.length;
     const minArr = new Float32Array(numCols);
     const maxArr = new Float32Array(numCols);
-    const step = Math.max(1, Math.floor(len / numCols));
+    const step = Math.max(1, Math.floor(spanLen / numCols));
 
     for (let x = 0; x < numCols; x++) {
-      const start = Math.floor((x * len) / numCols);
-      const end = Math.min(len, start + step);
+      const start = startSample + Math.floor((x * spanLen) / numCols);
+      const end = Math.min(startSample + spanLen, start + step);
       let mn = 1;
       let mx = -1;
       const stride = Math.max(1, Math.floor((end - start) / 64));
@@ -130,19 +143,20 @@ export class AuditionWaveformView {
       return;
     }
 
+    const offsetSec = track.latencyOffsetSec || 0;
     if (this.viewMode === 'spectrum') {
-      this._drawSpectrum(g, w, h, track.buffer, track.latencyOffsetSec || 0);
+      this._drawSpectrum(g, w, h, track.buffer, offsetSec);
     } else if (this.viewMode === 'spectrogram') {
-      this._drawSpectrogram(g, w, h, track.buffer);
+      this._drawSpectrogram(g, w, h, track.buffer, offsetSec);
     } else {
-      this._drawWaveform(g, w, h, track.buffer);
+      this._drawWaveform(g, w, h, track.buffer, offsetSec);
     }
 
     this._drawPlayheadAndLoop(g, w, h);
   }
 
-  _drawWaveform(g, w, h, audioBuffer) {
-    const { minArr, maxArr } = this._computeWaveformPeaks(audioBuffer, w);
+  _drawWaveform(g, w, h, audioBuffer, offsetSec = 0) {
+    const { minArr, maxArr } = this._computeWaveformPeaks(audioBuffer, w, offsetSec);
     const mid = h / 2;
     g.strokeStyle = '#374151';
     g.beginPath();
@@ -188,8 +202,9 @@ export class AuditionWaveformView {
     g.stroke();
   }
 
-  _drawSpectrogram(g, w, h, audioBuffer) {
-    const key = `${this._bundle?.caseId}:${this._activeTrackId}:${w}x${h}`;
+  _drawSpectrogram(g, w, h, audioBuffer, offsetSec = 0) {
+    const { startSample, endSample, spanLen } = this._getAlignedSampleWindow(audioBuffer, offsetSec);
+    const key = `${this._bundle?.caseId}:${this._activeTrackId}:${w}x${h}:${startSample}:${spanLen}`;
     if (!this._spectrogramImg || this._spectrogramTrackKey !== key) {
       const img = g.createImageData(w, h);
       const ch0 = audioBuffer.getChannelData(0);
@@ -198,9 +213,10 @@ export class AuditionWaveformView {
       const im = new Float32Array(SPEC_FFT);
       const sr = audioBuffer.sampleRate || 48000;
       const numBins = (SPEC_FFT >> 1) + 1;
+      const usableSpan = Math.max(1, endSample - startSample - SPEC_FFT);
 
       for (let x = 0; x < w; x++) {
-        const start = Math.floor((x / w) * Math.max(1, ch0.length - SPEC_FFT));
+        const start = startSample + Math.floor((x / w) * usableSpan);
         for (let i = 0; i < SPEC_FFT; i++) {
           re[i] = (ch0[start + i] || 0) * hann[i];
           im[i] = 0;

@@ -569,7 +569,7 @@ class AuditionApp {
     this.elDeckCaseSub.textContent = `${found.signalDescription || found.signalId} · FFT ${found.config.fftSize} · ${found.config.overlap}x · ${found.config.windowType}`;
 
     await this.loadCaseBuffers(found);
-    if (wasPlaying && this.selectedCaseId === caseId && this.activeBuffers) {
+    if (wasPlaying && this.selectedCaseId === caseId && this.activeBuffers && !document.body.classList.contains('mode-m81')) {
       this.startPlayback(0);
     }
   }
