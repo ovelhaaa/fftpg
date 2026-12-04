@@ -19,6 +19,7 @@
     "regression:all": "tsx scripts/render-regression.ts --mode=all",
     "render:m8-1": "tsx scripts/render-m8-1-audition.ts",
     "verify:m8-1": "tsx scripts/render-m8-1-audition.ts --verify-only",
+    "test:e2e:m8-1": "tsx scripts/test-m8-1-e2e.ts",
     "audition": "vite --port=3000 --host=0.0.0.0 --open /audition.html"
   },
   "dependencies": {
