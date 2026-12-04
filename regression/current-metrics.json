@@ -1,9 +1,9 @@
 {
   "schemaVersion": "m1.1-regression-manifest-v2",
   "label": "current",
-  "generatedAt": "2026-12-03T22:26:09.732Z",
-  "dspCommit": "32b96272dccb09540aa7324b3e46e86473a4309b",
-  "dspCoreSha256": "4783cb6fda42531c",
+  "generatedAt": "2026-12-03T23:56:38.668Z",
+  "dspCommit": "95e46a08c66d7bdd1f9f2eab47b797f58ffcfdbf",
+  "dspCoreSha256": "ae0ffafc03697648",
   "dspProvenanceMode": "modular",
   "dspFileCount": 57,
   "dspManifest": [
@@ -13,7 +13,7 @@
     },
     {
       "path": "src/dsp/core/math.js",
-      "sha256": "71244f4624b8ca5b"
+      "sha256": "8220d2ea273feba8"
     },
     {
       "path": "src/dsp/core/prng.js",
@@ -57,7 +57,7 @@
     },
     {
       "path": "src/dsp/core/spectral-timeline.js",
-      "sha256": "58004f5930473b72"
+      "sha256": "b201d4e42d15f7b3"
     },
     {
       "path": "src/dsp/core/stft.js",
@@ -149,15 +149,15 @@
     },
     {
       "path": "src/dsp/modules/granulator.js",
-      "sha256": "14991836d5315a73"
+      "sha256": "e88330451a33f709"
     },
     {
       "path": "src/dsp/modules/harmonizer.js",
-      "sha256": "72999269f26c930d"
+      "sha256": "d52decabaa85cdbd"
     },
     {
       "path": "src/dsp/modules/looper.js",
-      "sha256": "0227907257648e5f"
+      "sha256": "35ad8f8f7d246675"
     },
     {
       "path": "src/dsp/modules/math.js",
@@ -189,7 +189,7 @@
     },
     {
       "path": "src/dsp/modules/scrambler.js",
-      "sha256": "d56111ee3374bc0d"
+      "sha256": "5c2175839cc4a658"
     },
     {
       "path": "src/dsp/modules/selective-freeze.js",
@@ -197,7 +197,7 @@
     },
     {
       "path": "src/dsp/modules/smear.js",
-      "sha256": "d079a1a053325e6f"
+      "sha256": "d97d05fad75c9458"
     },
     {
       "path": "src/dsp/modules/tracer.js",
@@ -221,7 +221,7 @@
     },
     {
       "path": "src/dsp/resources/resource-model.js",
-      "sha256": "81269b4d5e9a9ca8"
+      "sha256": "ac1460d82664c4af"
     },
     {
       "path": "src/dsp/runtime/diagnostics.js",
@@ -229,7 +229,7 @@
     },
     {
       "path": "src/dsp/runtime/spectral-processor.js",
-      "sha256": "9339778542d111df"
+      "sha256": "a6ce57752712a2a1"
     },
     {
       "path": "src/dsp/runtime/state-lifecycle.js",
@@ -243,8 +243,8 @@
   "durationSec": 2,
   "blockSize": 128,
   "nodeVersion": "v24.11.1",
-  "isDirtyWorkingTree": true,
-  "gitCommit": "32b96272dccb09540aa7324b3e46e86473a4309b",
+  "isDirtyWorkingTree": false,
+  "gitCommit": "95e46a08c66d7bdd1f9f2eab47b797f58ffcfdbf",
   "totalCases": 24,
   "cases": [
     {
@@ -3160,16 +3160,16 @@
       "originalWavPath": "regression-audio/original/harmonicChords-16s.wav",
       "baselineMetrics": null,
       "currentMetrics": {
-        "peak": 0.247911,
-        "peakL": 0.247911,
-        "peakR": 0.224522,
-        "rms": 0.042165,
-        "rmsL": 0.043189,
-        "rmsR": 0.041116,
-        "rmsDb": -27.5,
-        "crestFactorDb": 15.39,
-        "spectralEnergy": 0.000223,
-        "stereoDiffRms": 0.048776,
+        "peak": 0.272631,
+        "peakL": 0.272631,
+        "peakR": 0.256459,
+        "rms": 0.046841,
+        "rmsL": 0.048249,
+        "rmsR": 0.045388,
+        "rmsDb": -26.59,
+        "crestFactorDb": 15.3,
+        "spectralEnergy": 0.000257,
+        "stereoDiffRms": 0.057521,
         "nanOrInfCount": 0
       },
       "delta": null,
@@ -3201,16 +3201,16 @@
       "originalWavPath": "regression-audio/original/musicalArpStrings-16s.wav",
       "baselineMetrics": null,
       "currentMetrics": {
-        "peak": 0.181855,
-        "peakL": 0.147855,
-        "peakR": 0.181855,
-        "rms": 0.024435,
-        "rmsL": 0.024506,
-        "rmsR": 0.024365,
-        "rmsDb": -32.24,
-        "crestFactorDb": 17.43,
-        "spectralEnergy": 0.000061,
-        "stereoDiffRms": 0.033348,
+        "peak": 0.488649,
+        "peakL": 0.467175,
+        "peakR": 0.488649,
+        "rms": 0.081432,
+        "rmsL": 0.081438,
+        "rmsR": 0.081426,
+        "rmsDb": -21.78,
+        "crestFactorDb": 15.56,
+        "spectralEnergy": 0.000671,
+        "stereoDiffRms": 0.111532,
         "nanOrInfCount": 0
       },
       "delta": null,
@@ -3245,13 +3245,13 @@
         "peak": 0.422181,
         "peakL": 0.383857,
         "peakR": 0.422181,
-        "rms": 0.085008,
-        "rmsL": 0.084355,
-        "rmsR": 0.085657,
-        "rmsDb": -21.41,
-        "crestFactorDb": 13.92,
-        "spectralEnergy": 0.000715,
-        "stereoDiffRms": 0.116969,
+        "rms": 0.070002,
+        "rmsL": 0.068958,
+        "rmsR": 0.07103,
+        "rmsDb": -23.1,
+        "crestFactorDb": 15.61,
+        "spectralEnergy": 0.000486,
+        "stereoDiffRms": 0.096209,
         "nanOrInfCount": 0
       },
       "delta": null,
@@ -3286,13 +3286,13 @@
         "peak": 0.26867,
         "peakL": 0.26867,
         "peakR": 0.256355,
-        "rms": 0.053688,
-        "rmsL": 0.056492,
-        "rmsR": 0.050728,
-        "rmsDb": -25.4,
-        "crestFactorDb": 13.99,
-        "spectralEnergy": 0.00046,
-        "stereoDiffRms": 0.041412,
+        "rms": 0.057035,
+        "rmsL": 0.060294,
+        "rmsR": 0.053577,
+        "rmsDb": -24.88,
+        "crestFactorDb": 13.46,
+        "spectralEnergy": 0.000533,
+        "stereoDiffRms": 0.040582,
         "nanOrInfCount": 0
       },
       "delta": null,
@@ -3324,16 +3324,16 @@
       "originalWavPath": "regression-audio/original/percTextureCombo-16s.wav",
       "baselineMetrics": null,
       "currentMetrics": {
-        "peak": 0.666528,
-        "peakL": 0.66652,
-        "peakR": 0.666528,
-        "rms": 0.082858,
-        "rmsL": 0.082871,
-        "rmsR": 0.082844,
-        "rmsDb": -21.63,
-        "crestFactorDb": 18.11,
-        "spectralEnergy": 0.001293,
-        "stereoDiffRms": 0.007307,
+        "peak": 0.651394,
+        "peakL": 0.634099,
+        "peakR": 0.651394,
+        "rms": 0.09206,
+        "rmsL": 0.092045,
+        "rmsR": 0.092076,
+        "rmsDb": -20.72,
+        "crestFactorDb": 17,
+        "spectralEnergy": 0.001594,
+        "stereoDiffRms": 0.007282,
         "nanOrInfCount": 0
       },
       "delta": null,
@@ -3365,16 +3365,16 @@
       "originalWavPath": "regression-audio/original/harmonicChords-16s.wav",
       "baselineMetrics": null,
       "currentMetrics": {
-        "peak": 0.962949,
-        "peakL": 0.95971,
-        "peakR": 0.962949,
-        "rms": 0.096523,
-        "rmsL": 0.09683,
-        "rmsR": 0.096214,
+        "peak": 0.962499,
+        "peakL": 0.959394,
+        "peakR": 0.962499,
+        "rms": 0.096542,
+        "rmsL": 0.096842,
+        "rmsR": 0.096242,
         "rmsDb": -20.31,
-        "crestFactorDb": 19.98,
+        "crestFactorDb": 19.97,
         "spectralEnergy": 0.001798,
-        "stereoDiffRms": 0.035872,
+        "stereoDiffRms": 0.03593,
         "nanOrInfCount": 0
       },
       "delta": null,
@@ -3406,16 +3406,16 @@
       "originalWavPath": "regression-audio/original/organFormantChoir-16s.wav",
       "baselineMetrics": null,
       "currentMetrics": {
-        "peak": 0.714801,
-        "peakL": 0.714801,
-        "peakR": 0.697002,
-        "rms": 0.125244,
-        "rmsL": 0.122453,
-        "rmsR": 0.127973,
-        "rmsDb": -18.04,
-        "crestFactorDb": 15.13,
-        "spectralEnergy": 0.002754,
-        "stereoDiffRms": 0.063528,
+        "peak": 0.701304,
+        "peakL": 0.701304,
+        "peakR": 0.680433,
+        "rms": 0.121723,
+        "rmsL": 0.120285,
+        "rmsR": 0.123145,
+        "rmsDb": -18.29,
+        "crestFactorDb": 15.21,
+        "spectralEnergy": 0.002577,
+        "stereoDiffRms": 0.065943,
         "nanOrInfCount": 0
       },
       "delta": null,
@@ -3447,16 +3447,16 @@
       "originalWavPath": "regression-audio/original/musicalArpStrings-16s.wav",
       "baselineMetrics": null,
       "currentMetrics": {
-        "peak": 0.216021,
-        "peakL": 0.205139,
-        "peakR": 0.216021,
-        "rms": 0.036528,
-        "rmsL": 0.035943,
-        "rmsR": 0.037104,
-        "rmsDb": -28.75,
-        "crestFactorDb": 15.44,
-        "spectralEnergy": 0.000123,
-        "stereoDiffRms": 0.052029,
+        "peak": 0.299129,
+        "peakL": 0.283282,
+        "peakR": 0.299129,
+        "rms": 0.04588,
+        "rmsL": 0.045641,
+        "rmsR": 0.046117,
+        "rmsDb": -26.77,
+        "crestFactorDb": 16.28,
+        "spectralEnergy": 0.000204,
+        "stereoDiffRms": 0.063834,
         "nanOrInfCount": 0
       },
       "delta": null,
@@ -3488,16 +3488,16 @@
       "originalWavPath": "regression-audio/original/musicalArpStrings-16s.wav",
       "baselineMetrics": null,
       "currentMetrics": {
-        "peak": 0.280277,
-        "peakL": 0.252965,
-        "peakR": 0.280277,
-        "rms": 0.058378,
-        "rmsL": 0.058474,
-        "rmsR": 0.058281,
-        "rmsDb": -24.68,
-        "crestFactorDb": 13.63,
-        "spectralEnergy": 0.000343,
-        "stereoDiffRms": 0.080119,
+        "peak": 0.279033,
+        "peakL": 0.251022,
+        "peakR": 0.279033,
+        "rms": 0.057649,
+        "rmsL": 0.057742,
+        "rmsR": 0.057555,
+        "rmsDb": -24.78,
+        "crestFactorDb": 13.7,
+        "spectralEnergy": 0.000334,
+        "stereoDiffRms": 0.079126,
         "nanOrInfCount": 0
       },
       "delta": null,
@@ -3532,13 +3532,13 @@
         "peak": 0.994999,
         "peakL": 0.994992,
         "peakR": 0.994999,
-        "rms": 0.03504,
-        "rmsL": 0.035154,
-        "rmsR": 0.034925,
-        "rmsDb": -29.11,
+        "rms": 0.035006,
+        "rmsL": 0.03512,
+        "rmsR": 0.034892,
+        "rmsDb": -29.12,
         "crestFactorDb": 29.07,
-        "spectralEnergy": 0.000258,
-        "stereoDiffRms": 0.002674,
+        "spectralEnergy": 0.000257,
+        "stereoDiffRms": 0.002671,
         "nanOrInfCount": 0
       },
       "delta": null,

@@ -18,6 +18,7 @@ import { pathToFileURL } from 'node:url';
 import { execFileSync } from 'node:child_process';
 import { performance } from 'node:perf_hooks';
 import { createDspBundle } from '../src/dsp/dsp-core.js';
+import { SpectralTimeline } from '../src/dsp/core/spectral-timeline.js';
 import { createSpectralLabWorkletProcessorClass } from '../src/dsp/worklet-loader.js';
 import { FACTORY_PRESETS, buildFactoryMemoryAsset, createDefaultState, cloneState } from '../src/dsp/presets.js';
 import { DEFAULT_PRNG_SEED, generateReferenceSignal } from '../src/dsp/fixtures.js';
@@ -245,6 +246,185 @@ function measureReconfigOverhead(runs: number) {
     });
   }
   return results;
+}
+
+function summarizeSamplesMs(samples: number[]) {
+  const sorted = samples.slice().sort((a, b) => a - b);
+  const stats = computeStats(samples);
+  return {
+    samples: samples.length,
+    meanMs: Number(stats.mean.toFixed(4)),
+    p95Ms: Number(percentile(sorted, 0.95).toFixed(4)),
+    maxMs: Number(sorted[sorted.length - 1].toFixed(4)),
+  };
+}
+
+function measureCriticalOperations(runs: number) {
+  const fftSize = 2048;
+  const overlap = 4;
+  const sampleRate = 48000;
+  const numBins = (fftSize >> 1) + 1;
+  const hopsPerSec = sampleRate / (fftSize / overlap);
+  const iters = Math.max(10, runs * 6);
+  const blockSize = 128;
+  const inL = new Float32Array(blockSize);
+  const inR = new Float32Array(blockSize);
+  const outL = new Float32Array(blockSize);
+  const outR = new Float32Array(blockSize);
+  for (let i = 0; i < blockSize; i++) {
+    inL[i] = 0.25 * Math.sin((2 * Math.PI * 440 * i) / sampleRate);
+    inR[i] = 0.2 * Math.sin((2 * Math.PI * 554.37 * i) / sampleRate);
+  }
+
+  const timeOp = (fn: () => void, n = iters) => {
+    // Warm-up once
+    fn();
+    const samples: number[] = [];
+    for (let i = 0; i < n; i++) {
+      const t0 = performance.now();
+      fn();
+      samples.push(performance.now() - t0);
+    }
+    return summarizeSamplesMs(samples);
+  };
+
+  // 1. Logical Clear vs Physical Reset across Compact / Standard / Extended timelines
+  const clearBench: Record<string, any> = {};
+  const magTmp = new Float32Array(numBins).fill(0.5);
+  const phTmp = new Float32Array(numBins);
+  for (const prof of [
+    { id: 'compact', sec: 1.0, channels: 1 },
+    { id: 'standard', sec: 4.0, channels: 2 },
+    { id: 'extended', sec: 8.0, channels: 2 },
+  ]) {
+    const maxFrames = Math.max(8, Math.ceil(prof.sec * hopsPerSec));
+    const tl = new SpectralTimeline({ maxFrames, numBins, channels: prof.channels, representation: 'magPhaseIf', sampleRate, fftSize, overlap });
+    tl.writeFramePolar(magTmp, phTmp, prof.channels > 1 ? magTmp : null, prof.channels > 1 ? phTmp : null);
+    const logical = timeOp(() => tl.clear(), iters);
+    const physical = timeOp(() => tl.physicalReset(), Math.max(5, runs * 2));
+    clearBench[prof.id] = {
+      maxFrames,
+      memoryBytes: estimateTypedArrayBytes(tl),
+      logicalClear: logical,
+      physicalReset: physical,
+    };
+  }
+
+  // 2. Timeline Import Asset (standard 2ch magPhaseIf payload)
+  const srcTl = new SpectralTimeline({ maxFrames: 64, numBins, channels: 2, representation: 'magPhaseIf', sampleRate, fftSize, overlap });
+  for (let f = 0; f < 32; f++) {
+    srcTl.writeFramePolar(magTmp, phTmp, magTmp, phTmp);
+  }
+  const exportedAsset = srcTl.exportAsset();
+  const dstTl = new SpectralTimeline({ maxFrames: 64, numBins, channels: 2, representation: 'magPhaseIf', sampleRate, fftSize, overlap });
+  const importAsset = timeOp(() => {
+    dstTl.importAsset(exportedAsset);
+  }, iters);
+
+  // 3. Engine-level operations
+  const proc = new SpectralProcessor(sampleRate, { fftSize, overlap, windowType: 'hann', masterLimiterEnabled: false });
+  const st = createDefaultState();
+  for (const id of Object.keys(st.modules)) (st.modules as any)[id].bypass = true;
+  proc.applyFullState(st);
+
+  // Warm-up looper & granulator timelines
+  proc.setModuleParam('looper', 'bypass', false);
+  proc.setModuleParam('looper', 'lengthMode', 'fixedSec');
+  proc.setModuleParam('looper', 'fixedLengthSec', 0.5);
+  proc.sendLooperCommand('record');
+  for (let b = 0; b < 240; b++) proc.processBlock([inL, inR], [outL, outR]);
+  proc.sendLooperCommand('play');
+  for (let b = 0; b < 12; b++) proc.processBlock([inL, inR], [outL, outR]);
+
+  const looperWrapSeam = timeOp(() => {
+    const ls = proc.moduleStates.looper.persistent;
+    ls.playHead = Math.max(0, ls.recordedFrames - 1.2);
+    proc.processBlock([inL, inR], [outL, outR]);
+  }, iters);
+
+  proc.sendLooperCommand('overdub');
+  const looperOverdubBlock = timeOp(() => {
+    proc.processBlock([inL, inR], [outL, outR]);
+  }, iters);
+
+  const profileOrder = ['compact', 'standard', 'extended', 'compact'];
+  let profIdx = 0;
+  const profileChange = timeOp(() => {
+    const next = profileOrder[profIdx % profileOrder.length];
+    profIdx++;
+    proc.setModuleParam('looper', 'capacityProfile', next);
+    proc.processBlock([inL, inR], [outL, outR]);
+  }, Math.max(8, runs * 2));
+
+  // Granulator spawn & voice stealing
+  proc.setModuleParam('looper', 'bypass', true);
+  proc.setModuleParam('granulator', 'bypass', false);
+  proc.setModuleParam('granulator', 'capacityProfile', 'compact');
+  proc.setModuleParam('granulator', 'density', 60);
+  for (let b = 0; b < 32; b++) proc.processBlock([inL, inR], [outL, outR]);
+
+  const granulatorSpawn = timeOp(() => {
+    proc.requestGranulatorSpawn();
+    proc.processBlock([inL, inR], [outL, outR]);
+  }, iters);
+
+  const granulatorVoiceStealing = timeOp(() => {
+    // Rapidly fire multiple spawns to exercise release pool stealing
+    for (let k = 0; k < 6; k++) proc.requestGranulatorSpawn();
+    proc.processBlock([inL, inR], [outL, outR]);
+  }, iters);
+
+  // Scrambler reseed & phase mode change & Harmonizer voice activation
+  proc.setModuleParam('granulator', 'bypass', true);
+  proc.setModuleParam('scrambler', 'bypass', false);
+  let seedCtr = 10;
+  const scramblerReseed = timeOp(() => {
+    proc.reseedScrambler(seedCtr++);
+    proc.processBlock([inL, inR], [outL, outR]);
+  }, iters);
+
+  proc.setModuleParam('smear', 'bypass', false);
+  const phaseModes = ['coherentSpread', 'preserveInput', 'diffuse'] as const;
+  let phIdx = 0;
+  const phaseModeChange = timeOp(() => {
+    const nextMode = phaseModes[phIdx % phaseModes.length];
+    phIdx++;
+    proc.setModuleParam('smear', 'phaseMode', nextMode);
+    proc.processBlock([inL, inR], [outL, outR]);
+  }, iters);
+
+  proc.setModuleParam('harmonizer', 'bypass', false);
+  let harmActive = false;
+  const harmonizerVoiceActivation = timeOp(() => {
+    harmActive = !harmActive;
+    proc.setModuleParam('harmonizer', 'v1Enabled', harmActive);
+    proc.setModuleParam('harmonizer', 'v2Enabled', harmActive);
+    proc.setModuleParam('harmonizer', 'v3Enabled', harmActive);
+    proc.setModuleParam('harmonizer', 'v4Enabled', harmActive);
+    proc.processBlock([inL, inR], [outL, outR]);
+  }, iters);
+
+  const presetA = FACTORY_PRESETS.find((p) => p.id === 'm7-granular-cloud')!;
+  const presetB = FACTORY_PRESETS.find((p) => p.id === 'm7-shimmer-harmonizer-chain')!;
+  let flip = false;
+  const fullPresetRecall = timeOp(() => {
+    flip = !flip;
+    proc.applyFullState(cloneState((flip ? presetA : presetB).state));
+  }, Math.max(8, runs * 2));
+
+  return {
+    timelineClearByProfile: clearBench,
+    timelineImportAsset: importAsset,
+    profileChange,
+    looperOverdubBlock,
+    looperWrapSeam,
+    granulatorSpawn,
+    granulatorVoiceStealing,
+    scramblerReseed,
+    harmonizerVoiceActivation,
+    phaseModeChange,
+    fullPresetRecall,
+  };
 }
 
 function measureWorkletTransitionOverhead() {
@@ -1030,6 +1210,79 @@ async function main() {
         for (let b = 0; b < 420; b++) engine.processBlock([tmpIn, tmpIn], [tmpOut, tmpOut]);
       },
     },
+    ...( [1024, 2048] as const ).flatMap((n) => [
+      {
+        id: `m8-chain-harm-gran-bloom-rev-n${n}`,
+        name: `M8 Priority Chain 1: Harmonizer->Granulator->Bloom->Reverb (48k, N=${n})`,
+        sampleRate: 48000,
+        fftSize: n,
+        overlap: 4,
+        useSidechain: false,
+        setup: (engine: any) => {
+          const st = createDefaultState();
+          st.global.fftSize = n;
+          st.global.overlap = 4;
+          for (const id of Object.keys(st.modules)) (st.modules as any)[id].bypass = !['harmonizer', 'granulator', 'bloom', 'diffusionReverb'].includes(id);
+          st.modules.granulator.capacityProfile = 'standard';
+          engine.applyFullState(st);
+          const tmpIn = new Float32Array(128).fill(0.15);
+          const tmpOut = new Float32Array(128);
+          for (let b = 0; b < 64; b++) engine.processBlock([tmpIn, tmpIn], [tmpOut, tmpOut]);
+        },
+      },
+      {
+        id: `m8-chain-looper-morph-smear-n${n}`,
+        name: `M8 Priority Chain 2: Looper->Morph->Smear (48k, N=${n})`,
+        sampleRate: 48000,
+        fftSize: n,
+        overlap: 4,
+        useSidechain: false,
+        setup: (engine: any) => {
+          const st = createDefaultState();
+          st.global.fftSize = n;
+          st.global.overlap = 4;
+          for (const id of Object.keys(st.modules)) (st.modules as any)[id].bypass = !['looper', 'morph', 'smear'].includes(id);
+          st.modules.looper.lengthMode = 'fixedSec';
+          st.modules.looper.fixedLengthSec = 1.0;
+          st.modules.morph.source = 'loopOut';
+          engine.applyFullState(st);
+          engine.sendLooperCommand('record');
+          const tmpIn = new Float32Array(128).fill(0.2);
+          const tmpOut = new Float32Array(128);
+          for (let b = 0; b < 420; b++) engine.processBlock([tmpIn, tmpIn], [tmpOut, tmpOut]);
+        },
+      },
+      {
+        id: `m8-chain-scrambler-smear-delay-n${n}`,
+        name: `M8 Priority Chain 3: Scrambler->Smear->Delay (48k, N=${n})`,
+        sampleRate: 48000,
+        fftSize: n,
+        overlap: 4,
+        useSidechain: false,
+        setup: (engine: any) => {
+          const st = createDefaultState();
+          st.global.fftSize = n;
+          st.global.overlap = 4;
+          for (const id of Object.keys(st.modules)) (st.modules as any)[id].bypass = !['scrambler', 'smear', 'delay'].includes(id);
+          engine.applyFullState(st);
+        },
+      },
+      {
+        id: `m8-chain-resonator-bloom-rev-n${n}`,
+        name: `M8 Priority Chain 4: Resonator->Bloom->Reverb (48k, N=${n})`,
+        sampleRate: 48000,
+        fftSize: n,
+        overlap: 4,
+        useSidechain: false,
+        setup: (engine: any) => {
+          const st = createDefaultState();
+          st.global.fftSize = n;
+          st.global.overlap = 4;
+          for (const id of Object.keys(st.modules)) (st.modules as any)[id].bypass = !['resonator', 'bloom', 'diffusionReverb'].includes(id);
+          engine.applyFullState(st);
+        },
+      },
+    ]),
     {
       id: 'all-24-active-48k',
       name: 'Stress: All 24 Modules Active (48 kHz, N=2048, ov=4)',
@@ -1053,6 +1306,7 @@ async function main() {
   const results = scenarios.map((sc) => runScenarioRepeated(sc, runs));
   const reconfig = measureReconfigOverhead(runs);
   const workletTransition = measureWorkletTransitionOverhead();
+  const criticalOperations = measureCriticalOperations(runs);
   const fourWayComparison = await runFourWayCriticalComparison(runs);
 
   const m2AttentionFlags = results
@@ -1080,6 +1334,7 @@ async function main() {
     scenarios: results,
     reconfigOverhead: reconfig,
     workletTransitionOverhead: workletTransition,
+    criticalOperations,
     fourWayComparison,
     m2AttentionFlags,
   };

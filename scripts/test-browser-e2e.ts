@@ -265,6 +265,11 @@ async function run() {
     })()`);
 
     // Sample live AudioWorklet modulation telemetry across ~450 ms and verify real effective variation + untouched base
+    await waitForCondition(
+      cdp,
+      `Boolean(window.__spectralLabApp?.engine?.latestModulationTelemetry?.effectiveDestinations?.['delay.mix'])`,
+      'delay.mix effective telemetry active'
+    );
     const effSamples: number[] = [];
     for (let s = 0; s < 6; s++) {
       await new Promise((r) => setTimeout(r, 85));
@@ -421,7 +426,7 @@ async function run() {
     assert.equal(recallCheck.effBpm, 120);
     assert.equal(recallCheck.revMatch, true);
 
-    // === FLOW F: M7 Preset Recall, 5 New Cards & Looper REC Telemetry ===
+    // === FLOW F: M7 Preset Recall, 5 New Cards & End-to-End Worklet Verification ===
     await cdp.evalJs(`(() => {
       const sel = document.getElementById('preset-select');
       sel.value = 'm7-spectral-tape-loop';
@@ -441,11 +446,153 @@ async function run() {
     })()`);
     assert.equal(m7Check.hasCards, true, 'All 5 M7 cards must exist in Rack');
     assert.equal(m7Check.looperEnabled, true, 'M7 looper preset activates looper in worklet');
+
+    // Looper: disable quantize for immediate deterministic transition, REC -> PLAY -> speed=0.5 -> OVD -> CLR
     await cdp.evalJs(`(() => {
       const card = document.querySelector('.module-card[data-module-id="looper"]');
+      const qSel = card.querySelector('#ctrl-loop-quantize');
+      if (qSel) { qSel.value = 'off'; qSel.dispatchEvent(new Event('change')); }
       const recBtn = Array.from(card.querySelectorAll('button')).find((b) => b.textContent === 'REC');
       if (recBtn) recBtn.click();
     })()`);
+    await waitForCondition(
+      cdp,
+      `(window.__spectralLabApp?.engine?.latestModulationTelemetry?.looper?.recordedFrames || 0) >= 6`,
+      'Looper records frames cleanly in worklet'
+    );
+    await cdp.evalJs(`(() => {
+      const card = document.querySelector('.module-card[data-module-id="looper"]');
+      const playBtn = Array.from(card.querySelectorAll('button')).find((b) => b.textContent === 'PLAY');
+      if (playBtn) playBtn.click();
+      const sp = card.querySelector('#ctrl-loop-speed');
+      if (sp) { sp.value = '0.5'; sp.dispatchEvent(new Event('input')); sp.dispatchEvent(new Event('change')); }
+    })()`);
+    await waitForCondition(
+      cdp,
+      `window.__spectralLabApp?.engine?.latestModulationTelemetry?.looper?.state === 'PLAYING' && Math.abs((window.__spectralLabApp?.engine?.effectiveState?.modules?.looper?.speed || 0) - 0.5) < 0.05`,
+      'Looper switches to PLAY at 0.5x speed'
+    );
+    await cdp.evalJs(`(() => {
+      const card = document.querySelector('.module-card[data-module-id="looper"]');
+      const ovdBtn = Array.from(card.querySelectorAll('button')).find((b) => b.textContent === 'OVD');
+      if (ovdBtn) ovdBtn.click();
+    })()`);
+    await waitForCondition(
+      cdp,
+      `window.__spectralLabApp?.engine?.latestModulationTelemetry?.looper?.state === 'OVERDUBBING'`,
+      'Looper enters OVERDUB state cleanly'
+    );
+    await cdp.evalJs(`(() => {
+      const card = document.querySelector('.module-card[data-module-id="looper"]');
+      const clrBtn = Array.from(card.querySelectorAll('button')).find((b) => b.textContent === 'CLR');
+      if (clrBtn) clrBtn.click();
+    })()`);
+    await waitForCondition(
+      cdp,
+      `window.__spectralLabApp?.engine?.latestModulationTelemetry?.looper?.state === 'EMPTY' && (window.__spectralLabApp?.engine?.latestModulationTelemetry?.looper?.recordedFrames || 0) === 0`,
+      'Looper clears logically to EMPTY'
+    );
+
+    // Granulator: enable -> activeVoices -> Hold History -> switch profile to compact
+    await cdp.evalJs(`(() => {
+      if (window.__spectralLabApp.engine.effectiveState.modules.granulator.bypass) {
+        document.querySelector('.flow-node[data-module-id="granulator"]')?.click();
+      }
+    })()`);
+    await waitForCondition(
+      cdp,
+      `(window.__spectralLabApp?.engine?.latestModulationTelemetry?.granulator?.occupiedFrames || 0) >= 2 && (window.__spectralLabApp?.engine?.latestModulationTelemetry?.granulator?.activeVoices || 0) >= 1`,
+      'Granulator allocates timeline and activates voices'
+    );
+    await cdp.evalJs(`(() => {
+      const card = document.querySelector('.module-card[data-module-id="granulator"]');
+      const holdBtn = Array.from(card.querySelectorAll('button')).find((b) => (b.textContent || '').includes('Hold'));
+      if (holdBtn) holdBtn.click();
+      const profSel = card.querySelector('#ctrl-gran-profile');
+      if (profSel) { profSel.value = 'compact'; profSel.dispatchEvent(new Event('change')); }
+    })()`);
+    await waitForCondition(
+      cdp,
+      `window.__spectralLabApp?.engine?.effectiveState?.modules?.granulator?.holdHistory === true && window.__spectralLabApp?.engine?.latestModulationTelemetry?.granulator?.profile === 'compact'`,
+      'Granulator Hold History and compact profile switch converge'
+    );
+
+    // Harmonizer: enable + toggle v2, adjust v1 semitones/gain/pan
+    await cdp.evalJs(`(() => {
+      if (window.__spectralLabApp.engine.effectiveState.modules.harmonizer.bypass) {
+        document.querySelector('.flow-node[data-module-id="harmonizer"]')?.click();
+      }
+      const card = document.querySelector('.module-card[data-module-id="harmonizer"]');
+      const v2En = card.querySelector('#ctrl-harm-v2-en');
+      if (v2En) { v2En.checked = true; v2En.dispatchEvent(new Event('change')); }
+      const v1Semi = card.querySelector('#ctrl-harm-v1-semi');
+      if (v1Semi) { v1Semi.value = '7'; v1Semi.dispatchEvent(new Event('input')); v1Semi.dispatchEvent(new Event('change')); }
+      const v1Gain = card.querySelector('#ctrl-harm-v1-gain');
+      if (v1Gain) { v1Gain.value = '0.65'; v1Gain.dispatchEvent(new Event('input')); v1Gain.dispatchEvent(new Event('change')); }
+      const v1Pan = card.querySelector('#ctrl-harm-v1-pan');
+      if (v1Pan) { v1Pan.value = '-0.5'; v1Pan.dispatchEvent(new Event('input')); v1Pan.dispatchEvent(new Event('change')); }
+    })()`);
+    await waitForCondition(
+      cdp,
+      `window.__spectralLabApp?.engine?.effectiveState?.modules?.harmonizer?.bypass === false && window.__spectralLabApp?.engine?.effectiveState?.modules?.harmonizer?.v2Enabled === true && Number(window.__spectralLabApp?.engine?.effectiveState?.modules?.harmonizer?.v1Semitones) === 7`,
+      'Harmonizer voice controls converge in worklet'
+    );
+
+    // Scrambler: enable, set amount & evolution, click Reseed Permutation
+    const scrBeforeGen = await cdp.evalJs<number>(`(() => {
+      if (window.__spectralLabApp.engine.effectiveState.modules.scrambler.bypass) {
+        document.querySelector('.flow-node[data-module-id="scrambler"]')?.click();
+      }
+      const card = document.querySelector('.module-card[data-module-id="scrambler"]');
+      const amt = card.querySelector('#ctrl-scr-amount');
+      if (amt) { amt.value = '0.85'; amt.dispatchEvent(new Event('input')); amt.dispatchEvent(new Event('change')); }
+      const evol = card.querySelector('#ctrl-scr-evol');
+      if (evol) { evol.value = 'free'; evol.dispatchEvent(new Event('change')); }
+      return window.__spectralLabApp?.engine?.latestModulationTelemetry?.scrambler?.mapGeneration ?? 0;
+    })()`);
+    await cdp.evalJs(`(() => {
+      const card = document.querySelector('.module-card[data-module-id="scrambler"]');
+      const reseedBtn = Array.from(card.querySelectorAll('button')).find((b) => (b.textContent || '').includes('Reseed'));
+      if (reseedBtn) reseedBtn.click();
+    })()`);
+    await waitForCondition(
+      cdp,
+      `window.__spectralLabApp?.engine?.effectiveState?.modules?.scrambler?.bypass === false && (window.__spectralLabApp?.engine?.latestModulationTelemetry?.scrambler?.mapGeneration ?? 0) > ${scrBeforeGen}`,
+      'Scrambler amount, evolution, and Reseed converge'
+    );
+
+    // Smear: enable, adjust width/direction/phaseMode, add + remove LFO -> smear.amount route
+    await cdp.evalJs(`(() => {
+      if (window.__spectralLabApp.engine.effectiveState.modules.smear.bypass) {
+        document.querySelector('.flow-node[data-module-id="smear"]')?.click();
+      }
+      const card = document.querySelector('.module-card[data-module-id="smear"]');
+      const fw = card.querySelector('#ctrl-smear-fwidth');
+      if (fw) { fw.value = '0.6'; fw.dispatchEvent(new Event('input')); fw.dispatchEvent(new Event('change')); }
+      const dir = card.querySelector('#ctrl-smear-dir');
+      if (dir) { dir.value = 'upward'; dir.dispatchEvent(new Event('change')); }
+      const ph = card.querySelector('#ctrl-smear-phase');
+      if (ph) { ph.value = 'coherentSpread'; ph.dispatchEvent(new Event('change')); }
+      const smearRow = document.querySelector('.control-row[data-mod-dest="smear.amount"]');
+      smearRow?.querySelector('[data-role="mod-hook-btn"]')?.click();
+    })()`);
+    await waitForCondition(
+      cdp,
+      `window.__spectralLabApp?.engine?.effectiveState?.modules?.smear?.direction === 'upward' && Boolean(window.__spectralLabApp?.engine?.latestModulationTelemetry?.effectiveDestinations?.['smear.amount'])`,
+      'Smear params and LFO modulation route become active'
+    );
+    await cdp.evalJs(`(() => {
+      document.getElementById('mod-tab-matrix').click();
+      const rows = Array.from(document.querySelectorAll('.mod-route-row'));
+      const smearRoute = rows.find((r) => (r.textContent || '').includes('smear.amount') || r.querySelector('select')?.value === 'smear.amount');
+      const rmBtn = Array.from((smearRoute || rows[rows.length - 1])?.querySelectorAll('button') || []).find((b) => b.textContent === 'Remover');
+      if (rmBtn) rmBtn.click();
+    })()`);
+    await waitForCondition(
+      cdp,
+      `!window.__spectralLabApp?.engine?.latestModulationTelemetry?.effectiveDestinations?.['smear.amount']`,
+      'Smear LFO modulation route removal restores state cleanly'
+    );
 
     // Stop AudioWorklet cleanly
     await cdp.evalJs(`document.getElementById('btn-audio-toggle').click()`);
