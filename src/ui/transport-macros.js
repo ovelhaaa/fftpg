@@ -261,7 +261,7 @@ export class TransportMacrosUI {
       const next = !this.transport.playing;
       this.transport.playing = next;
       this._syncTransportControls();
-      this.callbacks.onTransportChange?.({ action: next ? 'play' : 'pause', playing: next });
+      this.callbacks.onTransportChange?.({ action: next ? 'start' : 'pause', playing: next });
     });
     this._playBtnEl = playBtn;
 

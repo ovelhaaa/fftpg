@@ -873,6 +873,11 @@ export class SpectralMemoryBank {
   importAssetToSlot(slotId, assetOrJson, options = {}) {
     const slot = this.getSlot(slotId);
     if (!slot) return { ok: false, error: `Unknown slot: ${String(slotId)}` };
+    // Enforce ownership at the authoritative bank, not just the UI's
+    // potentially stale summary (including deferred factory preset imports).
+    if (options.isFactory && slot.occupied && !slot.isFactory) {
+      return { ok: false, error: 'Personal memory slot preserved' };
+    }
 
     // 1. Parse
     let asset = assetOrJson;

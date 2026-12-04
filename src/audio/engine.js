@@ -186,6 +186,8 @@ export class SpectralAudioEngine {
     this.latestModulationTelemetry = null;
     this.midiLearnState = { learning: false, learnTarget: null, bindings: [] };
     this._pendingMidiLearnArm = null;
+    this._pendingFactoryMemoryImports = new Map();
+    this._requestedTempoRevision = 0;
     this.requestedConfig = { fftSize: 2048, overlap: 4, windowType: 'hann' };
     this.effectiveConfig = { fftSize: 2048, overlap: 4, windowType: 'hann' };
     this.currentStftSig = { fftSize: 2048, overlap: 4, windowType: 'hann' };
@@ -565,6 +567,7 @@ export class SpectralAudioEngine {
       this.requestedState = this._normalizeStateSnapshot(initialState);
       this.lastState = this.requestedState;
       this.stateRevision++;
+      this._requestedTempoRevision = ++this.modulationRevision;
       this.requestedConfig = {
         fftSize: this.requestedState.global.fftSize,
         overlap: this.requestedState.global.overlap,
@@ -973,6 +976,14 @@ export class SpectralAudioEngine {
     }
 
     const isLatestRequested = rev === 0 || rev >= this.modulationRevision;
+    // Tap tempo is computed by the DSP. Adopt its acknowledged BPM without
+    // overwriting newer explicit tempo edits or unrelated pending controls.
+    const acknowledgedBpm = msg.modulation?.transport?.bpm;
+    if (ok && rev > 0 && rev >= this._requestedTempoRevision &&
+        (msg.kind === 'tapTempo' || isLatestRequested) &&
+        Number.isFinite(acknowledgedBpm)) {
+      this._ensureRequestedModulation().transport.bpm = acknowledgedBpm;
+    }
     if (this.callbacks.onModulationAck) {
       this.callbacks.onModulationAck({
         ...msg,
@@ -1063,6 +1074,16 @@ export class SpectralAudioEngine {
     const msgModRev = typeof msg.modulationRevision === 'number' ? msg.modulationRevision : 0;
     if (msgModRev > this.effectiveModulationRevision) {
       this.effectiveModulationRevision = msgModRev;
+    }
+
+    // A queued factory asset belongs to the latest requested preset and must
+    // be imported only after its STFT configuration has actually been applied.
+    if (this.workletNode && txId > 0 && txId === this.activeTxId) {
+      const pending = Array.from(this._pendingFactoryMemoryImports.values());
+      this._pendingFactoryMemoryImports.clear();
+      for (const entry of pending) {
+        this.workletNode.port.postMessage({ type: 'memoryImport', ...entry });
+      }
     }
 
     if (this.callbacks.onConfigured) {
@@ -1371,6 +1392,9 @@ export class SpectralAudioEngine {
     this.lastState = this.requestedState;
     this.stateRevision++;
     this.modulationRevision++;
+    this._requestedTempoRevision = this.modulationRevision;
+    // A newer full recall supersedes not-yet-dispatched factory assets.
+    this._pendingFactoryMemoryImports.clear();
 
     const nextFft = normalized.global.fftSize;
     const nextOverlap = normalized.global.overlap;
@@ -2769,6 +2793,13 @@ export class SpectralAudioEngine {
   }
 
   importMemoryAsset(slotId, asset, options = {}) {
+    const pendingTx = this.pendingTransactions.get(this.activeTxId);
+    if (options.isFactory && (!this.workletNode || (pendingTx && !pendingTx.applied))) {
+      this._pendingFactoryMemoryImports.set(slotId, {
+        slotId, asset: structuredClone(asset), options: { ...options },
+      });
+      return true;
+    }
     if (!this.workletNode) return false;
     this.workletNode.port.postMessage({ type: 'memoryImport', slotId, asset, options });
     return true;
@@ -2883,6 +2914,9 @@ export class SpectralAudioEngine {
     }
     this.stateRevision++;
     this.modulationRevision++;
+    if (typeof payload.bpm === 'number' && Number.isFinite(payload.bpm)) {
+      this._requestedTempoRevision = this.modulationRevision;
+    }
     if (!this.workletNode) return true;
     this.flushPendingParams();
     this.workletNode.port.postMessage({
@@ -2946,12 +2980,17 @@ export class SpectralAudioEngine {
     }
     this.stateRevision++;
     this.modulationRevision++;
+    if (mode === 'replace' || typeof modulation.transport?.bpm === 'number') {
+      this._requestedTempoRevision = this.modulationRevision;
+    }
     if (!this.workletNode) return true;
     this.flushPendingParams();
     this.workletNode.port.postMessage({
       type: 'setModulationState',
       revision: this.modulationRevision,
-      modulation: cloneModulationState(this.requestedState.modulation),
+      // Keep the canonical merged state for recovery, but never re-import
+      // unrelated LFOs, seeds, or transport settings for a sparse patch.
+      modulation: cloneModulationState(mode === 'patch' ? modulation : this.requestedState.modulation),
       options: { ...options, mode, midiBindingsPolicy: midiPolicy },
     });
     return true;

@@ -10,7 +10,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { SpectralAudioEngine, ENGINE_STATES } from './engine.js';
 import { createSpectralLabWorkletProcessorClass } from '../dsp/worklet-loader.js';
-import { FACTORY_PRESETS, cloneState, createDefaultState } from '../dsp/presets.js';
+import { FACTORY_PRESETS, cloneState, createDefaultState, buildFactoryMemoryAsset } from '../dsp/presets.js';
 
 function createMockWebAudioHarness(options: {
   sampleRate?: number;
@@ -783,3 +783,89 @@ test('M7 Part A Sec 6: modulationAck causal ordering prevents stale ACKs, protec
   }
 });
 
+
+
+// PR #2 Codex review regressions: exercise the real DSP through the mock port.
+test('PR #2: deferred factory assets load on first start and never replace personal memories', async () => {
+  const harness = createMockWebAudioHarness();
+  const engine = new SpectralAudioEngine({
+    AudioContextClass: harness.AudioContextClass,
+    AudioWorkletNodeClass: harness.AudioWorkletNodeClass,
+    createWorkletBlobUrl: harness.createWorkletBlobUrl,
+  });
+  try {
+    const organ = FACTORY_PRESETS.find(p => p.id === 'organ-imprint')!;
+    const ghost = FACTORY_PRESETS.find(p => p.id === 'harmonic-ghost')!;
+    engine.applyFullState(cloneState(organ.state));
+    assert.equal(engine.importMemoryAsset('M1', buildFactoryMemoryAsset('organEnvelope'), { isFactory: true }), true);
+    // Superseding a preset before startup must cancel its deferred imports.
+    engine.applyFullState(cloneState(ghost.state));
+    const asset = buildFactoryMemoryAsset('harmonicChordMask', ghost.state.global.fftSize, 48000);
+    assert.equal(engine.importMemoryAsset('M2', asset, { isFactory: true }), true);
+    await engine.start();
+    const node = harness.createdNodes[0];
+    node.pumpBlocks(32);
+    const dsp = node.processor.engine;
+    assert.equal(dsp.getMemoryBankSummary().slots.find((s: any) => s.id === 'M1').occupied, false);
+    assert.equal(dsp.getMemoryBankSummary().slots.find((s: any) => s.id === 'M2').isFactory, true);
+    assert.equal(dsp.importMemoryAsset('M2', asset, {}).ok, true);
+    const revision = dsp.getMemoryBankSummary().slots.find((s: any) => s.id === 'M2').revision;
+    engine.importMemoryAsset('M2', buildFactoryMemoryAsset('organEnvelope'), { isFactory: true });
+    node.pumpBlocks(8);
+    const slot = dsp.getMemoryBankSummary().slots.find((s: any) => s.id === 'M2');
+    assert.equal(slot.isFactory, false);
+    assert.equal(slot.revision, revision);
+  } finally {
+    await engine.stop();
+  }
+});
+
+test('PR #2: tapped tempo is canonical, sparse patches preserve one-shot LFO and newer BPM wins', async () => {
+  const harness = createMockWebAudioHarness();
+  const engine = new SpectralAudioEngine({
+    AudioContextClass: harness.AudioContextClass,
+    AudioWorkletNodeClass: harness.AudioWorkletNodeClass,
+    createWorkletBlobUrl: harness.createWorkletBlobUrl,
+  });
+  try {
+    await engine.start();
+    const node = harness.createdNodes[0];
+    node.pumpBlocks(16);
+    engine.setTransport({ action: 'pause' });
+    node.pumpBlocks(4);
+    assert.equal(node.processor.engine.transport.playing, false);
+    engine.setTransport({ action: 'start' });
+    node.pumpBlocks(4);
+    assert.equal(node.processor.engine.transport.playing, true);
+    engine.tapTempo(1000);
+    engine.tapTempo(1400);
+    node.pumpBlocks(4);
+    assert.equal(node.processor.engine.transport.bpm, 150);
+    assert.equal(engine.requestedState.modulation.transport.bpm, 150);
+    engine.setModulationState({ lfos: [{ id: 'lfo1', enabled: true, rateMode: 'oneShot', rateHz: 0.1 }] }, { mode: 'patch' });
+    node.pumpBlocks(4);
+    const lfoEngine = node.processor.engine.lfoEngine;
+    lfoEngine.triggerLfo('lfo1');
+    assert.equal(lfoEngine.getLfo('lfo1').oneShotState, 'running');
+    const origPost = node.port.postMessage.bind(node.port);
+    const messages: any[] = [];
+    node.port.postMessage = (msg: any) => { messages.push(msg); origPost(msg); };
+    const patch = { routes: [] };
+    engine.setModulationState(patch, { mode: 'patch' });
+    node.pumpBlocks(4);
+    assert.deepEqual(messages.find(m => m.type === 'setModulationState').modulation, patch);
+    assert.equal(lfoEngine.getLfo('lfo1').oneShotState, 'running');
+    assert.equal(node.processor.engine.transport.bpm, 150);
+    const tappedRev = engine.modulationRevision;
+    engine.setTransport({ bpm: 110 });
+    node.pumpBlocks(4);
+    engine.handleWorkletModulationAck({
+      revision: tappedRev, kind: 'tapTempo', ok: true,
+      modulation: { ...engine.requestedState.modulation, transport: { bpm: 150 } },
+    });
+    assert.equal(engine.requestedState.modulation.transport.bpm, 110);
+    assert.equal(node.processor.engine.transport.bpm, 110);
+  } finally {
+    await engine.stop();
+  }
+});
