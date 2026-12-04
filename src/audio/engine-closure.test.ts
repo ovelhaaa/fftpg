@@ -841,7 +841,7 @@ test('PR #2: tapped tempo is canonical, sparse patches preserve one-shot LFO and
     engine.tapTempo(1400);
     node.pumpBlocks(4);
     assert.equal(node.processor.engine.transport.bpm, 150);
-    assert.equal(engine.requestedState.modulation.transport.bpm, 150);
+    assert.equal((engine.requestedState as any).modulation.transport.bpm, 150);
     engine.setModulationState({ lfos: [{ id: 'lfo1', enabled: true, rateMode: 'oneShot', rateHz: 0.1 }] }, { mode: 'patch' });
     node.pumpBlocks(4);
     const lfoEngine = node.processor.engine.lfoEngine;
@@ -861,9 +861,9 @@ test('PR #2: tapped tempo is canonical, sparse patches preserve one-shot LFO and
     node.pumpBlocks(4);
     engine.handleWorkletModulationAck({
       revision: tappedRev, kind: 'tapTempo', ok: true,
-      modulation: { ...engine.requestedState.modulation, transport: { bpm: 150 } },
+      modulation: { ...(engine.requestedState as any).modulation, transport: { bpm: 150 } },
     });
-    assert.equal(engine.requestedState.modulation.transport.bpm, 110);
+    assert.equal((engine.requestedState as any).modulation.transport.bpm, 110);
     assert.equal(node.processor.engine.transport.bpm, 110);
   } finally {
     await engine.stop();
