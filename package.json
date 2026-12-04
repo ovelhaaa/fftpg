@@ -17,6 +17,8 @@
     "regression:current": "tsx scripts/render-regression.ts --mode=current",
     "regression:compare": "tsx scripts/render-regression.ts --mode=compare",
     "regression:all": "tsx scripts/render-regression.ts --mode=all",
+    "render:m8-1": "tsx scripts/render-m8-1-audition.ts",
+    "verify:m8-1": "tsx scripts/render-m8-1-audition.ts --verify-only",
     "audition": "vite --port=3000 --host=0.0.0.0 --open /audition.html"
   },
   "dependencies": {
