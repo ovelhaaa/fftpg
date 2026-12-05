@@ -1,93 +1,950 @@
 {
-  "schemaVersion": "m8-1-audition-v1",
-  "generatedAt": "2026-12-03T21:10:00-03:00",
-  "sourceBranch": "m8-0-technical-closure",
-  "sourceCommit": "a7ef075",
-  "note": "Manifesto técnico de candidatos sonoros para audição humana comparativa na M8.1. A aprovação técnica na M8.0 NÃO constitui aprovação musical.",
+  "schemaVersion": "m8-1-audition-v2",
+  "manifestVersion": 2,
+  "generatedAt": "2026-12-04T12:10:00-03:00",
+  "algorithmRevision": "m8-1-base",
+  "note": "Manifesto oficial de qualificação musical M8.1 cobrindo todos os 24 módulos espectrais em 8 rodadas, mais comparações STFT/Overlap e cadeias completas. Todas as avaliações humanas iniciam como pending.",
   "humanEvaluation": {
     "status": "pending",
     "listener": null,
     "sessionDate": null,
     "notes": null
   },
-  "candidates": [
+  "rounds": [
+    { "id": "round-1-pitch-harmony", "order": 1, "name": "Rodada 1 — Pitch & Harmony", "focus": "Afinação e naturalidade" },
+    { "id": "round-2-harmonic-sculpting", "order": 2, "name": "Rodada 2 — Harmonic Sculpting", "focus": "Estruturas harmônicas" },
+    { "id": "round-3-sustain-memory", "order": 3, "name": "Rodada 3 — Sustain & Memory", "focus": "Sustentação e memória" },
+    { "id": "round-4-spectral-time", "order": 4, "name": "Rodada 4 — Spectral Time", "focus": "Manipulação temporal" },
+    { "id": "round-5-atmosphere", "order": 5, "name": "Rodada 5 — Atmosphere", "focus": "Textura e espacialidade" },
+    { "id": "round-6-timbre", "order": 6, "name": "Rodada 6 — Timbre", "focus": "Transformação tímbrica" },
+    { "id": "round-7-experimental", "order": 7, "name": "Rodada 7 — Experimental", "focus": "Transformações criativas" },
+    { "id": "round-8-performance", "order": 8, "name": "Rodada 8 — Performance", "focus": "Aplicação musical e cadeias" }
+  ],
+  "cases": [
     {
-      "id": "aud-m81-granulator-norm",
-      "moduleId": "granulator",
+      "caseId": "r1-pitch-octave-phaselock",
+      "roundId": "round-1-pitch-harmony",
+      "module": "pitch",
+      "mode": "quick",
+      "title": "Spectral Pitch: Oitava/Quinta & Phase Lock",
+      "question": "Qual configuração de Pitch preserva melhor ataques e definição tonal sem soar metálica?",
+      "fixture": "synthGuitarArp",
+      "stftProfile": "balanced",
+      "stft": { "sampleRate": 48000, "fftSize": 2048, "overlap": 4, "windowType": "hann" },
+      "durationSec": 8,
+      "seed": 1101,
+      "alignmentPolicy": "stftLatencyCompensated",
+      "criteria": ["Naturalidade em +12 st e +7 st", "Preservação de ataques em arpejo", "Ausência de aspereza metálica"],
+      "limitations": ["Módulo Pitch não possui preservação de formantes dedicada (use Harmonizer para formantes)"],
+      "refinementHypotheses": ["Avaliar necessidade de transient bypass específico no módulo Pitch na M8.2"],
+      "candidates": [
+        { "id": "oct-up-locked", "label": "Oitava Acima (+12 st, Phase Lock On)", "params": { "pitchSemitones": 12, "phaseLock": true } },
+        { "id": "oct-up-unlocked", "label": "Oitava Acima (+12 st, Phase Lock Off)", "params": { "pitchSemitones": 12, "phaseLock": false } },
+        { "id": "fifth-locked", "label": "Quinta (+7 st, Phase Lock On)", "params": { "pitchSemitones": 7, "phaseLock": true } }
+      ],
+      "humanEvaluation": { "status": "pending" }
+    },
+    {
+      "caseId": "r1-harmonizer-voicing-formants",
+      "roundId": "round-1-pitch-harmony",
+      "module": "harmonizer",
+      "mode": "quick",
+      "title": "Harmonizer: Peak Lock vs Formant Preserve",
+      "question": "Qual candidato mantém acordes e formantes vocais mais musicais e menos metálicos?",
+      "fixture": "synthVocalVowels",
+      "stftProfile": "balanced",
+      "stft": { "sampleRate": 48000, "fftSize": 2048, "overlap": 4, "windowType": "hann" },
+      "durationSec": 8,
+      "seed": 1102,
+      "alignmentPolicy": "stftLatencyCompensated",
+      "criteria": ["Naturalidade de formantes", "Preservação de transientes", "Clareza polifônica"],
+      "limitations": ["Opera em intervalos cromáticos fixos; graves < 150 Hz exigem FFT >= 2048"],
+      "refinementHypotheses": ["Harmonizer: reduzir artefatos metálicos e investigar modo diatônico na M8.2"],
+      "candidates": [
+        { "id": "peak-formant-on", "label": "Peak Lock + Formant Preserve 1.0", "params": { "phaseLock": "peak", "formantPreserve": 1.0, "transientMode": "dryBias", "mix": 0.7 } },
+        { "id": "peak-formant-off", "label": "Peak Lock + Formant Preserve 0.0", "params": { "phaseLock": "peak", "formantPreserve": 0.0, "transientMode": "dryBias", "mix": 0.7 } },
+        { "id": "off-formant-on", "label": "Phase Lock Off + Formant Preserve 1.0", "params": { "phaseLock": "off", "formantPreserve": 1.0, "transientMode": "dryBias", "mix": 0.7 } }
+      ],
+      "humanEvaluation": { "status": "pending" }
+    },
+    {
+      "caseId": "r1-harmonizer-fft-deep",
+      "roundId": "round-1-pitch-harmony",
+      "module": "harmonizer",
+      "mode": "deep",
+      "title": "Harmonizer (Deep): Compromisso de FFT 512 vs 1024 vs 2048 vs 4096 em Graves",
+      "question": "Qual tamanho de FFT oferece melhor compromisso entre definição grave e resposta temporal?",
+      "fixture": "synthGuitarLow",
+      "stftProfile": "balanced",
+      "stft": { "sampleRate": 48000, "fftSize": 2048, "overlap": 4, "windowType": "hann" },
+      "durationSec": 12,
+      "seed": 1103,
+      "alignmentPolicy": "stftLatencyCompensated",
+      "criteria": ["Separação harmônica abaixo de 150 Hz", "Esfumaçamento temporal de ataques", "Latência aceitável"],
+      "limitations": ["FFT 4096 dobra latência (~85 ms) em troca de resolução espectral de 11.7 Hz"],
+      "refinementHypotheses": ["Calibrar perfis Low Latency vs Balanced com base na preferência humana"],
+      "candidates": [
+        { "id": "fft-512", "label": "FFT 512 (Low Latency ~10.7 ms)", "stft": { "fftSize": 512 }, "params": { "mode": "chordStack", "chordPreset": "fifth", "phaseLock": "peak", "stereoMode": "trueStereo", "mix": 0.65 } },
+        { "id": "fft-1024", "label": "FFT 1024 (~21.3 ms)", "stft": { "fftSize": 1024 }, "params": { "mode": "chordStack", "chordPreset": "fifth", "phaseLock": "peak", "stereoMode": "trueStereo", "mix": 0.65 } },
+        { "id": "fft-2048", "label": "FFT 2048 (Balanced ~42.7 ms)", "stft": { "fftSize": 2048 }, "params": { "mode": "chordStack", "chordPreset": "fifth", "phaseLock": "peak", "stereoMode": "trueStereo", "mix": 0.65 } },
+        { "id": "fft-4096", "label": "FFT 4096 (Studio ~85.3 ms)", "stft": { "fftSize": 4096 }, "params": { "mode": "chordStack", "chordPreset": "fifth", "phaseLock": "peak", "stereoMode": "trueStereo", "mix": 0.65 } }
+      ],
+      "humanEvaluation": { "status": "pending" }
+    },
+    {
+      "caseId": "r2-quantizer-masks",
+      "roundId": "round-2-harmonic-sculpting",
+      "module": "quantizer",
+      "mode": "quick",
+      "title": "Spectral Quantizer: Máscaras Suaves vs Estreitas",
+      "question": "Qual nitidez de máscara harmônica transforma melhor acordes sem gerar ringing excessivo?",
+      "fixture": "synthSawPad",
+      "stftProfile": "balanced",
+      "stft": { "sampleRate": 48000, "fftSize": 2048, "overlap": 4, "windowType": "hann" },
+      "durationSec": 8,
+      "seed": 2101,
+      "alignmentPolicy": "stftLatencyCompensated",
+      "criteria": ["Musicalidade da escala minor9", "Controle de ressonância/ringing", "Clareza harmônica"],
+      "limitations": ["Quantização atua por filtragem de bins em frequências da escala (não é pitch-correction monofônico)"],
+      "refinementHypotheses": ["Avaliar curva de sharpness padrão para pads e guitarra"],
+      "candidates": [
+        { "id": "soft-mask", "label": "Máscara Suave (sharpness 0.25, depth 0.75)", "params": { "scale": "minor9", "root": 0, "sharpness": 0.25, "depth": 0.75 } },
+        { "id": "balanced-mask", "label": "Máscara Equilibrada (sharpness 0.65, depth 0.85)", "params": { "scale": "minor9", "root": 0, "sharpness": 0.65, "depth": 0.85 } },
+        { "id": "tight-mask", "label": "Máscara Estreita (sharpness 0.95, depth 0.95)", "params": { "scale": "minor9", "root": 0, "sharpness": 0.95, "depth": 0.95 } }
+      ],
+      "humanEvaluation": { "status": "pending" }
+    },
+    {
+      "caseId": "r2-resonator-excitation",
+      "roundId": "round-2-harmonic-sculpting",
+      "module": "resonator",
+      "mode": "quick",
+      "title": "Harmonic Resonator: Excitação Direct vs Broadband vs Transient",
+      "question": "Qual modo de excitação produz ressonância mais musical em guitarra e percussão?",
+      "fixture": "percTextureCombo",
+      "stftProfile": "balanced",
+      "stft": { "sampleRate": 48000, "fftSize": 2048, "overlap": 4, "windowType": "hann" },
+      "durationSec": 8,
+      "seed": 2102,
+      "alignmentPolicy": "stftLatencyCompensated",
+      "criteria": ["Resposta a transientes", "Ringing controlado", "Integração com base harmônica"],
+      "limitations": ["Depende da resolução de bins do FFT para fundamentais graves"],
+      "refinementHypotheses": ["Ajustar ganho padrão de excitação broadband/transient conforme preferência"],
+      "candidates": [
+        { "id": "excite-direct", "label": "Direct Excitation (chord minor9)", "params": { "mode": "chord", "chord": "minor9", "excitation": "direct", "resonance": 0.78, "decay": 3.0, "mix": 0.7 } },
+        { "id": "excite-broadband", "label": "Broadband Excitation", "params": { "mode": "chord", "chord": "minor9", "excitation": "broadband", "resonance": 0.78, "decay": 3.0, "mix": 0.7 } },
+        { "id": "excite-transient", "label": "Transient Excitation", "params": { "mode": "chord", "chord": "minor9", "excitation": "transient", "resonance": 0.78, "decay": 3.0, "mix": 0.7 } }
+      ],
+      "humanEvaluation": { "status": "pending" }
+    },
+    {
+      "caseId": "r2-contrast-sculpting",
+      "roundId": "round-2-harmonic-sculpting",
+      "module": "contrast",
+      "mode": "quick",
+      "title": "Spectral Contrast: Realce de Picos vs Escavação",
+      "question": "Qual modo de contraste traz mais definição sem tornar o timbre estridente?",
+      "fixture": "synthGuitarChord",
+      "stftProfile": "balanced",
+      "stft": { "sampleRate": 48000, "fftSize": 2048, "overlap": 4, "windowType": "hann" },
+      "durationSec": 8,
+      "seed": 2103,
+      "alignmentPolicy": "stftLatencyCompensated",
+      "criteria": ["Definição dos acordes", "Preservação de dinâmica", "Ausência de estridência"],
+      "limitations": ["Extremos de contrast > 2.5 podem enfatizar sibilância ou aspereza de parciais"],
+      "refinementHypotheses": ["Definir faixas úteis de contrast e outputComp para presets de clareza"],
+      "candidates": [
+        { "id": "enhance-subtle", "label": "Enhance Peaks Suave (1.6x, amount 0.6)", "params": { "mode": "enhancePeaks", "contrast": 1.6, "amount": 0.6, "outputComp": true } },
+        { "id": "excavate", "label": "Excavate (supressão de vales)", "params": { "mode": "excavate", "contrast": 2.0, "amount": 0.75, "outputComp": true } },
+        { "id": "reveal-details", "label": "Reveal Details", "params": { "mode": "revealDetails", "contrast": 1.8, "amount": 0.7, "outputComp": true } }
+      ],
+      "humanEvaluation": { "status": "pending" }
+    },
+    {
+      "caseId": "r3-selective-freeze-phase",
+      "roundId": "round-3-sustain-memory",
+      "module": "selectiveFreeze",
+      "mode": "quick",
+      "title": "Selective Freeze: Fase Coerente vs Difusa vs Live",
+      "question": "Qual política de fase produz sustentação espectral mais agradável após captura de acorde?",
+      "fixture": "synthGuitarChord",
+      "stftProfile": "balanced",
+      "stft": { "sampleRate": 48000, "fftSize": 2048, "overlap": 4, "windowType": "hann" },
+      "durationSec": 9,
+      "seed": 3101,
+      "alignmentPolicy": "stftLatencyCompensated",
+      "events": [
+        { "type": "selectiveFreezeCapture", "timeSec": 0.45 },
+        { "type": "selectiveFreezeCapture", "timeSec": 2.45 },
+        { "type": "selectiveFreezeCapture", "timeSec": 4.45 }
+      ],
+      "criteria": ["Ausência de tom fixo robótico", "Textura orgânica sustentada", "Equilíbrio entre bandas"],
+      "limitations": ["Congelamento contínuo em fase estática pode soar sintético sem difusão"],
+      "refinementHypotheses": ["Ajustar diffusion padrão do Selective Freeze conforme audição"],
+      "candidates": [
+        { "id": "freeze-coherent", "label": "Coherent Phase + Diffusion 0.25", "params": { "selectMode": "band", "phaseMode": "coherent", "diffusion": 0.25, "amount": 0.85, "hold": true } },
+        { "id": "freeze-diffuse", "label": "Diffuse Phase + Diffusion 0.5", "params": { "selectMode": "band", "phaseMode": "diffuse", "diffusion": 0.5, "amount": 0.85, "hold": true } },
+        { "id": "freeze-peak-live", "label": "Peak Select + Live Phase", "params": { "selectMode": "peak", "phaseMode": "live", "diffusion": 0.2, "amount": 0.85, "hold": true } }
+      ],
+      "humanEvaluation": { "status": "pending" }
+    },
+    {
+      "caseId": "r3-bloom-accumulation",
+      "roundId": "round-3-sustain-memory",
+      "module": "bloom",
+      "mode": "quick",
+      "title": "Infinite Bloom: Acumulação Energy vs Harmonic vs Soft",
+      "question": "Qual modo de acumulação do Bloom mantém acordes de guitarra definidos sem embolar?",
+      "fixture": "synthGuitarArp",
+      "stftProfile": "balanced",
+      "stft": { "sampleRate": 48000, "fftSize": 2048, "overlap": 4, "windowType": "hann" },
+      "durationSec": 10,
+      "seed": 3102,
+      "alignmentPolicy": "preserveCreativeDelay",
+      "criteria": ["Clareza entre notas sucessivas do arpejo", "Cauda envolvente sem saturação", "Controle dinâmico"],
+      "limitations": ["Alta retenção com acordes densos pode mascarar novas notas sem threshold adequado"],
+      "refinementHypotheses": ["Bloom: preservar definição em trocas de acorde na M8.2"],
+      "candidates": [
+        { "id": "bloom-energy", "label": "Energy Mode (damping 0.45, decay 6s)", "params": { "mode": "energy", "decay": 6.0, "damping": 0.45, "diffusion": 0.25, "mix": 0.78 } },
+        { "id": "bloom-harmonic", "label": "Harmonic Mode (minor9)", "params": { "mode": "harmonic", "scale": "minor9", "decay": 6.0, "damping": 0.45, "diffusion": 0.25, "mix": 0.78 } },
+        { "id": "bloom-soft", "label": "Soft Saturation Accumulation", "params": { "mode": "soft", "decay": 6.0, "damping": 0.45, "diffusion": 0.35, "mix": 0.78 } }
+      ],
+      "humanEvaluation": { "status": "pending" }
+    },
+    {
+      "caseId": "r3-tracer-tracking",
+      "roundId": "round-3-sustain-memory",
+      "module": "tracer",
+      "mode": "quick",
+      "title": "Spectral Tracer: Rastreamento de Picos vs Inversão",
+      "question": "Quantos picos (topN) preservam melhor o corpo harmônico ou isolam ruído/textura?",
+      "fixture": "musicalArpStrings",
+      "stftProfile": "balanced",
+      "stft": { "sampleRate": 48000, "fftSize": 2048, "overlap": 4, "windowType": "hann" },
+      "durationSec": 8,
+      "seed": 3103,
+      "alignmentPolicy": "stftLatencyCompensated",
+      "criteria": ["Limpeza dos parciais dominantes", "Ausência de chiado de comutação (musical noise)", "Utilidade criativa do invert"],
+      "limitations": ["Seleção bin-a-bin rígida em sinais complexos pode produzir efeito aquoso"],
+      "refinementHypotheses": ["Avaliar suavização temporal entre frames do Tracer se musical noise incomodar"],
+      "candidates": [
+        { "id": "tracer-top12", "label": "Top 12 Bins (Foco Estreito)", "params": { "topN": 12, "invert": false, "contrast": 0.2 } },
+        { "id": "tracer-top36", "label": "Top 36 Bins (Rico)", "params": { "topN": 36, "invert": false, "contrast": 0.3 } },
+        { "id": "tracer-invert", "label": "Invert Top 24 (Resíduo / Textura)", "params": { "topN": 24, "invert": true, "contrast": 0.1 } }
+      ],
+      "humanEvaluation": { "status": "pending" }
+    },
+    {
+      "caseId": "r4-granulator-normalization",
+      "roundId": "round-4-spectral-time",
+      "module": "granulator",
+      "mode": "quick",
       "title": "Granulator: Normalização Energy vs Legacy vs Coherent",
-      "signals": ["harmonicChords", "percTextureCombo", "vocalLike"],
-      "variants": [
-        { "id": "energy", "label": "Energy (1/sqrt(N) RMS - padrão M8.0)", "params": { "normStrategy": "energy" } },
-        { "id": "legacy", "label": "Legacy (divisor linear)", "params": { "normStrategy": "legacy" } },
-        { "id": "coherent", "label": "Coherent (soma conservativa por fase)", "params": { "normStrategy": "coherent" } }
+      "question": "Qual estratégia de normalização produz uma nuvem granular mais orgânica e estável?",
+      "fixture": "synthGuitarArp",
+      "stftProfile": "balanced",
+      "stft": { "sampleRate": 48000, "fftSize": 2048, "overlap": 4, "windowType": "hann" },
+      "durationSec": 9,
+      "seed": 4101,
+      "alignmentPolicy": "preserveCreativeDelay",
+      "criteria": ["Estabilidade de volume em densidade alta", "Organicidade da nuvem", "Ausência de bombeamento no release pool"],
+      "limitations": ["Transposição > +12 st desloca formantes sem compensação de envelope"],
+      "refinementHypotheses": ["Granulator: validar se Energy 1/sqrt(N) supera Legacy e Coherent na audição"],
+      "candidates": [
+        { "id": "norm-energy", "label": "Energy Normalization (M8.0)", "params": { "density": 14, "grainSizeMs": 220, "phaseMode": "propagate", "mix": 0.85 }, "internalPolicies": { "granulator": { "normStrategy": "energy" } } },
+        { "id": "norm-legacy", "label": "Legacy Normalization", "params": { "density": 14, "grainSizeMs": 220, "phaseMode": "propagate", "mix": 0.85 }, "internalPolicies": { "granulator": { "normStrategy": "legacy" } } },
+        { "id": "norm-coherent", "label": "Coherent (1/sum) Normalization", "params": { "density": 14, "grainSizeMs": 220, "phaseMode": "propagate", "mix": 0.85 }, "internalPolicies": { "granulator": { "normStrategy": "coherent" } } }
       ],
-      "criteria": ["Estabilidade de loudness entre densidades 2-20 grãos/s", "Ausência de bombeamento ao roubar vozes (Release Pool)", "Clareza de ataques em material percussivo"],
-      "humanEvaluation": { "status": "pending", "winnerVariant": null, "notes": null }
+      "humanEvaluation": { "status": "pending" }
     },
     {
-      "id": "aud-m81-granulator-phase-pitch",
-      "moduleId": "granulator",
-      "title": "Granulator: Políticas de Fase & Limites de Pitch (+12 / +24 / -12 st)",
-      "signals": ["harmonicChords", "musicalArpStrings", "organFormantChoir"],
-      "variants": [
-        { "id": "phaseLocked", "label": "Phase Locked (reconstruct + IF)", "params": { "phaseMode": "phaseLocked" } },
-        { "id": "independent", "label": "Independent (rotação livre por grão)", "params": { "phaseMode": "independent" } },
-        { "id": "diffuse", "label": "Diffuse (fase aleatória isolada)", "params": { "phaseMode": "diffuse" } }
+      "caseId": "r4-granulator-phase-pitch",
+      "roundId": "round-4-spectral-time",
+      "module": "granulator",
+      "mode": "quick",
+      "title": "Granulator: Políticas de Fase (Propagate vs Source vs Diffuse) a +12 st",
+      "question": "Qual política de fase soa mais musical para grãos transpostos uma oitava acima?",
+      "fixture": "harmonicChords",
+      "stftProfile": "balanced",
+      "stft": { "sampleRate": 48000, "fftSize": 2048, "overlap": 4, "windowType": "hann" },
+      "durationSec": 8,
+      "seed": 4102,
+      "alignmentPolicy": "preserveCreativeDelay",
+      "criteria": ["Preservação tonal em +12 st", "Aspereza vs suavidade atmosférica", "Imagem estéreo"],
+      "limitations": ["Compact profile (1 canal) aplica downmix RMS mono"],
+      "refinementHypotheses": ["Investigar envelope espectral por grão (M8-RES-02) caso +12/+24 st soe artificial"],
+      "candidates": [
+        { "id": "phase-propagate", "label": "Propagate (IF coerente)", "params": { "phaseMode": "propagate", "pitchSemitones": 12, "density": 8, "grainSizeMs": 240, "mix": 0.8 } },
+        { "id": "phase-source", "label": "Source (fase original)", "params": { "phaseMode": "source", "pitchSemitones": 12, "density": 8, "grainSizeMs": 240, "mix": 0.8 } },
+        { "id": "phase-diffuse", "label": "Diffuse (fase aleatória isolada)", "params": { "phaseMode": "diffuse", "pitchSemitones": 12, "density": 8, "grainSizeMs": 240, "mix": 0.8 } }
       ],
-      "criteria": ["Preservação de altura em +/-7 e +/-12 st", "Naturalidade timbral vs aspereza de formantes sem shift de envelope em +24 st", "Largura estéreo e mono downmix em perfil Compact"],
-      "humanEvaluation": { "status": "pending", "winnerVariant": null, "notes": null }
+      "humanEvaluation": { "status": "pending" }
     },
     {
-      "id": "aud-m81-looper-seam-overdub",
-      "moduleId": "looper",
-      "title": "Looper: Seam Crossfade & Overdub (0.5x / Reverse / Ping-Pong)",
-      "signals": ["musicalArpStrings", "harmonicChords", "percTextureCombo"],
-      "variants": [
-        { "id": "vocoder", "label": "Vocoder (IF propagation + seam cosseno)", "params": { "phasePolicy": "vocoder", "overdubMode": "magMix" } },
-        { "id": "complexOverdub", "label": "Overdub Complex (soma vetorial)", "params": { "phasePolicy": "vocoder", "overdubMode": "complex" } },
-        { "id": "energyOverdub", "label": "Overdub Energy (soma quadrática)", "params": { "phasePolicy": "vocoder", "overdubMode": "energy" } }
+      "caseId": "r4-granulator-overlap-deep",
+      "roundId": "round-4-spectral-time",
+      "module": "granulator",
+      "mode": "deep",
+      "title": "Granulator (Deep): Impacto de Overlap 2 vs 4 vs 8",
+      "question": "Overlap 8 traz ganho musical suficiente que justifique o dobro do custo de CPU?",
+      "fixture": "percTextureCombo",
+      "stftProfile": "studioExperimental",
+      "stft": { "sampleRate": 48000, "fftSize": 1024, "overlap": 4, "windowType": "hann" },
+      "durationSec": 12,
+      "seed": 4103,
+      "alignmentPolicy": "preserveCreativeDelay",
+      "criteria": ["Continuidade temporal", "Definição de transientes", "Custo CPU vs benefício auditivo"],
+      "limitations": ["Overlap 8 reduz hop para 128 amostras (4x mais frames/s que Overlap 2)"],
+      "refinementHypotheses": ["Confirmar Overlap 4 como padrão Balanced se Overlap 8 tiver retorno decrescente"],
+      "candidates": [
+        { "id": "ov-2", "label": "Overlap 2 (Hop 512, Menor CPU)", "stft": { "overlap": 2 }, "params": { "density": 10, "grainSizeMs": 180, "pitchSemitones": 7, "phaseMode": "propagate", "mix": 0.8 } },
+        { "id": "ov-4", "label": "Overlap 4 (Hop 256, Balanced)", "stft": { "overlap": 4 }, "params": { "density": 10, "grainSizeMs": 180, "pitchSemitones": 7, "phaseMode": "propagate", "mix": 0.8 } },
+        { "id": "ov-8", "label": "Overlap 8 (Hop 128, Studio)", "stft": { "overlap": 8 }, "params": { "density": 10, "grainSizeMs": 180, "pitchSemitones": 7, "phaseMode": "propagate", "mix": 0.8 } }
       ],
-      "criteria": ["Suavidade da emenda do loop em 1x, 0.5x e Reverse", "Continuidade nos extremos do modo Ping-Pong", "Equilíbrio de timbre em 10+ ciclos de overdub sem limiter"],
-      "humanEvaluation": { "status": "pending", "winnerVariant": null, "notes": null }
+      "humanEvaluation": { "status": "pending" }
     },
     {
-      "id": "aud-m81-smear-phase-kernel",
-      "moduleId": "smear",
-      "title": "Smear: CoherentSpread vs Diffuse vs PreserveInput & Kernel",
-      "signals": ["harmonicChords", "percTextureCombo", "organFormantChoir"],
-      "variants": [
-        { "id": "coherentGaussian", "label": "CoherentSpread + Gaussian (Bounded Energy)", "params": { "phaseMode": "coherentSpread", "kernel": "gaussian", "energyPolicy": "bounded" } },
-        { "id": "preserveGaussian", "label": "PreserveInput + Gaussian (Bounded Energy)", "params": { "phaseMode": "preserveInput", "kernel": "gaussian", "energyPolicy": "bounded" } },
-        { "id": "diffuseTriangle", "label": "Diffuse + Triangle (Exact Energy)", "params": { "phaseMode": "diffuse", "kernel": "triangle", "energyPolicy": "exact" } }
+      "caseId": "r4-looper-seam-candidates",
+      "roundId": "round-4-spectral-time",
+      "module": "looper",
+      "mode": "quick",
+      "title": "Looper: Seam Crossfade (Fixed Duration vs Overlapping Heads)",
+      "question": "Qual estratégia de emenda (Candidate A vs B) produz transição mais imperceptível no loop?",
+      "fixture": "synthGuitarArp",
+      "stftProfile": "balanced",
+      "stft": { "sampleRate": 48000, "fftSize": 1024, "overlap": 4, "windowType": "hann" },
+      "durationSec": 10,
+      "seed": 4104,
+      "alignmentPolicy": "looperPlaybackWindow",
+      "events": [
+        { "type": "looperCommand", "timeSec": 0.2, "command": "record" }
       ],
-      "criteria": ["Continuidade perto de freqWidth -> 0", "Preservação de transientes com Time Width ativo", "Ausência de aspereza fásica (phasiness) vs textura vítrea desejada"],
-      "humanEvaluation": { "status": "pending", "winnerVariant": null, "notes": null }
+      "criteria": ["Suavidade da emenda sem click/salto secundário", "Preservação rítmica do comprimento do loop", "Naturalidade em velocidade 1x (velocidades fracionárias e reversas qualificadas em r4-looper-reverse-speed)"],
+      "limitations": ["Overlapping Heads reduz a duração efetiva do ciclo pelo tempo de sobreposição (seamMs)"],
+      "refinementHypotheses": ["Escolher Candidate A ou Candidate B como padrão definitivo pós-audição"],
+      "candidates": [
+        { "id": "seam-fixed-duration", "label": "Candidate A — Fixed Duration Seam (45 ms)", "params": { "lengthMode": "fixedSec", "fixedLengthSec": 1.6, "seamMode": "fixedDuration", "seamMs": 45, "speed": 1.0, "mix": 1.0 } },
+        { "id": "seam-overlapping-heads", "label": "Candidate B — Overlapping Read Heads (45 ms)", "params": { "lengthMode": "fixedSec", "fixedLengthSec": 1.6, "seamMode": "overlappingHeads", "seamMs": 45, "speed": 1.0, "mix": 1.0 } },
+        { "id": "seam-legacy-ref", "label": "Referência Histórica Legacy (M8.0)", "params": { "lengthMode": "fixedSec", "fixedLengthSec": 1.6, "seamMode": "legacy", "seamMs": 45, "speed": 1.0, "mix": 1.0 } }
+      ],
+      "humanEvaluation": { "status": "pending" }
     },
     {
-      "id": "aud-m81-scrambler-phase-evolution",
-      "moduleId": "scrambler",
-      "title": "Scrambler: BinLock vs Continuous vs Diffuse & Kaleidoscope",
-      "signals": ["harmonicChords", "musicalArpStrings", "percTextureCombo"],
-      "variants": [
-        { "id": "binLockLog", "label": "BinLock + BandShuffle Log", "params": { "phaseMode": "binLock", "mode": "bandShuffle", "groupingMode": "logBands" } },
-        { "id": "continuousLog", "label": "Continuous + HarmonicSwap", "params": { "phaseMode": "continuous", "mode": "harmonicSwap", "groupingMode": "logBands" } },
-        { "id": "kaleidoscope", "label": "Kaleidoscope + Evolution Sync 1/4", "params": { "phaseMode": "diffuse", "mode": "kaleidoscope", "evolution": "sync" } }
+      "caseId": "r4-looper-reverse-speed",
+      "roundId": "round-4-spectral-time",
+      "module": "looper",
+      "mode": "deep",
+      "title": "Looper (Deep): Reverse, 0.5x & Ping-Pong com Phase Propagate",
+      "question": "Qual modo de reprodução temporal e política de fase soa mais musical em 0.5x e Reverse?",
+      "fixture": "musicalArpStrings",
+      "stftProfile": "balanced",
+      "stft": { "sampleRate": 48000, "fftSize": 1024, "overlap": 4, "windowType": "hann" },
+      "durationSec": 12,
+      "seed": 4105,
+      "alignmentPolicy": "looperPlaybackWindow",
+      "events": [
+        { "type": "looperCommand", "timeSec": 0.2, "command": "record" }
       ],
-      "criteria": ["Transições suavizadas em trocas de mapa sincronizadas", "Preservação tonal vs caráter glitch", "Cobertura completa de registros em FFT 4096"],
-      "humanEvaluation": { "status": "pending", "winnerVariant": null, "notes": null }
+      "criteria": ["Ausência de timbre metálico em Reverse 0.5x", "Fluidez nas reversões Ping-Pong", "Qualidade da costura direcional"],
+      "limitations": ["Estiramento temporal no domínio STFT tem grade mínima de 1 hop"],
+      "refinementHypotheses": ["Avaliar sub-interpolação cúbica (M8-RES-03) se 0.5x soar granulado"],
+      "candidates": [
+        { "id": "rev-half-prop", "label": "Reverse 0.5x + Phase Propagate", "params": { "lengthMode": "fixedSec", "fixedLengthSec": 2.0, "direction": "reverse", "speed": 0.5, "pitchMode": "phasePropagate", "seamMode": "fixedDuration", "seamMs": 40, "mix": 1.0 } },
+        { "id": "pingpong-prop", "label": "Ping-Pong 1.0x + Phase Propagate", "params": { "lengthMode": "fixedSec", "fixedLengthSec": 2.0, "direction": "pingPong", "speed": 1.0, "pitchMode": "phasePropagate", "seamMode": "fixedDuration", "seamMs": 40, "mix": 1.0 } },
+        { "id": "rev-half-diffuse", "label": "Reverse 0.5x + Diffuse Phase", "params": { "lengthMode": "fixedSec", "fixedLengthSec": 2.0, "direction": "reverse", "speed": 0.5, "pitchMode": "diffuse", "seamMode": "fixedDuration", "seamMs": 40, "mix": 1.0 } }
+      ],
+      "humanEvaluation": { "status": "pending" }
     },
     {
-      "id": "aud-m81-harmonizer-voicing-formants",
-      "moduleId": "harmonizer",
-      "title": "Harmonizer: PeakLock vs FormantPreserve em Vozes & Baixo",
-      "signals": ["organFormantChoir", "harmonicChords", "musicalArpStrings"],
-      "variants": [
-        { "id": "peakFormant", "label": "PeakLock + Formant Preserve = 1.0", "params": { "phaseLock": "peakLock", "formantPreserve": 1.0 } },
-        { "id": "peakRaw", "label": "PeakLock + Formant Preserve = 0.0", "params": { "phaseLock": "peakLock", "formantPreserve": 0.0 } },
-        { "id": "trueStereoChoir", "label": "TrueStereo Chord Stack (Major)", "params": { "mode": "chordStack", "chordPreset": "major", "stereoMode": "trueStereo" } }
+      "caseId": "r4-delay-spectral-bands",
+      "roundId": "round-4-spectral-time",
+      "module": "delay",
+      "mode": "quick",
+      "title": "Spectral Delay: Distribuição Temporal por Bandas",
+      "question": "Qual curva de atraso por banda e spread estéreo cria ecos espectrais mais musicais?",
+      "fixture": "synthGuitarArp",
+      "stftProfile": "balanced",
+      "stft": { "sampleRate": 48000, "fftSize": 2048, "overlap": 4, "windowType": "hann" },
+      "durationSec": 8,
+      "seed": 4106,
+      "alignmentPolicy": "preserveCreativeDelay",
+      "criteria": ["Sensação rítmica", "Espacialidade estéreo", "Clareza sem embolar graves"],
+      "limitations": ["Curvas longas em FFT pequeno consomem mais memória de linha de atraso"],
+      "refinementHypotheses": ["Refinar curvas de delay de fábrica por banda"],
+      "candidates": [
+        {
+          "id": "delay-rising-spread",
+          "label": "Subida Aguda + Spread Estéreo",
+          "params": {
+            "curve": [0.06, 0.07, 0.08, 0.09, 0.1, 0.11, 0.12, 0.13, 0.14, 0.15, 0.16, 0.17, 0.18, 0.19, 0.2, 0.21, 0.22, 0.23, 0.24, 0.25, 0.26, 0.27, 0.28, 0.29, 0.3, 0.31, 0.33, 0.35, 0.37, 0.39, 0.41, 0.43, 0.45, 0.47, 0.49, 0.51, 0.53, 0.55, 0.57, 0.59, 0.61, 0.63, 0.65, 0.67, 0.69, 0.71, 0.73, 0.75, 0.77, 0.79, 0.81, 0.83, 0.85, 0.87, 0.89, 0.91, 0.93, 0.95, 0.96, 0.97, 0.98, 0.99, 1.0, 1.0],
+            "feedback": 0.55,
+            "spread": 0.65,
+            "mix": 0.65
+          }
+        },
+        {
+          "id": "delay-falling",
+          "label": "Graves Longos / Agudos Curtos",
+          "params": {
+            "curve": [0.95, 0.93, 0.91, 0.89, 0.87, 0.85, 0.83, 0.81, 0.79, 0.77, 0.75, 0.73, 0.71, 0.69, 0.67, 0.65, 0.63, 0.61, 0.59, 0.57, 0.55, 0.53, 0.51, 0.49, 0.47, 0.45, 0.43, 0.41, 0.39, 0.37, 0.35, 0.33, 0.31, 0.29, 0.27, 0.25, 0.23, 0.21, 0.2, 0.19, 0.18, 0.17, 0.16, 0.15, 0.14, 0.13, 0.12, 0.11, 0.1, 0.09, 0.08, 0.08, 0.07, 0.07, 0.06, 0.06, 0.06, 0.05, 0.05, 0.05, 0.05, 0.05, 0.05, 0.05],
+            "feedback": 0.5,
+            "spread": -0.45,
+            "mix": 0.65
+          }
+        },
+        {
+          "id": "delay-sync-1-8",
+          "label": "Sync Musical 1/8 + Feedback 0.6",
+          "params": { "syncMode": "sync", "syncDivision": "1/8", "feedback": 0.6, "spread": 0.4, "mix": 0.65 }
+        }
       ],
-      "criteria": ["Clareza em acordes polifônicos e colisão de picos descendentes", "Qualidade em registro grave (< 150 Hz) conforme FFT Size", "Imagem estéreo e suavidade em Pitch Glide"],
-      "humanEvaluation": { "status": "pending", "winnerVariant": null, "notes": null }
+      "humanEvaluation": { "status": "pending" }
+    },
+    {
+      "caseId": "r5-blur-smoothing",
+      "roundId": "round-5-atmosphere",
+      "module": "blur",
+      "mode": "quick",
+      "title": "Spectral Blur: Suavização Leve vs Extrema & Phase Propagate",
+      "question": "Qual política de fase e release mantém atmosfera líquida sem matar os ataques?",
+      "fixture": "synthGuitarChord",
+      "stftProfile": "balanced",
+      "stft": { "sampleRate": 48000, "fftSize": 2048, "overlap": 4, "windowType": "hann" },
+      "durationSec": 8,
+      "seed": 5101,
+      "alignmentPolicy": "stftLatencyCompensated",
+      "criteria": ["Suavidade temporal", "Preservação de ataques iniciais", "Ausência de granulação fásica"],
+      "limitations": ["Blur suaviza magnitude no tempo bin-a-bin sem difusão frequencial"],
+      "refinementHypotheses": ["Avaliar se phaseMode padrão do Blur deve permanecer random ou propagate"],
+      "candidates": [
+        { "id": "blur-light-prop", "label": "Suave + Propagate (attack 0.04s, release 0.35s)", "params": { "attack": 0.04, "release": 0.35, "phaseMode": "propagate" } },
+        { "id": "blur-light-rand", "label": "Suave + Random (attack 0.04s, release 0.35s)", "params": { "attack": 0.04, "release": 0.35, "phaseMode": "random" } },
+        { "id": "blur-heavy", "label": "Extremo (attack 0.35s, release 1.6s, propagate)", "params": { "attack": 0.35, "release": 1.6, "phaseMode": "propagate" } }
+      ],
+      "humanEvaluation": { "status": "pending" }
+    },
+    {
+      "caseId": "r5-smear-phase-kernel",
+      "roundId": "round-5-atmosphere",
+      "module": "smear",
+      "mode": "quick",
+      "title": "Spectral Smear: CoherentSpread vs Preserve vs Diffuse & Kernel",
+      "question": "Qual combinação de fase e kernel soa mais suave e menos áspera com proteção de transientes?",
+      "fixture": "percTextureCombo",
+      "stftProfile": "balanced",
+      "stft": { "sampleRate": 48000, "fftSize": 2048, "overlap": 4, "windowType": "hann" },
+      "durationSec": 8,
+      "seed": 5102,
+      "alignmentPolicy": "stftLatencyCompensated",
+      "criteria": ["Preservação de ataques percussivos", "Ausência de phasiness indesejada", "Qualidade da difusão espectral"],
+      "limitations": ["Detector de transientes é banda-larga; bateria completa pode beneficiar de multibanda (M8-RES-04)"],
+      "refinementHypotheses": ["Smear: melhorar suavidade e confirmar política de energia padrão"],
+      "candidates": [
+        { "id": "smear-coherent-gauss", "label": "CoherentSpread + Gaussian (Bounded Energy)", "params": { "phaseMode": "coherentSpread", "kernel": "gaussian", "energyMode": "energy", "freqWidth": 0.45, "timeWidth": 0.5, "transientProtection": 0.55 }, "internalPolicies": { "smear": { "energyPolicy": "bounded" } } },
+        { "id": "smear-preserve-gauss", "label": "Preserve + Gaussian (Bounded Energy)", "params": { "phaseMode": "preserve", "kernel": "gaussian", "energyMode": "energy", "freqWidth": 0.45, "timeWidth": 0.5, "transientProtection": 0.55 }, "internalPolicies": { "smear": { "energyPolicy": "bounded" } } },
+        { "id": "smear-diffuse-tri", "label": "Diffuse + Triangle (Exact Energy)", "params": { "phaseMode": "diffuse", "kernel": "triangle", "energyMode": "energy", "freqWidth": 0.45, "timeWidth": 0.5, "transientProtection": 0.55 }, "internalPolicies": { "smear": { "energyPolicy": "exact" } } }
+      ],
+      "humanEvaluation": { "status": "pending" }
+    },
+    {
+      "caseId": "r5-reverb-architecture",
+      "roundId": "round-5-atmosphere",
+      "module": "diffusionReverb",
+      "mode": "quick",
+      "title": "Diffusion Reverb: Compact vs Multi-Layer & Espacialidade",
+      "question": "A arquitetura Multi-Layer entrega cauda significativamente mais rica que Compact?",
+      "fixture": "synthGuitarArp",
+      "stftProfile": "balanced",
+      "stft": { "sampleRate": 48000, "fftSize": 2048, "overlap": 4, "windowType": "hann" },
+      "durationSec": 9,
+      "seed": 5103,
+      "alignmentPolicy": "preserveCreativeDelay",
+      "criteria": ["Densidade da cauda", "Espacialidade estéreo", "Diferenciação entre arquiteturas"],
+      "limitations": ["Multi-Layer consome mais RAM/CPU que Compact"],
+      "refinementHypotheses": ["Reverb: aprimorar diferenciação entre modos e arquiteturas na M8.2"],
+      "candidates": [
+        { "id": "rev-multi-cloud", "label": "Multi-Layer Cloud (decay 5.5s, width 0.8)", "params": { "architecture": "multiLayer", "mode": "cloud", "decay": 5.5, "width": 0.8, "mix": 0.55 } },
+        { "id": "rev-compact-cloud", "label": "Compact Cloud (decay 5.5s, width 0.8)", "params": { "architecture": "compact", "mode": "cloud", "decay": 5.5, "width": 0.8, "mix": 0.55 } },
+        { "id": "rev-multi-glass", "label": "Multi-Layer Glass (decay 6.5s, width 0.9)", "params": { "architecture": "multiLayer", "mode": "glass", "decay": 6.5, "width": 0.9, "mix": 0.55 } }
+      ],
+      "humanEvaluation": { "status": "pending" }
+    },
+    {
+      "caseId": "r5-atmosphere-cross-compare",
+      "roundId": "round-5-atmosphere",
+      "chain": ["blur", "smear", "diffusionReverb"],
+      "mode": "deep",
+      "title": "Atmosphere (Deep): Blur vs Smear vs Diffusion Reverb",
+      "question": "Os três módulos atmosféricos oferecem identidades sonoras distintas ou há sobreposição?",
+      "fixture": "synthGuitarChord",
+      "stftProfile": "balanced",
+      "stft": { "sampleRate": 48000, "fftSize": 2048, "overlap": 4, "windowType": "hann" },
+      "durationSec": 10,
+      "seed": 5104,
+      "alignmentPolicy": "preserveCreativeDelay",
+      "criteria": ["Identidade tímbrica distinta", "Preservação do ataque original", "Riqueza espacial"],
+      "limitations": ["Comparação cruzada isola um módulo ativo por candidato na mesma cadeia"],
+      "refinementHypotheses": ["Mapear papéis musicais de Blur, Smear e Reverb para o guia de receitas M8.3"],
+      "candidates": [
+        { "id": "only-blur", "label": "Apenas Blur (release 1.0s, propagate)", "modules": { "blur": { "bypass": false, "attack": 0.12, "release": 1.0, "phaseMode": "propagate" }, "smear": { "bypass": true }, "diffusionReverb": { "bypass": true } } },
+        { "id": "only-smear", "label": "Apenas Smear (freq 0.6, time 0.65)", "modules": { "blur": { "bypass": true }, "smear": { "bypass": false, "amount": 0.75, "freqWidth": 0.6, "timeWidth": 0.65, "phaseMode": "coherentSpread" }, "diffusionReverb": { "bypass": true } } },
+        { "id": "only-reverb", "label": "Apenas Diffusion Reverb (cloud, 4.5s)", "modules": { "blur": { "bypass": true }, "smear": { "bypass": true }, "diffusionReverb": { "bypass": false, "mode": "cloud", "decay": 4.5, "mix": 0.65 } } }
+      ],
+      "humanEvaluation": { "status": "pending" }
+    },
+    {
+      "caseId": "r6-math-operations",
+      "roundId": "round-6-timbre",
+      "module": "math",
+      "mode": "quick",
+      "title": "Spectral Math: Operações Multiply vs GeometricMean vs Difference",
+      "question": "Qual operação espectral com Memory M1 (ou Sidechain B) gera cruzamento tímbrico mais útil?",
+      "fixture": "synthSawPad",
+      "sidechainFixture": "organFormantChoir",
+      "stftProfile": "balanced",
+      "stft": { "sampleRate": 48000, "fftSize": 2048, "overlap": 4, "windowType": "hann" },
+      "durationSec": 8,
+      "seed": 6101,
+      "alignmentPolicy": "stftLatencyCompensated",
+      "criteria": ["Controle de ganho e dinâmica", "Fusão espectral sem artefatos severos", "Diferenciação útil entre modos"],
+      "limitations": ["Operação multiply exige fonte B ativa (liveB ou Memory Bank)"],
+      "refinementHypotheses": ["Avaliar normalização padrão (mask01 vs energyMatch) no Math"],
+      "candidates": [
+        { "id": "math-multiply", "label": "Multiply (mask01)", "params": { "source": "liveB", "operation": "multiply", "normalization": "mask01", "amount": 0.85 } },
+        { "id": "math-geom", "label": "Geometric Mean (energyMatch)", "params": { "source": "liveB", "operation": "geometricMean", "normalization": "energyMatch", "amount": 0.85 } },
+        { "id": "math-diff", "label": "Difference (energyMatch)", "params": { "source": "liveB", "operation": "difference", "normalization": "energyMatch", "amount": 0.85 } }
+      ],
+      "humanEvaluation": { "status": "pending" }
+    },
+    {
+      "caseId": "r6-morph-modes",
+      "roundId": "round-6-timbre",
+      "module": "morph",
+      "mode": "quick",
+      "title": "Spectral Morph: Envelope vs Magnitude Log vs Complex",
+      "question": "Qual algoritmo de morphing entre Pad e Coro Formante soa mais orgânico?",
+      "fixture": "synthSawPad",
+      "sidechainFixture": "organFormantChoir",
+      "stftProfile": "balanced",
+      "stft": { "sampleRate": 48000, "fftSize": 2048, "overlap": 4, "windowType": "hann" },
+      "durationSec": 8,
+      "seed": 6102,
+      "alignmentPolicy": "stftLatencyCompensated",
+      "criteria": ["Transição contínua entre timbres", "Ausência de cancelamento fásico", "Expressividade com formantes"],
+      "limitations": ["Modo complex depende de coerência de fase entre A e B"],
+      "refinementHypotheses": ["Identificar se algum modo de Morph é redundante para simplificação na M8.2"],
+      "candidates": [
+        { "id": "morph-envelope", "label": "Envelope Morph (24 bandas)", "params": { "source": "liveB", "mode": "envelope", "morph": 0.55, "envResolution": 24, "phaseMode": "circularBlend" } },
+        { "id": "morph-log", "label": "Log Magnitude Morph", "params": { "source": "liveB", "mode": "log", "morph": 0.55, "phaseMode": "circularBlend" } },
+        { "id": "morph-complex", "label": "Complex Morph", "params": { "source": "liveB", "mode": "complex", "morph": 0.55, "phaseMode": "complex" } }
+      ],
+      "humanEvaluation": { "status": "pending" }
+    },
+    {
+      "caseId": "r6-vocoder-resolution",
+      "roundId": "round-6-timbre",
+      "module": "vocoder",
+      "mode": "quick",
+      "title": "Spectral Vocoder: Resolução 16 vs 32 vs 48 Bandas (Voz → Synth)",
+      "question": "Qual contagem de bandas oferece melhor inteligibilidade de formantes sem perder peso?",
+      "fixture": "synthSawPad",
+      "sidechainFixture": "synthVocalVowels",
+      "stftProfile": "balanced",
+      "stft": { "sampleRate": 48000, "fftSize": 2048, "overlap": 4, "windowType": "hann" },
+      "durationSec": 8,
+      "seed": 6103,
+      "alignmentPolicy": "stftLatencyCompensated",
+      "criteria": ["Clareza de vogais", "Presença de sibilância", "Riqueza da portadora sawtooth"],
+      "limitations": ["Com routing sidechainMod, requer sinal modulador conectado no canal B"],
+      "refinementHypotheses": ["Definir 24 vs 32 bandas como recomendação principal para voz e guitarra"],
+      "candidates": [
+        { "id": "voc-16", "label": "16 Bandas Classic", "params": { "mode": "classic", "routing": "sidechainMod", "bands": 16, "sibilance": 0.45, "mix": 1.0 } },
+        { "id": "voc-32", "label": "32 Bandas Classic", "params": { "mode": "classic", "routing": "sidechainMod", "bands": 32, "sibilance": 0.45, "mix": 1.0 } },
+        { "id": "voc-48", "label": "48 Bandas Classic", "params": { "mode": "classic", "routing": "sidechainMod", "bands": 48, "sibilance": 0.45, "mix": 1.0 } },
+        { "id": "voc-48-shift", "label": "48 Bandas + Formant Shift +3 st", "params": { "mode": "classic", "routing": "sidechainMod", "bands": 48, "formantShift": 3.0, "sibilance": 0.45, "mix": 1.0 } }
+      ],
+      "humanEvaluation": { "status": "pending" }
+    },
+    {
+      "caseId": "r7-scrambler-modes",
+      "roundId": "round-7-experimental",
+      "module": "scrambler",
+      "mode": "quick",
+      "title": "Scrambler: Destination vs Propagate & HarmonicShuffle / Kaleidoscope",
+      "question": "Qual algoritmo e política de fase geram transformação experimental mais musical e controlável?",
+      "fixture": "musicalArpStrings",
+      "stftProfile": "balanced",
+      "stft": { "sampleRate": 48000, "fftSize": 2048, "overlap": 4, "windowType": "hann" },
+      "durationSec": 8,
+      "seed": 7101,
+      "alignmentPolicy": "stftLatencyCompensated",
+      "criteria": ["Originalidade e caráter rítmico", "Suavidade das transições de mapa", "Controle de energia"],
+      "limitations": ["Scrambler visa reorganização espectral criativa, não transparência"],
+      "refinementHypotheses": ["Avaliar ancoragem de graves (M8-RES-05) se permutação perder fundamento"],
+      "candidates": [
+        { "id": "scram-dest-band", "label": "Destination Phase + BandShuffle Log", "params": { "phaseMode": "destination", "mode": "bandShuffle", "groupingMode": "logBands", "seed": 7101 } },
+        { "id": "scram-prop-harm", "label": "Propagate Phase + HarmonicShuffle", "params": { "phaseMode": "propagate", "mode": "harmonicShuffle", "groupingMode": "logBands", "seed": 7101 } },
+        { "id": "scram-kaleid-sync", "label": "Diffuse + Kaleidoscope Evolution Sync 1/4", "params": { "phaseMode": "diffuse", "mode": "kaleidoscope", "evolution": "sync", "syncDivision": "1/4", "seed": 7101 } }
+      ],
+      "humanEvaluation": { "status": "pending" }
+    },
+    {
+      "caseId": "r7-warp-curves",
+      "roundId": "round-7-experimental",
+      "module": "warp",
+      "mode": "quick",
+      "title": "Spectral Warp: Stretch vs Wave vs Mirror",
+      "question": "Qual curva de remapeamento produz timbres inarmônicos mais interessantes em sintetizador e guitarra?",
+      "fixture": "synthGuitarArp",
+      "stftProfile": "balanced",
+      "stft": { "sampleRate": 48000, "fftSize": 2048, "overlap": 4, "windowType": "hann" },
+      "durationSec": 8,
+      "seed": 7102,
+      "alignmentPolicy": "stftLatencyCompensated",
+      "criteria": ["Expressividade tímbrica", "Comportamento em torno do pivotHz", "Utilidade criativa"],
+      "limitations": ["Remapeamentos extremos comprimem muitos bins em poucos, reduzindo definição"],
+      "refinementHypotheses": ["Mapear pontos ideais de pivotHz para guitarra"],
+      "candidates": [
+        { "id": "warp-stretch", "label": "Stretch (+0.45, pivot 440 Hz)", "params": { "mode": "stretch", "amount": 0.45, "pivotHz": 440, "phaseMode": "vocoder" } },
+        { "id": "warp-wave", "label": "Wave (0.55, LFO 0.4 Hz)", "params": { "mode": "wave", "amount": 0.55, "pivotHz": 520, "lfoRate": 0.4, "phaseMode": "vocoder" } },
+        { "id": "warp-mirror", "label": "Mirror (0.65, pivot 660 Hz)", "params": { "mode": "mirror", "amount": 0.65, "pivotHz": 660, "phaseMode": "vocoder" } }
+      ],
+      "humanEvaluation": { "status": "pending" }
+    },
+    {
+      "caseId": "r7-phase-mangler",
+      "roundId": "round-7-experimental",
+      "module": "phase",
+      "mode": "quick",
+      "title": "Phase Mangler: Jitter vs Crush vs ZeroPhase",
+      "question": "Qual manipulação direta de fase produz textura mais utilizável sem causar fadiga auditiva?",
+      "fixture": "synthGuitarChord",
+      "stftProfile": "balanced",
+      "stft": { "sampleRate": 48000, "fftSize": 2048, "overlap": 4, "windowType": "hann" },
+      "durationSec": 8,
+      "seed": 7103,
+      "alignmentPolicy": "stftLatencyCompensated",
+      "criteria": ["Caráter difuso vs metálico", "Estabilidade de nível", "Impacto em transientes"],
+      "limitations": ["ZeroPhase alinha fases em zero causando efeito zumbido/impulso periódico por hop"],
+      "refinementHypotheses": ["Avaliar se ZeroPhase precisa de atenuação automática ou aviso de nível"],
+      "candidates": [
+        { "id": "phase-jitter", "label": "Jitter Suave (0.45)", "params": { "jitter": 0.45, "crush": 0, "zeroPhase": false } },
+        { "id": "phase-crush", "label": "Phase Crush (6 steps)", "params": { "jitter": 0.0, "crush": 6, "zeroPhase": false } },
+        { "id": "phase-zero", "label": "Zero Phase", "params": { "jitter": 0.0, "crush": 0, "zeroPhase": true } }
+      ],
+      "humanEvaluation": { "status": "pending" }
+    },
+    {
+      "caseId": "r7-decimator-degrade",
+      "roundId": "round-7-experimental",
+      "module": "decimator",
+      "mode": "quick",
+      "title": "Spectral Decimator: Gate vs BinGroup vs FrameHold",
+      "question": "Qual grau de degradação espectral oferece estética lo-fi mais musical?",
+      "fixture": "percTextureCombo",
+      "stftProfile": "balanced",
+      "stft": { "sampleRate": 48000, "fftSize": 2048, "overlap": 4, "windowType": "hann" },
+      "durationSec": 8,
+      "seed": 7104,
+      "alignmentPolicy": "stftLatencyCompensated",
+      "criteria": ["Ritmo e punch do frameHold", "Estética espectral do binGroup", "Ausência de cliques no gate"],
+      "limitations": ["Valores extremos de gateThresh silenciam decaimentos suaves"],
+      "refinementHypotheses": ["Ajustar curva de gateSmooth para transições mais musicais"],
+      "candidates": [
+        { "id": "decim-gate", "label": "Spectral Gate (thresh 0.22, smooth 0.6)", "params": { "gateThresh": 0.22, "gateSmooth": 0.6, "binGroup": 1, "frameHold": 1 } },
+        { "id": "decim-bingroup", "label": "Bin Grouping (6 bins)", "params": { "gateThresh": 0.05, "gateSmooth": 0.5, "binGroup": 6, "frameHold": 1 } },
+        { "id": "decim-framehold", "label": "Frame Hold (6 frames, 4 bins)", "params": { "gateThresh": 0.08, "gateSmooth": 0.5, "binGroup": 4, "frameHold": 6 } }
+      ],
+      "humanEvaluation": { "status": "pending" }
+    },
+    {
+      "caseId": "r7-feedback-matrix",
+      "roundId": "round-7-experimental",
+      "module": "feedbackMatrix",
+      "mode": "quick",
+      "title": "Feedback Matrix: OctaveCascade vs Mirror vs Cyclic",
+      "question": "Qual topologia de realimentação cria cascatas espectrais mais ricas e sob controle?",
+      "fixture": "synthGuitarArp",
+      "stftProfile": "balanced",
+      "stft": { "sampleRate": 48000, "fftSize": 2048, "overlap": 4, "windowType": "hann" },
+      "durationSec": 9,
+      "seed": 7105,
+      "alignmentPolicy": "preserveCreativeDelay",
+      "criteria": ["Crescimento controlado de intensidade", "Musicalidade harmônica", "Controle de damping"],
+      "limitations": ["Feedback > 0.85 exige maxEnergy bem calibrado para evitar saturação prolongada"],
+      "refinementHypotheses": ["Feedback Matrix: refinar controle de ganho regenerativo na M8.2"],
+      "candidates": [
+        { "id": "fb-octave", "label": "Octave Cascade (fb 0.72, damping 0.35)", "params": { "mode": "octaveCascade", "feedback": 0.72, "damping": 0.35, "maxEnergy": 1.4, "mix": 0.65 } },
+        { "id": "fb-mirror", "label": "Mirror (fb 0.68, damping 0.4)", "params": { "mode": "mirror", "feedback": 0.68, "damping": 0.4, "maxEnergy": 1.4, "mix": 0.65 } },
+        { "id": "fb-cyclic", "label": "Cyclic (interval +7 st, fb 0.7)", "params": { "mode": "cyclic", "interval": 7, "feedback": 0.7, "damping": 0.35, "maxEnergy": 1.4, "mix": 0.65 } }
+      ],
+      "humanEvaluation": { "status": "pending" }
+    },
+    {
+      "caseId": "r8-filter-sculpting",
+      "roundId": "round-8-performance",
+      "module": "filter",
+      "mode": "quick",
+      "title": "Spectral Filter: Curvas Musicais Tilt vs Notch vs Bandpass",
+      "question": "Qual resposta de filtro espectral esculpe guitarra e baixo com maior suavidade?",
+      "fixture": "synthBassLine",
+      "stftProfile": "lowLatency",
+      "stft": { "sampleRate": 48000, "fftSize": 1024, "overlap": 4, "windowType": "hann" },
+      "durationSec": 8,
+      "seed": 8101,
+      "alignmentPolicy": "stftLatencyCompensated",
+      "criteria": ["Suavidade da resposta em 32 bandas", "Presença de graves", "Ausência de pré-eco"],
+      "limitations": ["Curvas com degraus de -60 dB adjacentes podem gerar leve pré-ringing STFT"],
+      "refinementHypotheses": ["Validar curvas suaves de filtro para perfis de baixo/guitarra"],
+      "candidates": [
+        {
+          "id": "filter-warm-tilt",
+          "label": "Warm Tilt (realce 80-300 Hz, corte suave agudos)",
+          "params": {
+            "curveDb": [0, 1, 2, 3, 3, 3, 2, 2, 1, 1, 0, 0, -1, -1, -2, -2, -3, -3, -4, -4, -5, -5, -6, -6, -7, -7, -8, -8, -9, -9, -10, -10, -11, -11, -12, -12, -13, -13, -14, -14, -15, -15, -16, -16, -17, -17, -18, -18, -19, -19, -20, -20, -21, -21, -22, -22, -23, -23, -24, -24, -25, -25, -26, -26]
+          }
+        },
+        {
+          "id": "filter-mid-scoop",
+          "label": "Mid Scoop Musical",
+          "params": {
+            "curveDb": [1, 2, 2, 3, 3, 3, 2, 2, 1, 1, 0, 0, -1, -2, -3, -4, -5, -6, -7, -8, -9, -9, -8, -7, -6, -5, -4, -3, -2, -1, 0, 0, 1, 1, 2, 2, 3, 3, 3, 2, 2, 1, 1, 0, 0, -1, -1, -2, -2, -3, -3, -4, -4, -5, -5, -6, -6, -7, -7, -8, -8, -9, -10, -10]
+          }
+        },
+        {
+          "id": "filter-presence",
+          "label": "Presence Boost (+3 dB médio-agudo)",
+          "params": {
+            "curveDb": [-4, -4, -3, -3, -2, -2, -1, -1, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 2, 2, 2, 2, 1, 1, 0, 0, 0, 0, -1, -1, -2, -2, -3, -3, -4, -4, -5, -5, -6, -6, -8, -8, -10, -10, -12, -12, -14, -14]
+          }
+        }
+      ],
+      "humanEvaluation": { "status": "pending" }
+    },
+    {
+      "caseId": "r8-pan-spatial",
+      "roundId": "round-8-performance",
+      "module": "pan",
+      "mode": "quick",
+      "title": "Spectral Pan: Curve vs Alternate vs Drift Sync",
+      "question": "Qual modo de espacialização espectral oferece movimento estéreo mais musical e compatível?",
+      "fixture": "synthSawPad",
+      "stftProfile": "balanced",
+      "stft": { "sampleRate": 48000, "fftSize": 2048, "overlap": 4, "windowType": "hann" },
+      "durationSec": 8,
+      "seed": 8102,
+      "alignmentPolicy": "stftLatencyCompensated",
+      "criteria": ["Largura estéreo agradável", "Estabilidade do centro nos graves", "Sincronização musical"],
+      "limitations": ["Modo alternate extremo pode causar fadiga se width = 1.0 em todas as bandas"],
+      "refinementHypotheses": ["Avaliar largura padrão do modo alternate em fones e monitores"],
+      "candidates": [
+        {
+          "id": "pan-curve-spread",
+          "label": "Curve Pan (graves centro, agudos abertos)",
+          "params": {
+            "mode": "curve",
+            "width": 0.9,
+            "curvePan": [0, 0, 0, 0, 0, 0, -0.05, 0.05, -0.1, 0.1, -0.15, 0.15, -0.2, 0.2, -0.25, 0.25, -0.3, 0.3, -0.35, 0.35, -0.4, 0.4, -0.45, 0.45, -0.5, 0.5, -0.55, 0.55, -0.6, 0.6, -0.65, 0.65, -0.7, 0.7, -0.75, 0.75, -0.8, 0.8, -0.82, 0.82, -0.85, 0.85, -0.88, 0.88, -0.9, 0.9, -0.9, 0.9, -0.9, 0.9, -0.85, 0.85, -0.8, 0.8, -0.7, 0.7, -0.6, 0.6, -0.4, 0.4, -0.2, 0.2, 0, 0]
+          }
+        },
+        { "id": "pan-alternate", "label": "Alternate Bins (width 0.75)", "params": { "mode": "alternate", "width": 0.75 } },
+        { "id": "pan-drift-sync", "label": "Drift Sync 1/4", "params": { "mode": "drift", "width": 0.85, "syncMode": "sync", "syncDivision": "1/4" } }
+      ],
+      "humanEvaluation": { "status": "pending" }
+    },
+    {
+      "caseId": "r8-chain-res-bloom-reverb",
+      "roundId": "round-8-performance",
+      "chain": ["resonator", "bloom", "diffusionReverb"],
+      "mode": "deep",
+      "title": "Cadeia 1: Resonator → Bloom → Diffusion Reverb",
+      "question": "Qual balanço da cadeia ambiental preserva clareza harmônica sem mascarar o arpejo?",
+      "fixture": "synthGuitarArp",
+      "stftProfile": "balanced",
+      "stft": { "sampleRate": 48000, "fftSize": 2048, "overlap": 4, "windowType": "hann" },
+      "durationSec": 10,
+      "seed": 8201,
+      "alignmentPolicy": "preserveCreativeDelay",
+      "criteria": ["Coesão da cadeia completa", "Ausência de acúmulo excessivo nos médios", "Qualidade da cauda"],
+      "limitations": ["Cadeia de 3 módulos com estado exige maior orçamento de CPU"],
+      "refinementHypotheses": ["Calibrar níveis relativos de mix para presets de fábrica ambient"],
+      "candidates": [
+        {
+          "id": "chain1-balanced",
+          "label": "Equilibrado (Resonator 0.45 → Bloom 0.55 → Reverb 0.4)",
+          "modules": {
+            "resonator": { "bypass": false, "mode": "chord", "chord": "minor9", "resonance": 0.7, "mix": 0.45 },
+            "bloom": { "bypass": false, "mode": "energy", "decay": 5.0, "damping": 0.5, "mix": 0.55 },
+            "diffusionReverb": { "bypass": false, "architecture": "multiLayer", "mode": "cloud", "decay": 4.5, "mix": 0.4 }
+          }
+        },
+        {
+          "id": "chain1-lush",
+          "label": "Lush Ambiental (Resonator 0.6 → Bloom 0.75 → Reverb 0.55)",
+          "modules": {
+            "resonator": { "bypass": false, "mode": "chord", "chord": "minor9", "resonance": 0.82, "mix": 0.6 },
+            "bloom": { "bypass": false, "mode": "harmonic", "scale": "minor9", "decay": 8.0, "damping": 0.4, "mix": 0.75 },
+            "diffusionReverb": { "bypass": false, "architecture": "multiLayer", "mode": "glass", "decay": 6.5, "mix": 0.55 }
+          }
+        },
+        {
+          "id": "chain1-compact",
+          "label": "Compact Reverb (menor custo)",
+          "modules": {
+            "resonator": { "bypass": false, "mode": "chord", "chord": "minor9", "resonance": 0.7, "mix": 0.45 },
+            "bloom": { "bypass": false, "mode": "energy", "decay": 5.0, "damping": 0.5, "mix": 0.55 },
+            "diffusionReverb": { "bypass": false, "architecture": "compact", "mode": "cloud", "decay": 4.5, "mix": 0.4 }
+          }
+        }
+      ],
+      "humanEvaluation": { "status": "pending" }
+    },
+    {
+      "caseId": "r8-chain-harm-gran-bloom-rev",
+      "roundId": "round-8-performance",
+      "chain": ["harmonizer", "granulator", "bloom", "diffusionReverb"],
+      "mode": "deep",
+      "title": "Cadeia 2: Harmonizer → Granulator → Bloom → Reverb",
+      "question": "A cadeia shimmer de 4 estágios mantém definição e estabilidade sem sobrecarga?",
+      "fixture": "synthGuitarChord",
+      "stftProfile": "studioExperimental",
+      "stft": { "sampleRate": 48000, "fftSize": 1024, "overlap": 4, "windowType": "hann" },
+      "durationSec": 10,
+      "seed": 8202,
+      "alignmentPolicy": "preserveCreativeDelay",
+      "criteria": ["Naturalidade do shimmer", "Definição harmônica", "Consumo CPU/RAM aceitável"],
+      "limitations": ["Maior cadeia de alta demanda no benchmark M8.0 (~32% budget offline a N=1024)"],
+      "refinementHypotheses": ["Avaliar se perfil Compact no Granulator/Reverb mantém qualidade com menor memória"],
+      "candidates": [
+        {
+          "id": "chain2-standard",
+          "label": "Standard + MultiLayer",
+          "modules": {
+            "harmonizer": { "bypass": false, "mode": "fixed", "v1Semitones": 12, "v2Semitones": 7, "phaseLock": "peak", "mix": 0.5 },
+            "granulator": { "bypass": false, "capacityProfile": "standard", "density": 8, "grainSizeMs": 220, "pitchSemitones": 12, "phaseMode": "propagate", "mix": 0.55 },
+            "bloom": { "bypass": false, "decay": 5.5, "damping": 0.5, "mix": 0.5 },
+            "diffusionReverb": { "bypass": false, "architecture": "multiLayer", "decay": 4.5, "mix": 0.4 }
+          }
+        },
+        {
+          "id": "chain2-compact",
+          "label": "Compact Profile (baixo uso de RAM)",
+          "modules": {
+            "harmonizer": { "bypass": false, "mode": "fixed", "v1Semitones": 12, "v2Semitones": 7, "phaseLock": "peak", "mix": 0.5 },
+            "granulator": { "bypass": false, "capacityProfile": "compact", "density": 8, "grainSizeMs": 220, "pitchSemitones": 12, "phaseMode": "propagate", "mix": 0.55 },
+            "bloom": { "bypass": false, "decay": 5.5, "damping": 0.5, "mix": 0.5 },
+            "diffusionReverb": { "bypass": false, "architecture": "compact", "decay": 4.5, "mix": 0.4 }
+          }
+        },
+        {
+          "id": "chain2-diffuse-cloud",
+          "label": "Diffuse Granulator + Glass Reverb",
+          "modules": {
+            "harmonizer": { "bypass": false, "mode": "chordStack", "chordPreset": "fifth", "phaseLock": "peak", "mix": 0.45 },
+            "granulator": { "bypass": false, "capacityProfile": "standard", "density": 10, "grainSizeMs": 260, "pitchSemitones": 0, "phaseMode": "diffuse", "mix": 0.6 },
+            "bloom": { "bypass": false, "decay": 6.5, "damping": 0.45, "mix": 0.55 },
+            "diffusionReverb": { "bypass": false, "architecture": "multiLayer", "mode": "glass", "decay": 5.0, "mix": 0.45 }
+          }
+        }
+      ],
+      "humanEvaluation": { "status": "pending" }
+    },
+    {
+      "caseId": "r8-chain-looper-morph-smear",
+      "roundId": "round-8-performance",
+      "chain": ["looper", "morph", "smear"],
+      "mode": "deep",
+      "title": "Cadeia 3: Looper → Morph (loopOut) → Smear",
+      "question": "A integração causal loopOut → Morph → Smear cria transformação contínua musical?",
+      "fixture": "synthGuitarArp",
+      "stftProfile": "balanced",
+      "stft": { "sampleRate": 48000, "fftSize": 1024, "overlap": 4, "windowType": "hann" },
+      "durationSec": 10,
+      "seed": 8203,
+      "alignmentPolicy": "looperPlaybackWindow",
+      "events": [
+        { "type": "looperCommand", "timeSec": 0.2, "command": "record" }
+      ],
+      "criteria": ["Coesão da modulação via loopOut", "Ausência de descontinuidade na emenda", "Fluidez do Smear final"],
+      "limitations": ["Depende da gravação prévia do Looper para alimentar o source=loopOut do Morph"],
+      "refinementHypotheses": ["Qualificar receitas loopOut -> Morph para performance ao vivo"],
+      "candidates": [
+        {
+          "id": "chain3-rev-morph",
+          "label": "Looper Reverse 0.5x → Envelope Morph → Coherent Smear",
+          "modules": {
+            "looper": { "bypass": false, "lengthMode": "fixedSec", "fixedLengthSec": 1.6, "direction": "reverse", "speed": 0.5, "seamMode": "fixedDuration", "seamMs": 40, "mix": 0.6 },
+            "morph": { "bypass": false, "source": "loopOut", "mode": "envelope", "morph": 0.6, "phaseMode": "circularBlend" },
+            "smear": { "bypass": false, "amount": 0.55, "freqWidth": 0.35, "timeWidth": 0.45, "phaseMode": "coherentSpread" }
+          }
+        },
+        {
+          "id": "chain3-ovheads-morph",
+          "label": "Looper OverlappingHeads 1x → Log Morph → Preserve Smear",
+          "modules": {
+            "looper": { "bypass": false, "lengthMode": "fixedSec", "fixedLengthSec": 1.6, "direction": "forward", "speed": 1.0, "seamMode": "overlappingHeads", "seamMs": 45, "mix": 0.6 },
+            "morph": { "bypass": false, "source": "loopOut", "mode": "log", "morph": 0.55, "phaseMode": "circularBlend" },
+            "smear": { "bypass": false, "amount": 0.55, "freqWidth": 0.35, "timeWidth": 0.45, "phaseMode": "preserve" }
+          }
+        },
+        {
+          "id": "chain3-pingpong-smear",
+          "label": "Looper Ping-Pong → Detail Morph → Diffuse Smear",
+          "modules": {
+            "looper": { "bypass": false, "lengthMode": "fixedSec", "fixedLengthSec": 1.6, "direction": "pingPong", "speed": 1.0, "seamMode": "fixedDuration", "seamMs": 40, "mix": 0.6 },
+            "morph": { "bypass": false, "source": "loopOut", "mode": "detail", "morph": 0.6, "phaseMode": "energyWeighted" },
+            "smear": { "bypass": false, "amount": 0.6, "freqWidth": 0.4, "timeWidth": 0.5, "phaseMode": "diffuse" }
+          }
+        }
+      ],
+      "humanEvaluation": { "status": "pending" }
+    },
+    {
+      "caseId": "r8-chain-scram-smear-delay",
+      "roundId": "round-8-performance",
+      "chain": ["scrambler", "smear", "delay"],
+      "mode": "deep",
+      "title": "Cadeia 4: Scrambler → Smear → Spectral Delay",
+      "question": "Qual configuração transforma percussão/arpejo em textura rítmica utilizável sem perder foco?",
+      "fixture": "percTextureCombo",
+      "stftProfile": "balanced",
+      "stft": { "sampleRate": 48000, "fftSize": 1024, "overlap": 4, "windowType": "hann" },
+      "durationSec": 9,
+      "seed": 8204,
+      "alignmentPolicy": "preserveCreativeDelay",
+      "criteria": ["Musicalidade rítmica", "Suavização dos cortes do Scrambler pelo Smear", "Imagem estéreo do Delay"],
+      "limitations": ["Cadeia experimental sensível ao ajuste de amount do Scrambler"],
+      "refinementHypotheses": ["Avaliar balanço ideal de Scrambler amount antes de Smear/Delay"],
+      "candidates": [
+        {
+          "id": "chain4-harmonic",
+          "label": "HarmonicShuffle → Coherent Smear → Sync Delay",
+          "modules": {
+            "scrambler": { "bypass": false, "mode": "harmonicShuffle", "phaseMode": "propagate", "amount": 0.65, "seed": 8204 },
+            "smear": { "bypass": false, "amount": 0.5, "freqWidth": 0.3, "timeWidth": 0.35, "transientProtection": 0.6 },
+            "delay": { "bypass": false, "syncMode": "sync", "syncDivision": "1/8", "feedback": 0.5, "spread": 0.5, "mix": 0.55 }
+          }
+        },
+        {
+          "id": "chain4-kaleidoscope",
+          "label": "Kaleidoscope Sync → Gaussian Smear → Wide Delay",
+          "modules": {
+            "scrambler": { "bypass": false, "mode": "kaleidoscope", "phaseMode": "destination", "evolution": "sync", "syncDivision": "1/4", "amount": 0.7, "seed": 8204 },
+            "smear": { "bypass": false, "amount": 0.6, "freqWidth": 0.4, "timeWidth": 0.45, "transientProtection": 0.45 },
+            "delay": { "bypass": false, "syncMode": "sync", "syncDivision": "1/8d", "feedback": 0.55, "spread": 0.75, "mix": 0.6 }
+          }
+        },
+        {
+          "id": "chain4-subtle",
+          "label": "BandShuffle Sutil (0.45) → Preserve Smear → Delay",
+          "modules": {
+            "scrambler": { "bypass": false, "mode": "bandShuffle", "phaseMode": "transported", "amount": 0.45, "seed": 8204 },
+            "smear": { "bypass": false, "amount": 0.4, "freqWidth": 0.25, "timeWidth": 0.3, "phaseMode": "preserve", "transientProtection": 0.7 },
+            "delay": { "bypass": false, "syncMode": "sync", "syncDivision": "1/16", "feedback": 0.45, "spread": 0.35, "mix": 0.5 }
+          }
+        }
+      ],
+      "humanEvaluation": { "status": "pending" }
     }
   ]
 }
